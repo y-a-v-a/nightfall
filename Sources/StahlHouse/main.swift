@@ -13,8 +13,19 @@ import Nightfall
 //   --timings                         headless: print the GPU timing table
 //   --list                            print debug views and cameras, then exit
 
-/// The scene content. Replace `DemoScene()` with the real provider.
-let provider: SceneProvider = DemoScene()
+/// The scene content: `--scene name`, see SceneRegistry.swift.
+let requestedSceneName: String? = {
+    let args = CommandLine.arguments
+    if let i = args.firstIndex(of: "--scene"), i + 1 < args.count { return args[i + 1] }
+    return nil
+}()
+let provider: SceneProvider = {
+    guard let p = makeSceneProvider(named: requestedSceneName) else {
+        FileHandle.standardError.write("StahlHouse: unknown scene. Scenes: \(sceneRegistry.keys.sorted().joined(separator: ", "))\n".data(using: .utf8)!)
+        exit(2)
+    }
+    return p
+}()
 
 struct Options {
     var headless = false
@@ -61,6 +72,7 @@ func parseOptions(_ args: [String]) -> Options {
             guard let view = DebugView(name: v) else { fail("unknown view '\(v)'. Views: \(DebugView.allCases.map(\.name).joined(separator: ", "))") }
             o.view = view
         case "--camera": o.camera = value(a)
+        case "--scene": _ = value(a)
         case "--preset":
             let v = value(a)
             guard let q = RenderSettings.Quality(rawValue: v) else { fail("unknown preset '\(v)'") }
