@@ -1,0 +1,92 @@
+import Foundation
+import Nightfall
+import simd
+
+/// Named viewpoints of the `stahl` scene. Positions are given in the house
+/// (reference) frame and converted with `Site.world`. Every preset carries a
+/// real exposure; EV100 = log2(N² / t · 100 / ISO) is noted beside each.
+enum StahlCameras {
+    static let defaultName = "shulman"
+
+    /// Camera at reference-frame `eye`, looking along compass `bearing` (degrees) with `pitch` (degrees, + up).
+    static func aimed(eye: SIMD3<Float>, bearing: Float, pitch: Float, focal: Float,
+                      sensor: SIMD2<Float> = SIMD2(36, 24), aperture: Float, shutter: Float, iso: Float,
+                      focus: Float) -> Camera {
+        var c = Camera(position: Site.world(eye))
+        c.setYawPitch(yaw: -bearing * .pi / 180, pitch: pitch * .pi / 180)
+        c.focalLength = focal
+        c.sensorSize = sensor
+        c.aperture = aperture
+        c.shutter = shutter
+        c.iso = iso
+        c.focusDistance = focus
+        c.nearPlane = 0.05
+        return c
+    }
+
+    /// Camera at reference-frame `eye` looking at reference-frame `target`.
+    static func looking(eye: SIMD3<Float>, at target: SIMD3<Float>, focal: Float, aperture: Float, shutter: Float,
+                        iso: Float, focus: Float? = nil) -> Camera {
+        var c = Camera.lookingAt(eye: Site.world(eye), target: Site.world(target))
+        c.focalLength = focal
+        c.aperture = aperture
+        c.shutter = shutter
+        c.iso = iso
+        c.focusDistance = focus ?? simd_distance(eye, target)
+        return c
+    }
+
+    static var all: [String: Camera] {
+        var cams: [String: Camera] = [:]
+
+        // Shulman, 9 May 1960 (reference 3): X −0.3, Y 1.43, Z 9.6 on the west terrace beside the
+        // kitchen, heading 175°, level, 66° horizontal field of view: a 4×5 view camera (sheet
+        // image area 120 × 96 mm) with a 92 mm lens. Exposure as reported: about 7 minutes; at
+        // f/32 on ISO 100 film that is EV100 = log2(1024 / 420) ≈ 1.3, and f/32 on 4×5 keeps
+        // everything from ~1.3 m to infinity sharp, as in the print. (If a motion-blur pass ever
+        // reads `shutter`, clamp it; this is a still photograph of a static scene.)
+        cams["shulman"] = aimed(eye: SIMD3(-0.3, 1.43, 9.6), bearing: 175, pitch: 0, focal: 92,
+                                sensor: SIMD2(120, 96), aperture: 32, shutter: 420, iso: 100, focus: 12)
+
+        // Standing on the entry walk by the pool, looking south over the water to the city.
+        // 24 mm, f/2.8, 1/4 s, ISO 1600: EV100 = log2(7.84 · 4 / 16) ≈ 0.97.
+        cams["terrace"] = aimed(eye: SIMD3(-8.2, 1.65, 7.6), bearing: 188, pitch: -7, focal: 24,
+                                aperture: 2.8, shutter: 1.0 / 4, iso: 1600, focus: 8)
+
+        // Low over the pool's west block, looking back north-east at both wings and their reflection.
+        // 20 mm, f/4, 1/2 s, ISO 1600: EV100 = log2(16 · 2 / 16) = 1.0.
+        cams["pool"] = looking(eye: SIMD3(-12.4, 0.32, 15.4), at: SIMD3(-1.5, 1.4, 8.0), focal: 20,
+                               aperture: 4, shutter: 1.0 / 2, iso: 1600)
+
+        // Inside the living room by the fireplace planter, looking out through the south-west glass corner.
+        // 24 mm, f/2.8, 1/8 s, ISO 1600: EV100 = log2(7.84 · 8 / 16) ≈ 1.97 (the room is lit).
+        cams["interior"] = aimed(eye: SIMD3(5.2, 1.3, 15.0), bearing: 214, pitch: -4, focal: 24,
+                                 aperture: 2.8, shutter: 1.0 / 8, iso: 1600, focus: 5)
+
+        // Downtown from the pool terrace's south edge: Wilshire Grand at bearing 118.9°, 11.6 km,
+        // its top 0.9° above level. 200 mm, f/5.6, 1 s, ISO 800: EV100 = log2(31.4 / 1 / 8) ≈ 1.97.
+        cams["skyline"] = aimed(eye: SIMD3(-1.0, 1.6, 17.2), bearing: 117.5, pitch: -0.6, focal: 200,
+                                aperture: 5.6, shutter: 1, iso: 800, focus: 11_000)
+
+        // Straight down N. Sweetzer Ave (X ≈ +15, due south): the avenue's lights converge at the horizon.
+        // 135 mm from the east edge of the living wing's roof line. f/4, 1 s, ISO 800: EV100 = 1.0.
+        cams["grid"] = aimed(eye: SIMD3(12.0, 1.7, 22.0), bearing: 180.2, pitch: -2.4, focal: 135,
+                             aperture: 4, shutter: 1, iso: 800, focus: 3000)
+
+        // Above and behind the house, looking over the roof to the basin. 28 mm, f/2.8, 1/2 s, ISO 1600:
+        // EV100 = log2(7.84 · 2 / 16) ≈ −0.03.
+        cams["aerial"] = looking(eye: SIMD3(-14, 38, -42), at: SIMD3(-2, -60, 300), focal: 28,
+                                 aperture: 2.8, shutter: 1.0 / 2, iso: 1600, focus: 60)
+
+        // Three-quarter exterior of the whole house from the pool side (south-west, a little above the terrace).
+        // 24 mm, f/4, 1/4 s, ISO 1600: EV100 = log2(16 · 4 / 16) = 2.0.
+        cams["house"] = looking(eye: SIMD3(-24, 5.5, 27), at: SIMD3(-4, 1.0, 8.5), focal: 24,
+                                aperture: 4, shutter: 1.0 / 4, iso: 1600)
+
+        // High and far, for checking the layout of the city and terrain. 24 mm, f/2.8, 1 s, ISO 800:
+        // EV100 = log2(7.84 / 8) ≈ −0.03.
+        cams["overview"] = looking(eye: SIMD3(6000, 22000, -9000), at: SIMD3(0, -240, 14000), focal: 24,
+                                   aperture: 2.8, shutter: 1, iso: 800, focus: 20000)
+        return cams
+    }
+}

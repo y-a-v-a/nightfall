@@ -5,10 +5,11 @@ import Foundation
 /// parallel branches merge cleanly (this file uses the union merge driver).
 let sceneRegistry: [String: () -> SceneProvider] = [
     "demo": { DemoScene() },
+    "stahl": { StahlScene() },
 ]
 
 /// The scene used when none is named.
-let defaultSceneName = "demo"
+let defaultSceneName = "stahl"
 
 func makeSceneProvider(named requested: String?) -> SceneProvider? {
     let name = requested ?? ProcessInfo.processInfo.environment["NIGHTFALL_SCENE"] ?? defaultSceneName
