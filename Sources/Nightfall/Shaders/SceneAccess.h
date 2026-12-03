@@ -1,0 +1,139 @@
+// SceneAccess.h — reading scene data from the NFSceneResources argument buffer:
+// vertices of a triangle, materials, the texture table, procedural windows.
+// Owner: foundation. Used by the G-buffer, ray-tracing hit shading and
+// anything else that shades scene surfaces.
+
+#ifndef NF_SCENE_ACCESS_H
+#define NF_SCENE_ACCESS_H
+
+#include "Common.h"
+
+// Samples entry `index` of the scene texture table (bilinear, repeat, mips).
+// `index` < 0 returns `fallback`.
+inline float4 nf_sample_scene_texture(constant NFSceneResources& scene, int index, float2 uv, float4 fallback) {
+    if (index < 0) return fallback;
+    return scene.textures[index].texture.sample(nf_linear_repeat, uv);
+}
+
+// Same with an explicit mip level (ray tracing has no derivatives).
+inline float4 nf_sample_scene_texture_level(constant NFSceneResources& scene, int index, float2 uv, float lod, float4 fallback) {
+    if (index < 0) return fallback;
+    return scene.textures[index].texture.sample(nf_linear_repeat, uv, level(lod));
+}
+
+// A material evaluated at one surface point.
+struct NFSurface {
+    float3 albedo;
+    float opacity;
+    float roughness;
+    float metallic;
+    float occlusion;
+    float3 emissive;          // nits
+    float3 tangentNormal;     // tangent-space normal (0,0,1 when no normal map)
+    uint shadingModel;
+};
+
+// Procedural lit windows on facades (Material.proceduralWindows).
+// uv is in metres. Returns emitted luminance and darkens the frame/glass in albedo.
+inline float3 nf_procedural_windows(NFMaterial m, float2 uv, thread float3& albedo, thread float& roughness) {
+    float2 cells = uv * m.windowParams.xy;
+    float2 cell = floor(cells);
+    float2 f = fract(cells);
+    float frame = m.windowEmission.w * 0.5f;
+    bool inWindow = all(f > frame) && all(f < 1.0f - frame);
+    if (!inWindow) return float3(0.0f);
+    uint h = nf_hash(uint3(uint(int(cell.x) + 65536), uint(int(cell.y) + 65536), uint(m.windowParams.w * 977.0f)));
+    float r = float(h & 0xFFFFu) / 65535.0f;
+    albedo *= 0.25f;
+    roughness = 0.05f;
+    if (r > m.windowParams.z) return float3(0.0f);
+    float variation = 0.5f + float((h >> 16) & 0xFFu) / 255.0f;
+    return m.windowEmission.rgb * variation;
+}
+
+// Evaluates a material. `vertexColor` multiplies base colour. Pass lod < 0 to
+// use hardware derivatives (raster); ray-tracing callers pass an explicit lod.
+inline NFSurface nf_eval_material(constant NFSceneResources& scene, NFMaterial m, float2 uv, float4 vertexColor, float lod) {
+    NFSurface s;
+    float4 base = m.baseColor * vertexColor;
+    float4 orm = float4(1.0f);
+    float4 nrm = float4(0.5f, 0.5f, 1.0f, 1.0f);
+    float4 emi = float4(1.0f);
+    if (lod < 0.0f) {
+        base *= nf_sample_scene_texture(scene, m.baseColorTexture, uv, float4(1.0f));
+        orm = nf_sample_scene_texture(scene, m.ormTexture, uv, float4(1.0f));
+        nrm = nf_sample_scene_texture(scene, m.normalTexture, uv, nrm);
+        emi = nf_sample_scene_texture(scene, m.emissiveTexture, uv, float4(1.0f));
+    } else {
+        base *= nf_sample_scene_texture_level(scene, m.baseColorTexture, uv, lod, float4(1.0f));
+        orm = nf_sample_scene_texture_level(scene, m.ormTexture, uv, lod, float4(1.0f));
+        nrm = nf_sample_scene_texture_level(scene, m.normalTexture, uv, lod, nrm);
+        emi = nf_sample_scene_texture_level(scene, m.emissiveTexture, uv, lod, float4(1.0f));
+    }
+    s.albedo = base.rgb;
+    s.opacity = base.a;
+    s.roughness = saturate(m.roughness * orm.g);
+    s.metallic = saturate(m.metallic * orm.b);
+    s.occlusion = mix(1.0f, orm.r, m.occlusionStrength);
+    s.emissive = m.emissive.rgb * emi.rgb;
+    float2 txy = (nrm.xy * 2.0f - 1.0f) * m.normalScale;
+    s.tangentNormal = normalize(float3(txy, sqrt(saturate(1.0f - dot(txy, txy)))));
+    s.shadingModel = m.shadingModel;
+    if ((m.flags & NFMaterialFlagProceduralWindows) != 0u) {
+        s.emissive += nf_procedural_windows(m, uv, s.albedo, s.roughness);
+    }
+    return s;
+}
+
+// Interpolated vertex attributes of one triangle, in world space.
+struct NFSurfaceHit {
+    float3 position;          // world
+    float3 normal;            // world, interpolated, unit
+    float3 geometricNormal;   // world, from the triangle winding (front side), unit
+    float4 tangent;           // world xyz, w = bitangent sign
+    float2 uv;
+    float4 color;
+    uint materialIndex;
+    uint instanceIndex;
+};
+
+// Fetches and interpolates triangle `primitive` of geometry `geometry` (submesh)
+// of instance `instanceIndex`. `bary` are the barycentrics of vertices 1 and 2.
+inline NFSurfaceHit nf_fetch_surface(constant NFSceneResources& scene, uint instanceIndex, uint geometry, uint primitive, float2 bary) {
+    NFInstance inst = scene.instances[instanceIndex];
+    NFSubmesh sub = scene.submeshes[inst.firstSubmesh + geometry];
+    uint base = sub.indexOffset + primitive * 3u;
+    NFVertex v0 = scene.vertices[sub.vertexOffset + scene.indices[base + 0]];
+    NFVertex v1 = scene.vertices[sub.vertexOffset + scene.indices[base + 1]];
+    NFVertex v2 = scene.vertices[sub.vertexOffset + scene.indices[base + 2]];
+    float3 w = float3(1.0f - bary.x - bary.y, bary.x, bary.y);
+
+    float3 p = v0.position * w.x + v1.position * w.y + v2.position * w.z;
+    float3 n = v0.normal * w.x + v1.normal * w.y + v2.normal * w.z;
+    float4 t = v0.tangent * w.x + v1.tangent * w.y + v2.tangent * w.z;
+    float3x3 normalMatrix = float3x3(inst.normalMatrix[0].xyz, inst.normalMatrix[1].xyz, inst.normalMatrix[2].xyz);
+    float3x3 model3 = float3x3(inst.modelMatrix[0].xyz, inst.modelMatrix[1].xyz, inst.modelMatrix[2].xyz);
+
+    NFSurfaceHit hit;
+    hit.position = (inst.modelMatrix * float4(p, 1.0f)).xyz;
+    hit.normal = normalize(normalMatrix * n);
+    float3 gw0 = (inst.modelMatrix * float4(v0.position, 1.0f)).xyz;
+    float3 gw1 = (inst.modelMatrix * float4(v1.position, 1.0f)).xyz;
+    float3 gw2 = (inst.modelMatrix * float4(v2.position, 1.0f)).xyz;
+    hit.geometricNormal = normalize(cross(gw1 - gw0, gw2 - gw0));
+    hit.tangent = float4(normalize(model3 * t.xyz), t.w >= 0.0f ? 1.0f : -1.0f);
+    hit.uv = v0.uv0 * w.x + v1.uv0 * w.y + v2.uv0 * w.z;
+    hit.color = nf_unpack_rgba8(v0.color) * w.x + nf_unpack_rgba8(v1.color) * w.y + nf_unpack_rgba8(v2.color) * w.z;
+    hit.materialIndex = scene.instanceMaterials[inst.materialOffset + geometry];
+    hit.instanceIndex = instanceIndex;
+    return hit;
+}
+
+// Tangent-space normal -> world, given an interpolated normal and tangent.
+inline float3 nf_apply_normal_map(float3 n, float4 tangent, float3 tangentNormal) {
+    float3 t = normalize(tangent.xyz - n * dot(n, tangent.xyz));
+    float3 b = cross(n, t) * tangent.w;
+    return normalize(t * tangentNormal.x + b * tangentNormal.y + n * tangentNormal.z);
+}
+
+#endif // NF_SCENE_ACCESS_H

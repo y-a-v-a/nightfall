@@ -1,0 +1,117 @@
+import Metal
+
+// Well-known frame resource names.
+//
+// The contract textures (docs/ARCHITECTURE.md, "Named frame textures") are
+// registered by the renderer before any pass runs. Cross-pass resources that
+// are not in that table are registered by the pass that produces them, in its
+// `resize`, with a neutral clear value, so a consumer finds them even when the
+// producer is disabled. The comment on each key names its producer.
+
+public extension TextureKey {
+    // MARK: Contract textures (registered by the renderer)
+
+    /// depth32Float, render size. Reverse-Z, cleared to 0. GBufferPass.
+    static let depth: TextureKey = "depth"
+    /// rgba8Unorm_srgb, render. rgb = base colour, a = shading model id / 255.
+    static let gbufferAlbedo: TextureKey = "gbufferAlbedo"
+    /// rg16Snorm, render. Octahedral world-space normal (`nf_oct_decode`).
+    static let gbufferNormal: TextureKey = "gbufferNormal"
+    /// rgba8Unorm, render. r = roughness, g = metallic, b = ambient occlusion, a = NFGBufferFlags / 255.
+    static let gbufferMaterial: TextureKey = "gbufferMaterial"
+    /// rg11b10Float, render. Emitted luminance in nits.
+    static let gbufferEmissive: TextureKey = "gbufferEmissive"
+    /// rg16Float, render. Un-jittered motion in UV units, current − previous. Sky pixels included.
+    static let velocity: TextureKey = "velocity"
+    /// r32Float with full mips, render. Linear view depth (−z_view, metres), min pyramid. Sky = NF_SKY_LINEAR_DEPTH. DepthPyramidPass.
+    static let linearDepthPyramid: TextureKey = "linearDepthPyramid"
+    /// rg11b10Float, render. Outgoing diffuse radiance from direct lights (albedo applied). DeferredLightingPass.
+    static let directDiffuse: TextureKey = "directDiffuse"
+    /// rg11b10Float, render. Outgoing specular radiance from direct lights. DeferredLightingPass.
+    static let directSpecular: TextureKey = "directSpecular"
+    /// rgba8Unorm, render. r = directional (moon) visibility, gba reserved. Cleared to 1. DeferredLightingPass (using Shadows.h).
+    static let shadowMask: TextureKey = "shadowMask"
+    /// rgba16Float, render. rgb = indirect irradiance / pi, a = AO. DiffuseGIPass.
+    static let giDiffuse: TextureKey = "giDiffuse"
+    /// rgba16Float, render. rgb = specular radiance arriving along the reflection, a = confidence. ReflectionPass.
+    static let reflections: TextureKey = "reflections"
+    /// rgba16Float, render. HDR scene: sky, lit opaque, transparents, fog.
+    static let sceneColor: TextureKey = "sceneColor"
+    /// rgba16Float, output. Previous frame's `resolved` (history pair with `resolved`, swapped every frame).
+    static let sceneColorHistory: TextureKey = "sceneColorHistory"
+    /// rgba16Float, output. TemporalResolvePass output.
+    static let resolved: TextureKey = "resolved"
+    /// rg11b10Float with mips, output/2. BloomPass. Mip 0 is added by OutputPass.
+    static let bloomPyramid: TextureKey = "bloomPyramid"
+    /// The presented image (drawable or off-screen target). Set by the renderer each frame.
+    static let final: TextureKey = "final"
+
+    // MARK: Additional shared textures registered by the renderer
+
+    /// rgba16Float, output. Post chain working colour: DepthOfFieldPass writes it from `resolved`;
+    /// BloomPass, LensPass and OutputPass read it.
+    static let postColor: TextureKey = "postColor"
+    /// rgba16Float, render. Written by whichever pass owns the active pass-written debug view
+    /// (clusters, fog, ray-traced views). Displayed as-is by OutputPass.
+    static let debug: TextureKey = "debug"
+
+    // MARK: Cross-pass textures registered by their producer
+
+    /// depth32Float 2D array (one layer per cascade). ShadowPass. Reverse-Z ortho, cleared to 0.
+    static let shadowCascades: TextureKey = "shadowCascades"
+    /// depth32Float. Local-light shadow atlas. ShadowPass.
+    static let shadowAtlas: TextureKey = "shadowAtlas"
+    /// rgba16Float 256×64. Atmosphere transmittance LUT. SkyPass.
+    static let skyTransmittanceLUT: TextureKey = "skyTransmittanceLUT"
+    /// rgba16Float 32×32. Multiple-scattering LUT. SkyPass.
+    static let skyMultiScatteringLUT: TextureKey = "skyMultiScatteringLUT"
+    /// rgba16Float 192×108. Sky radiance by direction (see Sky.h `nf_sample_sky`). SkyPass.
+    static let skyViewLUT: TextureKey = "skyViewLUT"
+    /// rgba16Float 3D 160×88×64. rgb = in-scattered radiance, a = transmittance, integrated
+    /// front to back (see Fog.h). VolumetricFogPass. Cleared to (0,0,0,1).
+    static let fogVolume: TextureKey = "fogVolume"
+    /// rg11b10Float, output/2. Lens streaks, ghosts and glare, added by OutputPass. LensPass.
+    static let lensFlare: TextureKey = "lensFlare"
+}
+
+public extension BufferKey {
+    /// NFClusterEntry × NF_CLUSTER_COUNT. LightClusterPass.
+    static let lightClusterGrid: BufferKey = "lightClusterGrid"
+    /// UInt32 light indices, NF_CLUSTER_COUNT × NF_MAX_LIGHTS_PER_CLUSTER. LightClusterPass.
+    static let lightClusterIndices: BufferKey = "lightClusterIndices"
+    /// NFShadowData, one copy per frame in flight. ShadowPass.
+    static let shadowData: BufferKey = "shadowData"
+    /// NFLocalShadow array, one copy per frame in flight. ShadowPass.
+    static let localShadows: BufferKey = "localShadows"
+    /// NFExposure, written on the GPU every frame. ExposurePass; read by OutputPass.
+    static let exposure: BufferKey = "exposure"
+}
+
+extension FrameResources {
+    /// Registers the contract textures. Called by the renderer on start-up and
+    /// whenever sizes or settings change.
+    func registerStandardTextures() throws {
+        try register(.depth, TextureSpec(.depth32Float, usage: [.shaderRead], clear: .depth(0)))
+        try register(.gbufferAlbedo, TextureSpec(.rgba8Unorm_srgb, usage: [.shaderRead]))
+        try register(.gbufferNormal, TextureSpec(.rg16Snorm, usage: [.shaderRead]))
+        try register(.gbufferMaterial, TextureSpec(.rgba8Unorm, usage: [.shaderRead]))
+        try register(.gbufferEmissive, TextureSpec(.rg11b10Float, usage: [.shaderRead]))
+        try register(.velocity, TextureSpec(.rg16Float, usage: [.shaderRead]))
+        try register(.linearDepthPyramid, TextureSpec(.r32Float, mips: .full, clear: .color(Double(NFConstants.skyLinearDepth), 0, 0, 0)))
+        try register(.directDiffuse, TextureSpec(.rg11b10Float))
+        try register(.directSpecular, TextureSpec(.rg11b10Float))
+        try register(.shadowMask, TextureSpec(.rgba8Unorm, clear: .one))
+        try register(.giDiffuse, TextureSpec(.rgba16Float, clear: .color(0, 0, 0, 1)))
+        try register(.reflections, TextureSpec(.rgba16Float))
+        try register(.sceneColor, TextureSpec(.rgba16Float))
+        try registerHistory(.resolved, history: .sceneColorHistory, TextureSpec(.rgba16Float, .output()))
+        try register(.bloomPyramid, TextureSpec(.rg11b10Float, .output(0.5), mips: .count(6)))
+        try register(.postColor, TextureSpec(.rgba16Float, .output()))
+        try register(.debug, TextureSpec(.rgba16Float))
+    }
+
+    /// Registers the shared buffers whose producer always exists.
+    func registerStandardBuffers() throws {
+        try register(.exposure, BufferSpec(length: MemoryLayout<NFExposure>.stride, storage: .shared))
+    }
+}

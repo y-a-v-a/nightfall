@@ -1,0 +1,236 @@
+import Foundation
+import Metal
+import simd
+
+/// A range of a buffer, from the per-frame allocator or elsewhere.
+public struct BufferSlice {
+    public let buffer: MTLBuffer
+    public let offset: Int
+    public let length: Int
+
+    public init(buffer: MTLBuffer, offset: Int = 0, length: Int? = nil) {
+        self.buffer = buffer
+        self.offset = offset
+        self.length = length ?? (buffer.length - offset)
+    }
+
+    public var contents: UnsafeMutableRawPointer { buffer.contents() + offset }
+    public var gpuAddress: UInt64 { buffer.gpuAddress + UInt64(offset) }
+}
+
+/// Bump allocator for small per-frame data (uniform blocks, light lists built on
+/// the CPU). One arena per frame in flight; memory stays valid until the GPU has
+/// finished the frame. Shared storage.
+public final class FrameAllocator {
+    private let device: MTLDevice
+    private var arenas: [[MTLBuffer]]
+    private var slot = 0
+    private var arenaIndex = 0
+    private var cursor = 0
+    public let arenaSize: Int
+
+    init(device: MTLDevice, arenaSize: Int = 4 << 20) throws {
+        self.device = device
+        self.arenaSize = arenaSize
+        arenas = []
+        for i in 0..<NFConstants.framesInFlight {
+            guard let b = device.makeBuffer(length: arenaSize, options: .storageModeShared) else {
+                throw NightfallError.resourceCreationFailed("frame allocator arena")
+            }
+            b.label = "FrameAllocator[\(i)]"
+            arenas.append([b])
+        }
+    }
+
+    func begin(slot: Int) {
+        self.slot = slot
+        arenaIndex = 0
+        cursor = 0
+    }
+
+    /// Uninitialised bytes, aligned (256 covers every Metal buffer-offset rule).
+    public func allocate(length: Int, alignment: Int = 256) -> BufferSlice {
+        let length = max(length, 16)
+        cursor = (cursor + alignment - 1) / alignment * alignment
+        if cursor + length > arenas[slot][arenaIndex].length {
+            arenaIndex += 1
+            cursor = 0
+            if arenaIndex >= arenas[slot].count {
+                let size = max(arenaSize, length)
+                guard let b = device.makeBuffer(length: size, options: .storageModeShared) else {
+                    fatalError("Nightfall: FrameAllocator could not grow by \(size) bytes")
+                }
+                b.label = "FrameAllocator[\(slot)].\(arenaIndex)"
+                arenas[slot].append(b)
+            }
+        }
+        let slice = BufferSlice(buffer: arenas[slot][arenaIndex], offset: cursor, length: length)
+        cursor += length
+        return slice
+    }
+
+    public func allocate<T>(_ value: T) -> BufferSlice {
+        let slice = allocate(length: MemoryLayout<T>.stride)
+        slice.contents.storeBytes(of: value, as: T.self)
+        return slice
+    }
+
+    public func allocate<T>(array: [T]) -> BufferSlice {
+        let slice = allocate(length: MemoryLayout<T>.stride * max(array.count, 1))
+        array.withUnsafeBytes { raw in
+            if let base = raw.baseAddress { slice.contents.copyMemory(from: base, byteCount: raw.count) }
+        }
+        return slice
+    }
+}
+
+/// One thing to rasterise: a submesh of an instance with its resolved material.
+public struct DrawItem: Sendable {
+    public var instanceIndex: UInt32
+    /// Global submesh index (into `SceneGPU.submeshes`).
+    public var submeshIndex: UInt32
+    public var materialIndex: UInt32
+    public var alphaMode: AlphaMode
+    public var shadingModel: ShadingModel
+    public var doubleSided: Bool
+    /// The instance transform has a negative determinant (flip winding).
+    public var mirrored: Bool
+    public var isDynamic: Bool
+    /// View-space depth of the instance bounds centre (m), for sorting.
+    public var viewDepth: Float
+
+    public var drawData: NFDrawData {
+        NFDrawData(instanceIndex: instanceIndex, submeshIndex: submeshIndex, materialIndex: materialIndex,
+                   flags: isDynamic ? 2 : 0)
+    }
+}
+
+/// Result of SceneUpdatePass culling, for this frame's camera.
+public final class Visibility {
+    /// Opaque and alpha-tested draws, front to back.
+    public var opaque: [DrawItem] = []
+    /// Alpha-blended draws (glass), back to front.
+    public var transparent: [DrawItem] = []
+    /// Camera frustum (un-jittered).
+    public var frustum = Frustum(viewProjection: matrix_identity_float4x4)
+    public var visibleInstanceCount = 0
+    public var culledInstanceCount = 0
+
+    public init() {}
+}
+
+/// Everything a pass needs for one frame. Created by the renderer per frame.
+public final class FrameContext {
+    public let context: RenderContext
+    /// The command buffer for the current pass. With per-pass timing on, each
+    /// pass gets its own; do not keep it beyond `execute`.
+    public internal(set) var commandBuffer: MTLCommandBuffer
+    public let resources: FrameResources
+    /// Uploaded scene (geometry, materials, lights, acceleration structure).
+    public let scene: SceneGPU
+    /// The CPU-side scene being rendered.
+    public let sceneModel: Scene
+    public let camera: Camera
+    public let settings: RenderSettings
+    /// CPU copy of this frame's uniforms.
+    public let uniforms: NFFrameUniforms
+    /// GPU copy of `uniforms`; bound at `NFBufferIndexFrame` by `bindCommon`.
+    public let uniformsSlice: BufferSlice
+    public let allocator: FrameAllocator
+    public let visibility: Visibility
+    public let debugView: DebugView
+    /// Frames rendered since the renderer was created.
+    public let frameIndex: Int
+    /// Frame-in-flight slot (0 ..< NF_FRAMES_IN_FLIGHT).
+    public let frameSlot: Int
+    /// History textures hold garbage this frame (first frame, resize, camera cut).
+    public let historyInvalid: Bool
+    /// Name of the pass being executed (used for encoder labels).
+    public internal(set) var passName: String = ""
+
+    init(context: RenderContext, commandBuffer: MTLCommandBuffer, resources: FrameResources, scene: SceneGPU,
+         sceneModel: Scene, camera: Camera, settings: RenderSettings, uniforms: NFFrameUniforms,
+         uniformsSlice: BufferSlice, allocator: FrameAllocator, visibility: Visibility, debugView: DebugView,
+         frameIndex: Int, frameSlot: Int, historyInvalid: Bool) {
+        self.context = context
+        self.commandBuffer = commandBuffer
+        self.resources = resources
+        self.scene = scene
+        self.sceneModel = sceneModel
+        self.camera = camera
+        self.settings = settings
+        self.uniforms = uniforms
+        self.uniformsSlice = uniformsSlice
+        self.allocator = allocator
+        self.visibility = visibility
+        self.debugView = debugView
+        self.frameIndex = frameIndex
+        self.frameSlot = frameSlot
+        self.historyInvalid = historyInvalid
+    }
+
+    public var device: MTLDevice { context.device }
+    public var renderSize: SIMD2<Int> { resources.renderSize }
+    public var outputSize: SIMD2<Int> { resources.outputSize }
+
+    /// Shortcut for `resources.texture(key)`.
+    public func texture(_ key: TextureKey) -> MTLTexture { resources.texture(key) }
+    /// Shortcut for `resources.buffer(key)`.
+    public func buffer(_ key: BufferKey) -> MTLBuffer { resources.buffer(key) }
+
+    // MARK: Encoders
+
+    public func makeComputeEncoder(_ label: String? = nil) throws -> MTLComputeCommandEncoder {
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+            throw NightfallError.resourceCreationFailed("compute encoder for \(passName)")
+        }
+        encoder.label = label.map { "\(passName).\($0)" } ?? passName
+        return encoder
+    }
+
+    public func makeRenderEncoder(_ descriptor: MTLRenderPassDescriptor, _ label: String? = nil) throws -> MTLRenderCommandEncoder {
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else {
+            throw NightfallError.resourceCreationFailed("render encoder for \(passName)")
+        }
+        encoder.label = label.map { "\(passName).\($0)" } ?? passName
+        return encoder
+    }
+
+    public func makeBlitEncoder(_ label: String? = nil) throws -> MTLBlitCommandEncoder {
+        guard let encoder = commandBuffer.makeBlitCommandEncoder() else {
+            throw NightfallError.resourceCreationFailed("blit encoder for \(passName)")
+        }
+        encoder.label = label.map { "\(passName).\($0)" } ?? passName
+        return encoder
+    }
+
+    public func makeAccelerationStructureEncoder(_ label: String? = nil) throws -> MTLAccelerationStructureCommandEncoder {
+        guard let encoder = commandBuffer.makeAccelerationStructureCommandEncoder() else {
+            throw NightfallError.resourceCreationFailed("acceleration structure encoder for \(passName)")
+        }
+        encoder.label = label.map { "\(passName).\($0)" } ?? passName
+        return encoder
+    }
+
+    // MARK: Common bindings
+
+    /// Binds frame uniforms at `NFBufferIndexFrame` and the scene argument
+    /// buffer at `NFBufferIndexScene`, and marks the acceleration structure as
+    /// read so this encoder waits for the frame's TLAS refit.
+    public func bindCommon(_ encoder: MTLComputeCommandEncoder) {
+        encoder.setBuffer(uniformsSlice.buffer, offset: uniformsSlice.offset, index: NFBufferIndex.frame)
+        let scene = self.scene.resourcesSlice
+        encoder.setBuffer(scene.buffer, offset: scene.offset, index: NFBufferIndex.scene)
+        self.scene.useAccelerationStructure(encoder)
+    }
+
+    /// Binds frame uniforms and scene resources to both vertex and fragment stages.
+    public func bindCommon(_ encoder: MTLRenderCommandEncoder) {
+        let scene = self.scene.resourcesSlice
+        encoder.setVertexBuffer(uniformsSlice.buffer, offset: uniformsSlice.offset, index: NFBufferIndex.frame)
+        encoder.setVertexBuffer(scene.buffer, offset: scene.offset, index: NFBufferIndex.scene)
+        encoder.setFragmentBuffer(uniformsSlice.buffer, offset: uniformsSlice.offset, index: NFBufferIndex.frame)
+        encoder.setFragmentBuffer(scene.buffer, offset: scene.offset, index: NFBufferIndex.scene)
+        self.scene.useAccelerationStructure(encoder)
+    }
+}

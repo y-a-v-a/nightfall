@@ -1,0 +1,361 @@
+# Nightfall — architecture contract
+
+Nightfall is a reusable macOS Metal renderer in Swift. Its pipeline follows the
+stage breakdown in Ben Houston's "GTA 6 graphics rendering: what we know so far"
+(https://ben3d.ca/blog/gta-6-graphics-rendering-what-we-know-so-far): a deferred
+opaque pass, clustered textured area lights, shadow maps with PCSS, per-pixel
+ray-traced diffuse GI, hybrid SSR + ray-traced reflections, froxel fog plus a
+far raymarch, water, and a cinematic presentation chain ending in a temporal
+resolve. The demo, `StahlHouse`, renders Los Angeles at night from Case Study
+House #22.
+
+This file is the contract between modules. If code and this file disagree,
+fix one of them in the same change.
+
+## Package layout
+
+```
+Package.swift                 swift-tools 6.0, macOS 15+, Swift language mode 5
+Sources/Nightfall/            the library (no demo content, no AppKit windows)
+  Core/                       device context, shader library, resource pool, math, camera
+  Scene/                      meshes, materials, instances, lights, environment
+  Passes/                     one file (or folder) per render pass
+  Shaders/                    .metal + .h sources, shipped as resources
+  Renderer.swift              pass list, per-frame uniforms, render(scene:camera:to:)
+Sources/StahlHouse/           demo executable: content generation + window + headless capture
+Tests/NightfallTests/         math, packing, culling, cluster assignment, shader compile
+```
+
+Build with `swift build -c release`. SwiftPM does not compile `.metal`, so
+shaders ship as text resources and `ShaderLibrary` compiles them at start-up
+with `MTLDevice.makeLibrary(source:)` after resolving `#include "…"` itself.
+Every shader file must compile; a test compiles all of them.
+
+How the shader library works:
+
+- Each `.metal` file is compiled on its own (one Metal library per file).
+- `#include "x"` is looked up next to the including file, then in `Shaders/`.
+  A header with an include guard (`#ifndef X` / `#define X` as its first two
+  directives) or `#pragma once` is inlined at most once per file. Include
+  cycles are an error.
+- `#line` directives are inserted, so compiler errors name the original file
+  and line.
+- Fast math is on; the language version is the newest available (Metal 4.0 on
+  macOS 26, 3.2 on macOS 15).
+- Libraries and pipeline states are cached. `NIGHTFALL_SHADER_DIR=<path>`
+  reads shaders from a source folder instead of the bundle, for editing
+  without rebuilding.
+
+## Conventions (non-negotiable)
+
+- Right-handed world, +Y up, metres. Camera looks down -Z in view space.
+- Reverse-Z, infinite far plane, `depth32Float`, depth compare `greater`, clear 0.
+- Matrices are `simd_float4x4`, column vectors, `clip = P * V * M * p`.
+- Lighting is HDR linear Rec.709 in `rgba16Float`. Units are photometric:
+  luminance cd/m², illuminance lux, area-light emission in cd/m² (nits).
+  Exposure is expressed in EV100. The night scene sits around EV100 -1…3.
+- Jitter is applied in the projection (Halton 2,3). Motion vectors are
+  un-jittered, in UV units, `current - previous`.
+- Swift and Metal share struct layouts through `Shaders/ShaderTypes.h`
+  (plain C, fixed-size simd types, explicit padding). Swift mirrors them in
+  `Core/ShaderTypes.swift` with `MemoryLayout` asserts in the tests. The tests
+  also ask the Metal compiler for `sizeof`/`offsetof` and compare.
+- No force-unwrap on Metal object creation outside start-up; start-up errors
+  throw `NightfallError`.
+- Every pass owns a debug label, pushes a debug group, and reports GPU time.
+  The renderer does the debug group and the timing for you.
+- Lights emit along their local -Z axis. Use
+  `AreaLight.transform(at:facing:)` to aim one.
+
+## Frame structure
+
+`Renderer.render(scene:camera:to:)` runs an ordered list of `RenderPass`
+objects. `to:` is either a `CAMetalDrawable` (presented) or an off-screen
+`MTLTexture`. A pass declares nothing up front; it reads and writes named
+textures in `FrameResources` and receives a `FrameContext`.
+
+```swift
+public protocol RenderPass: AnyObject {
+    var name: String { get }
+    var isEnabled: Bool { get set }
+    func resize(context: RenderContext, resources: FrameResources) throws
+    func execute(frame: FrameContext) throws
+    /// Called instead of `execute` when `isEnabled` is false. Default: nothing.
+    func writeNeutral(frame: FrameContext) throws
+}
+```
+
+Every pass has an `init(context: RenderContext) throws`, where it builds its
+pipelines. The renderer creates all passes in `Renderer.makeDefaultPasses`.
+`resize` runs before the first frame and again whenever the render size, the
+output size or `RenderSettings` change. Register textures and buffers there.
+
+`FrameContext` carries: command buffer, `FrameResources`, `FrameUniforms`
+(view/proj/inverse/previous matrices, jitter, camera position, time, frame
+index, render size, output size, exposure; CPU copy in `uniforms`, GPU copy in
+`uniformsSlice`), the `SceneGPU` (uploaded geometry, materials, instance
+buffer, light buffers, acceleration structure), the CPU `Scene`, the camera,
+the settings, the debug view, `visibility` (this frame's culled draw lists),
+`historyInvalid`, and a per-frame bump allocator for small uniform blocks.
+
+Internal render resolution and output resolution are separate (default
+internal 1440p-class at 0.67× output; the temporal resolve upscales).
+
+With `settings.debug.perPassTiming` on (the default), each pass gets its own
+command buffer, so `frame.commandBuffer` changes between passes; never keep it.
+Read the GPU times from `renderer.timings` (`.table` prints them).
+
+### Writing a pass
+
+Helpers so a pass does not repeat boilerplate:
+
+- `ComputeKernel(context, file:, function:)` then
+  `kernel.dispatch(frame, width:, height:) { encoder in … }`. It makes an
+  encoder, binds the frame uniforms and scene, and dispatches exactly
+  width × height threads.
+- `FullscreenPass(context, file:, fragment:)` then
+  `pass.draw(frame, to: [textures]) { encoder in … }`. The `.metal` file must
+  `#include "Fullscreen.h"`, which provides the vertex function.
+- `frame.makeComputeEncoder()`, `makeRenderEncoder(_:)`, `makeBlitEncoder()`
+  label encoders with the pass name. `frame.bindCommon(encoder)` binds slots 0
+  and 1 (below).
+- `context.shaders.computePipeline(file:function:)` and
+  `renderPipeline(RenderPipelineDescription)` build cached pipeline states.
+
+Binding slots, the same in every shader:
+
+| Slot | Contents |
+|---|---|
+| `buffer(0)` | `constant NFFrameUniforms&` |
+| `buffer(1)` | `constant NFSceneResources&`: argument buffer holding pointers to every scene buffer, the texture table and the acceleration structure |
+| `buffer(2)` and up | the pass's own data |
+
+Scene resources live in a residency set attached to the command queue, so
+passes never call `useResource` for them. `bindCommon` marks the acceleration
+structure as read so the encoder waits for this frame's TLAS refit.
+
+### Named frame textures
+
+Registered by the renderer before any pass runs:
+
+| Key | Format | Size | Contents |
+|---|---|---|---|
+| `depth` | depth32Float | render | reverse-Z scene depth |
+| `gbufferAlbedo` | rgba8Unorm_srgb | render | base colour rgb, a = shading model id / 255 |
+| `gbufferNormal` | rg16Snorm | render | octahedral world normal |
+| `gbufferMaterial` | rgba8Unorm | render | roughness, metallic, ambient occlusion, flags / 255 (`NFGBufferFlags`) |
+| `gbufferEmissive` | rg11b10Float | render | emitted luminance, pre-exposed by nothing |
+| `velocity` | rg16Float | render | motion vectors, sky pixels included |
+| `linearDepthPyramid` | r32Float, mips | render | linear view depth (−z_view, metres), min pyramid (Hi-Z); sky = `NF_SKY_LINEAR_DEPTH` |
+| `directDiffuse`, `directSpecular` | rg11b10Float | render | outgoing radiance from direct light (diffuse has albedo applied); split so skin/GI can treat them apart |
+| `shadowMask` | rgba8Unorm | render | r = directional visibility, rest reserved |
+| `giDiffuse` | rgba16Float | render | denoised indirect irradiance / π, a = AO |
+| `reflections` | rgba16Float | render | denoised specular radiance, a = confidence |
+| `sceneColor` | rgba16Float | render | lit opaque + sky + transparents + fog |
+| `sceneColorHistory` | rgba16Float | output | temporal resolve history (previous frame's `resolved`) |
+| `resolved` | rgba16Float | output | after temporal resolve |
+| `postColor` | rgba16Float | output | post chain colour: depth of field output, read by bloom, lens and output |
+| `bloomPyramid` | rg11b10Float, 6 mips | output/2 | |
+| `debug` | rgba16Float | render | written by the pass that owns the active pass-written debug view |
+| `final` | bgra8Unorm_srgb or rgba16Float (EDR) | output | presented (the drawable or off-screen target) |
+
+`resolved` and `sceneColorHistory` are a history pair: the renderer swaps them
+after every frame.
+
+Shared textures and buffers outside this table are registered by the pass
+that produces them, in its `resize`, with a neutral starting value. Their keys
+are declared in `Core/ResourceKeys.swift`, so consumers can find them even
+when the producer is switched off:
+
+| Key | Kind | Producer | Contents |
+|---|---|---|---|
+| `shadowCascades` | depth32Float 2D array | ShadowPass | moon cascades, reverse-Z ortho |
+| `shadowAtlas` | depth32Float | ShadowPass | local-light shadow atlas |
+| `shadowData` | buffer, per frame | ShadowPass | `NFShadowData` |
+| `localShadows` | buffer, per frame | ShadowPass | `NFLocalShadow[]`, indexed by `NFAreaLight.shadowIndex` |
+| `lightClusterGrid` | buffer | LightClusterPass | `NFClusterEntry` per cluster |
+| `lightClusterIndices` | buffer | LightClusterPass | light indices |
+| `skyTransmittanceLUT`, `skyMultiScatteringLUT`, `skyViewLUT` | rgba16Float | SkyPass | atmosphere LUTs (sky-view layout in `Sky.h`) |
+| `fogVolume` | rgba16Float 3D | VolumetricFogPass | in-scatter rgb, transmittance a (layout in `Fog.h`) |
+| `lensFlare` | rg11b10Float, output/2 | LensPass | added by OutputPass |
+| `exposure` | buffer | ExposurePass (registered by the renderer) | `NFExposure`, read by OutputPass |
+
+A pass's private textures use keys prefixed with the pass name
+(`"gi.halfResNormal"`). `FrameResources` supports history pairs
+(`registerHistory`, swapped by the renderer), ping-pong pairs
+(`registerPingPong`, swapped by the pass) and per-frame buffer copies
+(`BufferSpec(perFrame: true)`) for data the CPU writes every frame.
+
+Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
+5 unlit emissive. Skin is identified by this id; there is no stencil buffer
+(`depth` has no stencil).
+
+### Pass order (maps to the article's stages)
+
+1. `SceneUpdatePass` — culling, LOD choice, instance upload, TLAS refit. (Stage 1)
+2. `ShadowPass` — moon/sun cascades (4 × 2048), cached local-light atlas
+   (4096², static fixtures cached, N updates per frame). (Stage 2)
+3. `GBufferPass` — opaque geometry, parallax occlusion optional. (Stage 1)
+4. `DepthPyramidPass` — Hi-Z for screen traces.
+   - `DebugRayTracePass` — debug only: ray-traces primary visibility into
+     `debug` when a ray-traced debug view is active. Does nothing otherwise.
+5. `LightClusterPass` — 16×9×24 view clusters, compute-built light lists. (Stage 2)
+6. `DeferredLightingPass` — textured area lights via linearly transformed
+   cosines (rect, disk, tube, sphere), PCSS visibility multiplied in
+   separately, tinted shadows through coloured glass. Writes `shadowMask`,
+   because ShadowPass runs before the G-buffer exists. (Stage 2)
+7. `DiffuseGIPass` — one ray per pixel at half resolution: screen trace
+   against Hi-Z first, continue into the BVH on a miss, simplified hit
+   lighting, further bounces from a world-space irradiance cache
+   (camera-centred clipmap of SH probes), temporal + à-trous denoise,
+   depth/normal-aware upsample. (Stage 3)
+8. `ReflectionPass` — GGX-importance-sampled rays, SSR first then BVH, sky /
+   captured cube fallback, own temporal + spatial denoiser. Planar mirror
+   support for flagged surfaces. (Stage 4)
+9. `SkyPass` — physically based atmosphere LUTs (transmittance,
+   multi-scattering, sky-view), moon disc, star field, urban sky-glow term.
+   Draws the sky into the sky pixels (depth 0) of `sceneColor`. (Stage 5)
+10. `CloudPass` — procedural volumetric clouds, quarter-res, temporally
+    reprojected, lit by moon and by the city from below. (Stage 5)
+11. `LightingCompositePass` — direct + GI·albedo + reflections·BRDF + emissive,
+    written only to opaque pixels (depth > 0).
+12. `SkinPass` — separable screen-space SSS on skin pixels (shading model 1). (Stage 6)
+13. `DistantLightsPass` — LOD light sprites: millions of city lights as
+    energy-conserving HDR points with atmospheric extinction and twinkle. Not
+    in the article; needed for a city at night and modelled on GTA V's distant
+    light LODs.
+14. `VolumetricFogPass` — 160×88×64 froxel grid to 160 m, moon + clustered
+    local lights with shadow-map visibility, then half-res far raymarch that
+    keeps local-light scattering by sampling a top-down emission map of the
+    city. Applied to opaque here. (Stage 5)
+15. `WaterPass` — pool/ocean surface: wave normals, Fresnel, refraction of the
+    lit scene with depth absorption, SSR + ray-traced reflection, caustics. (Stage 7)
+16. `TransparentPass` — forward glass with clustered lights, reflection probe
+    and RT reflection reuse; each layer fogged at its own depth. (Stage 7)
+17. `TemporalResolvePass` — in-house TAA with variance clipping, or MetalFX
+    temporal upscaling when available (the PSSR role). (Presentation)
+18. `ExposurePass` — histogram auto exposure with adaptation. Writes `exposure`.
+19. `DepthOfFieldPass` — physically parameterised CoC, gather bokeh.
+    `resolved` → `postColor`.
+20. `BloomPass` — 13-tap downsample / tent upsample chain, energy preserving.
+21. `LensPass` — anamorphic streaks, ghosts, veiling glare from bright lights.
+22. `OutputPass` — film-style tone mapping (AgX-like with a filmic shoulder),
+    colour grade LUT, vignette, grain, dithering, optional EDR output.
+
+Hair (strand rendering) is the one article stage not in v1; the pass list
+leaves room for it between 12 and 13.
+
+### Shared shader headers
+
+Each header has one owner. Others include it but ask the owner for changes.
+
+| Header | Owner | Contents |
+|---|---|---|
+| `ShaderTypes.h` | foundation | every struct shared with Swift, constants, enums |
+| `Common.h` | foundation | samplers, colour, octahedral normals, depth/position reconstruction, hashes |
+| `Fullscreen.h` | foundation | `nf_fullscreen_vertex` |
+| `GBuffer.h` | foundation | `nf_load_gbuffer` |
+| `BRDF.h` | foundation | GGX, Smith, Schlick, Lambert, environment BRDF; used by every pass that shades |
+| `SceneAccess.h` | foundation | texture table, material evaluation, vertex fetch and interpolation |
+| `RayTracing.h` | foundation | `nf_trace_closest`, `nf_trace_occluded`, `nf_shade_hit` |
+| `AreaLights.h` | DeferredLightingPass | `nf_eval_area_light` (placeholder: point lights) |
+| `Shadows.h` | ShadowPass | `nf_directional_shadow`, `nf_local_light_shadow` (placeholder: return 1) |
+| `Clusters.h` | LightClusterPass | cluster slicing and lookup |
+| `Sky.h` | SkyPass | sky-view LUT mapping, `nf_sample_sky` |
+| `Fog.h` | VolumetricFogPass | froxel mapping, `nf_sample_fog`, `nf_apply_fog` |
+
+## Scene model (CPU side)
+
+- `Mesh`: vertex buffer (position, normal, tangent, uv0, colour), index
+  buffer, submeshes, bounds, optional LOD chain. Front faces are
+  counter-clockwise. `MeshBuilder` makes boxes, planes, cylinders, spheres and
+  extruded profiles; uvs are in metres.
+- `Material`: base colour, metallic, roughness, emissive (nits), normal /
+  ORM / emissive textures, shading model, alpha mode, transmission tint,
+  optional procedural-window parameters for buildings.
+- `Instance`: mesh, material overrides, transform, flags (casts shadow, in
+  ray-tracing scene, static, visible). The previous transform is tracked by
+  `SceneGPU`, not stored on the instance.
+- `AreaLight`: shape (rect / disk / tube / sphere / spot cone), transform,
+  luminance, colour, optional emission texture, range, shadow mode
+  (none / cached / dynamic), volumetric flag.
+- `DistantLight`: position, colour·intensity (candela), size class (emitter
+  radius in metres), flicker seed. Stored in tiles for culling; millions are
+  expected.
+- `Environment`: atmosphere, moon direction/phase/illuminance, star field,
+  cloud layer, fog density and height falloff, city emission map, wind,
+  ambient term used by placeholders.
+- `WaterSurface`: plane or mesh, wave spectrum parameters, absorption, scattering.
+- `Camera`: position, orientation, focal length, sensor size, aperture,
+  focus distance, shutter, ISO / EV compensation.
+
+`Scene.revision` goes up on every structural change (adding meshes,
+materials, textures, instances, distant lights or water), and the renderer
+then uploads the whole scene again. Moving non-static instances, changing area
+lights and changing the environment are cheap per-frame updates.
+
+`SceneGPU` owns the uploaded form: one shared vertex/index buffer pair so the
+ray-tracing hit shader can fetch attributes by instance + primitive id, a
+material buffer, an instance buffer, a texture table (bindless, in the scene
+argument buffer), and the instance acceleration structure (one compacted
+BLAS per mesh, built once; the TLAS is refit every frame while dynamic
+instances exist). TLAS instance i is scene instance i, and BLAS geometry g is
+submesh g. `RayTracing.h` turns a hit into a shaded surface.
+
+## Settings
+
+`RenderSettings` is a plain struct with nested groups (shadows, gi,
+reflections, volumetrics, clouds, post, upscaling, debug) and quality presets
+`low / medium / high / ultra`, mirroring the tier idea in the article.
+Every pass must behave when its feature is disabled (write neutral output).
+
+## Demo executable
+
+`StahlHouse` builds its content procedurally (no downloaded assets):
+the house (steel frame, glass walls, cantilevered deck, pool, interior
+lights and furniture), the hillside, and Los Angeles below (street grid with
+the long boulevards, downtown and Century City skylines, freeway light
+streams, the basin fading into haze).
+
+Content comes from a type that conforms to `SceneProvider`
+(`Sources/StahlHouse/SceneProvider.swift`): it builds the `Scene`, names the
+cameras, and animates the scene each frame. `DemoScene.swift` is a placeholder
+provider; the real content replaces it.
+
+It runs two ways:
+
+- `StahlHouse` — an AppKit window with an `MTKView`, fly camera, a key to
+  cycle debug views, `P` to save a screenshot.
+- `StahlHouse --headless --out shot.png --width 2560 --height 1440 --frames 64 [--view name] [--camera name]`
+  — renders off-screen, letting temporal accumulation converge, and writes a
+  PNG. This is how every change is checked: look at the picture.
+
+Debug views (`--view`): albedo, normal, roughness, depth, velocity, direct,
+gi, reflections, shadows, clusters (heat map), fog, final, and also metallic,
+emissive, rt-albedo, rt-normal (ray-traced, to check against albedo and
+normal) and scenecolor. Clusters, fog and the ray-traced views are drawn into
+`debug` by the pass that owns them.
+
+## Changes from the first version of this contract
+
+- `RenderPass` gained `writeNeutral(frame:)` (with a default that does
+  nothing), so a switched-off pass can still leave valid outputs. Passes are
+  built with `init(context:)`.
+- Added `DebugRayTracePass` after `DepthPyramidPass`. It only runs for the
+  ray-traced debug views.
+- Added the `postColor` and `debug` textures, and the producer-registered
+  shared resources listed above. The original table had no place for shadow
+  maps, sky LUTs, fog, cluster lists, exposure or post-chain intermediates.
+- `linearDepthPyramid` stores linear view depth (−z_view), not Euclidean
+  distance from the camera. "View-space distance" was ambiguous; −z_view is
+  what clusters, fog slices and Hi-Z tracing want.
+- `shadowMask` is written by `DeferredLightingPass`, not `ShadowPass`, because
+  the G-buffer does not exist yet when `ShadowPass` runs.
+- Skin uses the shading model id rather than a stencil, since `depth` is
+  `depth32Float` without stencil.
+- The meaning of some channels is now pinned down: `giDiffuse` is irradiance
+  divided by π, `directDiffuse` has albedo applied, and `gbufferMaterial.a`
+  holds flags.
+- `Instance` has no previous-transform field; `SceneGPU` remembers last
+  frame's transform.
+- `DistantLight`'s size class is a radius in metres.

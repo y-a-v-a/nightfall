@@ -1,0 +1,132 @@
+import AppKit
+import Foundation
+import Nightfall
+
+// StahlHouse — the Nightfall demo.
+//
+//   StahlHouse                         window with fly camera
+//   StahlHouse --headless --out shot.png --width 2560 --height 1440 --frames 64 [--view name] [--camera name]
+//
+// Extra flags (both modes unless noted):
+//   --preset low|medium|high|ultra    quality preset (default high)
+//   --motion dx,dy,dz[,yawDeg]        headless: move the camera by this much per frame (tests motion vectors)
+//   --timings                         headless: print the GPU timing table
+//   --list                            print debug views and cameras, then exit
+
+/// The scene content. Replace `DemoScene()` with the real provider.
+let provider: SceneProvider = DemoScene()
+
+struct Options {
+    var headless = false
+    var out = "shot.png"
+    var width = 2560
+    var height = 1440
+    var frames = 64
+    var view: DebugView = .final
+    var camera: String?
+    var preset: RenderSettings.Quality = .high
+    var motion: SIMD4<Float>?
+    var printTimings = false
+    var list = false
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(("StahlHouse: " + message + "\n").data(using: .utf8)!)
+    exit(1)
+}
+
+func parseOptions(_ args: [String]) -> Options {
+    var o = Options()
+    var i = 0
+    func value(_ flag: String) -> String {
+        i += 1
+        guard i < args.count else { fail("\(flag) needs a value") }
+        return args[i]
+    }
+    func int(_ flag: String) -> Int {
+        let v = value(flag)
+        guard let n = Int(v), n > 0 else { fail("\(flag) expects a positive integer, got '\(v)'") }
+        return n
+    }
+    while i < args.count {
+        let a = args[i]
+        switch a {
+        case "--headless": o.headless = true
+        case "--out": o.out = value(a)
+        case "--width": o.width = int(a)
+        case "--height": o.height = int(a)
+        case "--frames": o.frames = int(a)
+        case "--view":
+            let v = value(a)
+            guard let view = DebugView(name: v) else { fail("unknown view '\(v)'. Views: \(DebugView.allCases.map(\.name).joined(separator: ", "))") }
+            o.view = view
+        case "--camera": o.camera = value(a)
+        case "--preset":
+            let v = value(a)
+            guard let q = RenderSettings.Quality(rawValue: v) else { fail("unknown preset '\(v)'") }
+            o.preset = q
+        case "--motion":
+            let parts = value(a).split(separator: ",").compactMap { Float($0) }
+            guard parts.count == 3 || parts.count == 4 else { fail("--motion expects dx,dy,dz[,yawDeg]") }
+            o.motion = SIMD4(parts[0], parts[1], parts[2], parts.count == 4 ? parts[3] : 0)
+        case "--timings": o.printTimings = true
+        case "--list": o.list = true
+        case "-NSDocumentRevisionsDebugMode", "YES": break   // Xcode noise, harmless
+        default: fail("unknown argument '\(a)'")
+        }
+        i += 1
+    }
+    return o
+}
+
+func namedCamera(_ name: String?) -> Camera {
+    let key = name ?? provider.defaultCamera
+    guard let c = provider.cameras[key] else {
+        fail("unknown camera '\(key)'. Cameras: \(provider.cameras.keys.sorted().joined(separator: ", "))")
+    }
+    return c
+}
+
+func runHeadless(_ o: Options) {
+    do {
+        let context = try RenderContext()
+        let scene = try provider.makeScene()
+        let renderer = try Renderer(context: context, settings: .preset(o.preset))
+        renderer.debugView = o.view
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let target = try ImageExport.makeTarget(context: context, width: o.width, height: o.height)
+        var cam = namedCamera(o.camera)
+        let start = Date()
+        try renderer.prepare(scene: scene)
+        let uploadSeconds = Date().timeIntervalSince(start)
+        for frame in 0..<o.frames {
+            provider.update(scene: scene, time: Double(frame) / 60.0)
+            if let m = o.motion, frame > 0 {
+                cam.position += SIMD3(m.x, m.y, m.z)
+                let yp = cam.yawPitch
+                cam.setYawPitch(yaw: yp.yaw + m.w * .pi / 180, pitch: yp.pitch)
+            }
+            try renderer.render(scene: scene, camera: cam, to: target)
+        }
+        renderer.waitUntilIdle()
+        let url = URL(fileURLWithPath: o.out)
+        try ImageExport.writePNG(target, to: url, context: context)
+        print(String(format: "Wrote %@ (%dx%d, %d frames, view %@, scene upload %.2f s, GPU %.2f ms/frame)",
+                     url.path, o.width, o.height, o.frames, o.view.name, uploadSeconds, renderer.timings.frameMilliseconds))
+        if o.printTimings { print(renderer.timings.table) }
+    } catch {
+        fail("\(error)")
+    }
+}
+
+let options = parseOptions(Array(CommandLine.arguments.dropFirst()))
+if options.list {
+    print("Debug views: " + DebugView.allCases.map(\.name).joined(separator: ", "))
+    print("Cameras: " + provider.cameras.keys.sorted().joined(separator: ", "))
+    exit(0)
+}
+if options.headless {
+    runHeadless(options)
+} else {
+    runWindow(options)
+}

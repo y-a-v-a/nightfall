@@ -1,0 +1,4 @@
+.build/
+.swiftpm/
+/screenshot-*.png
+/shot*.png
