@@ -16,7 +16,8 @@ import Nightfall
 // inset, whiteBalance, tint, grade (neutral|nightFilm|none), gradeIntensity, vignette, grain, dither,
 // edr, headroom, passTiming (0 = one command buffer per frame, for honest totals).
 // Feature switches of the other groups (1/0): shadows, pcss, gi, reflections, fog, farFog, fogRTShadows,
-// clouds, distantLights, dlHalo (distant-light halo strength, a number), panorama, water, glass, skin.
+// clouds, distantLights, dlHalo (distant-light halo strength, a number), panorama, water, glass, skin,
+// waterRT, caustics (1/0) and waterSSR (screen-space reflection steps, a number).
 
 /// Names of the flags main.swift should collect (each takes one value).
 let postOptionFlags: Set<String> = ["--ev", "--focus", "--aperture", "--set"]
@@ -114,6 +115,9 @@ private func applySetting(_ name: String, _ v: String, _ s: inout RenderSettings
     case "dlHalo": s.distantLights.haloStrength = f()
     case "panorama": s.distantLights.panorama = b()
     case "water": s.water.enabled = b()
+    case "waterRT": s.water.rayTracedReflections = b()
+    case "waterSSR": s.water.reflectionSteps = Int(f())
+    case "caustics": s.water.caustics = b()
     case "glass": s.transparents.enabled = b()
     case "skin": s.skin.enabled = b()
     default: fail("unknown setting '\(name)' (see PostOptions.swift)")
