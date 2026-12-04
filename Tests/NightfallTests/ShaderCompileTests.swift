@@ -35,7 +35,7 @@ final class ShaderCompileTests: XCTestCase {
     func testEveryPassBuildsItsPipelines() throws {
         let context = try RenderContext()
         let passes = try Renderer.makeDefaultPasses(context: context)
-        XCTAssertEqual(passes.count, 24)
+        XCTAssertEqual(passes.count, 25)
         // Data-flow order that wiring mistakes have broken before (see Renderer.makeDefaultPasses).
         func index<T: RenderPass>(_ type: T.Type) -> Int { passes.firstIndex { $0 is T } ?? -1 }
         XCTAssertLessThan(index(SkyPass.self), index(DiffuseGIPass.self), "GI samples this frame's sky LUT")
@@ -43,6 +43,7 @@ final class ShaderCompileTests: XCTestCase {
         XCTAssertLessThan(index(DistantLightsPanoramaPass.self), index(ReflectionPass.self), "the panorama is ready for reflections")
         XCTAssertLessThan(index(VolumetricFogPass.self), index(DistantLightsPass.self), "lights are dimmed by the fog's own transmittance")
         XCTAssertLessThan(index(DistantLightsPass.self), index(WaterPass.self), "water and glass see the city lights behind them")
+        XCTAssertLessThan(index(ForwardReflectionsPass.self), index(WaterPass.self), "water and glass read this frame's reflections")
         XCTAssertLessThan(index(WaterPass.self), index(TransparentPass.self))
         XCTAssertLessThan(index(TransparentPass.self), index(TemporalResolvePass.self))
     }

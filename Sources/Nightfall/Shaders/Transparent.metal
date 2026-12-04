@@ -16,10 +16,13 @@
 // going straight through and is raised to 1 / cos(refraction angle) for
 // slanted paths.
 //
-// Reflections: the `reflections` texture where it is valid for this pane (see
-// tr_reflections_valid), else screen-space march, else BVH ray, else sky +
-// distant-city panorama. Lamp highlights go through fw_eval_local_lights
-// (ForwardShading.h): clustered LTC area lights with shadow-map visibility.
+// Each pane is one draw (both faces of a double-sided pane are the same slab).
+// Every layer gets the cheap shading: Fresnel, tint, frosting, fog, and a sky +
+// distant-city reflection. Only the front-most pane at each pixel gets the traced
+// reflection (ForwardReflections, half resolution, read through
+// fw_front_reflection) and lamp highlights (fw_eval_specular_lights, which skips
+// lights that cannot make a visible highlight). Traced reflections leave out light
+// bulbs, so each lamp shows up once: as its analytic highlight.
 //
 // Fog is applied per pane at the pane's own depth.
 //
@@ -33,8 +36,8 @@
 
 // Keep in sync with TransparentPass.swift (TransparentParams).
 struct TransparentParams {
-    float4 settings;   // x reflection steps, y ray traced (1/0), z second-surface reflection (1/0), w glass thickness (m)
-    float4 misc;       // x frame index, y largest copy mip, z pixel angle (rad), w 0
+    float4 settings;   // unused (kept for layout)
+    float4 misc;       // x frame index, y largest copy mip, z pixel angle (rad), w 1 when ForwardReflections ran
 };
 
 struct GlassVaryings {
@@ -67,120 +70,33 @@ vertex GlassVaryings transparent_vertex(uint vid [[vertex_id]],
     return o;
 }
 
-// Everything about the pane at this pixel, shared by the colour and velocity outputs.
-struct GlassShading {
-    float3 added;
+// Thin-slab optics of a pane seen at NdotV: total reflectance and per-channel transmittance.
+struct GlassSlab {
+    float R;                     // one surface
+    float Rtotal;                // both surfaces with inter-reflections
     float3 transmittance;
-    float reflectance;           // luminance of the total reflectance
-    float frost;                 // 0 clear .. 1 fully frosted
-    float reflectionDistance;
+    float n;
 };
 
-// The `reflections` texture holds the reflection of the *opaque* surface behind the
-// pane, computed with that surface's normal and roughness. It is only the pane's
-// reflection when that surface lies in the pane's plane (glass resting on a mirror
-// or a polished counter): same normal, same depth, and the pass is confident.
-inline bool tr_reflections_valid(float4 refl, float3 gbufferNormal, float3 N, float opaqueDepth, float paneDepth) {
-    return refl.a > 0.5f && dot(gbufferNormal, N) > 0.999f && abs(opaqueDepth - paneDepth) < 0.03f;
+inline GlassSlab tr_slab(NFMaterial m, float NdotV) {
+    GlassSlab g;
+    g.n = m.ior > 1.0f ? m.ior : 1.5f;
+    g.R = fw_fresnel_dielectric(NdotV, 1.0f / g.n);
+    float T = 1.0f - g.R;
+    g.Rtotal = g.R + T * T * g.R / max(1.0f - g.R * g.R, 1e-4f);
+    float Ttotal = T * T / max(1.0f - g.R * g.R, 1e-4f);
+    float cosT = sqrt(max(1.0f - (1.0f - NdotV * NdotV) / (g.n * g.n), 1e-4f));
+    g.transmittance = Ttotal * pow(max(m.transmission.rgb, float3(1e-4f)), 1.0f / cosT) * m.transmission.a;
+    return g;
 }
 
-inline GlassShading tr_shade(GlassVaryings in, bool frontFacing, constant TransparentParams& p,
-                             constant NFDrawData& draw, constant NFLightingResources& lighting,
-                             texture2d<float> sceneCopy, texture2d<float> linearDepth, texture2d<float> skyViewLUT,
-                             texture2d<float> panorama, texture3d<float> fogVolume, texture2d<float> reflections,
-                             texture2d<float> gbufferNormal, texture2d<float> fogFarScatter,
-                             texture2d<float> fogFarTransmittance, constant NFFrameUniforms& frame, constant NFSceneResources& scene) {
-    constant NFSceneUniforms& su = *scene.uniforms;
-    NFMaterial m = scene.materials[draw.materialIndex];
-    NFSurface s = nf_eval_material(scene, m, in.uv, in.color, 0.0f);
-    float3 cam = frame.cameraPosition.xyz;
-    float3 P = in.world;
-    float distance = length(cam - P);
-    float3 V = (cam - P) / distance;
+// Shading normal of the pane, facing the eye.
+inline float3 tr_normal(GlassVaryings in, bool frontFacing, NFSurface s, float3 V) {
     float3 N = normalize(in.normal);
     if (!frontFacing) N = -N;
     N = nf_apply_normal_map(N, in.tangent, s.tangentNormal);
-    if (dot(N, V) < 0.0f) N = reflect(N, V);          // keep shading normals facing the eye
-    float NdotV = max(dot(N, V), 1e-3f);
-    float2 uv = in.position.xy * frame.invRenderSize;
-    float paneDepth = in.position.w;
-
-    float n = m.ior > 1.0f ? m.ior : 1.5f;
-    float roughness = max(s.roughness, 0.02f);
-    float R = fw_fresnel_dielectric(NdotV, 1.0f / n);
-    float T = 1.0f - R;
-    float Rtotal = R + T * T * R / max(1.0f - R * R, 1e-4f);
-    float Ttotal = T * T / max(1.0f - R * R, 1e-4f);
-    float cosT = sqrt(max(1.0f - (1.0f - NdotV * NdotV) / (n * n), 1e-4f));
-    float amount = m.transmission.a;
-    float3 tint = pow(max(m.transmission.rgb, float3(1e-4f)), 1.0f / cosT);
-    float3 transmittance = Ttotal * tint * amount;
-
-    // Reflection.
-    FWReflectionInputs env = { sceneCopy, linearDepth, skyViewLUT, panorama };
-    float jitter = nf_ign(in.position.xy, uint(p.misc.x));
-    float3 Rdir = reflect(-V, N);
-    float lod = clamp(roughness * p.misc.y * 1.5f, 0.0f, p.misc.y);
-    uint2 pixel = uint2(in.position.xy);
-    float4 stored = reflections.read(pixel);
-    float3 gN = nf_oct_decode(gbufferNormal.read(pixel).rg);
-    float opaqueDepth = linearDepth.read(pixel).r;
-    FWReflection front;
-    if (tr_reflections_valid(stored, gN, N, opaqueDepth, paneDepth)) {
-        front.radiance = stored.rgb;
-        front.distance = 10.0f;
-    } else {
-        front = fw_reflection(scene, env, P + N * 0.005f, Rdir, fw_reflection_steps(p.settings.x, Rtotal), lod,
-                              p.settings.y > 0.0f && Rtotal > 0.12f, jitter, frame);
-    }
-    float3 reflected = R * front.radiance;
-    float backWeight = Rtotal - R;                    // light that bounced off the back face
-    if (p.settings.z > 0.0f && backWeight > 0.02f) {
-        // The back face's image is shifted sideways by 2 t tan(theta_t) along the surface.
-        float3 along = normalize(-V - N * dot(-V, N) + 1e-5f);
-        float shift = 2.0f * p.settings.w * sqrt(max(1.0f - cosT * cosT, 0.0f)) / cosT;
-        float3 P2 = P - N * p.settings.w + along * shift;
-        float3 r2 = 0.0f;
-        float d2 = 0.0f;
-        float c2 = fw_ssr(env, P2, Rdir, uint(p.settings.x) / 2u, lod, jitter, frame, r2, d2);
-        float3 back = mix(front.radiance, r2, c2);
-        reflected += backWeight * back * tint * tint;   // crosses the glass twice
-    } else {
-        reflected += backWeight * front.radiance;
-    }
-
-    // Lamp highlights (front face, plus the back face seen through the glass) and any
-    // diffuse part of non-clear glass.
-    float3 diffuseColor = s.albedo * (1.0f - amount);
-    float3 diffuse = 0.0f, specular = 0.0f;
-    float3 f0 = float3((n - 1.0f) * (n - 1.0f) / ((n + 1.0f) * (n + 1.0f)));
-    float shadowNoise = nf_shadow_noise(pixel, frame.frameIndex);
-    fw_eval_local_lights(scene, lighting, uv, paneDepth, P, N, V, diffuseColor, f0, roughness, shadowNoise, diffuse, specular);
-    float3 color = reflected + specular * (1.0f + Ttotal) + diffuse + s.emissive + diffuseColor * su.ambient.rgb;
-    color += fw_moon_specular(scene, lighting, P, N, V, f0, roughness, paneDepth, shadowNoise);
-
-    // Frosted glass: the scene behind is blurred by the roughness, and seen bent by refraction.
-    float frost = smoothstep(0.04f, 0.3f, roughness);
-    if (frost > 0.0f) {
-        float3 Tdir = refract(-V, N, 1.0f / n);
-        float3 behind = fw_project(P + Tdir * 0.3f, frame);
-        float blurLod = clamp(log2(max(1.0f, roughness * 0.25f * frame.renderSize.y)), 0.0f, p.misc.y);
-        float3 blurred = sceneCopy.sample(nf_linear_clamp, behind.xy, level(blurLod)).rgb;
-        color += transmittance * frost * blurred;
-        transmittance *= 1.0f - frost;
-    }
-
-    // Fog for this pane: what the pane adds is fogged at its own depth.
-    float4 fog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uv, paneDepth, su);
-    color = color * fog.a + fog.rgb * (1.0f - nf_luminance(transmittance));
-
-    GlassShading g;
-    g.added = min(color, float3(60000.0f));
-    g.transmittance = saturate(transmittance);
-    g.reflectance = Rtotal;
-    g.frost = frost;
-    g.reflectionDistance = front.distance;
-    return g;
+    if (dot(N, V) < 0.0f) N = reflect(N, V);
+    return N;
 }
 
 struct GlassOut {
@@ -188,28 +104,97 @@ struct GlassOut {
     float4 transmittance [[color(0), index(1)]];
 };
 
+// One draw per pane (a thin slab), back to front, dual-source blended:
+// result = added + transmittance * behind.
+// Every layer: Fresnel, tint, frosting, fog at its own depth, sky + panorama reflection.
+// Front-most layer only: the traced reflection (ForwardReflections) and lamp highlights.
 fragment GlassOut transparent_fragment(GlassVaryings in [[stage_in]],
                                        bool frontFacing [[front_facing]],
-                                       constant TransparentParams& p [[buffer(NFBufferIndexPass + 1)]],
                                        constant NFDrawData& draw [[buffer(NFBufferIndexPass)]],
+                                       constant TransparentParams& p [[buffer(NFBufferIndexPass + 1)]],
                                        constant NFLightingResources& lighting [[buffer(NFBufferIndexPass + 2)]],
                                        texture2d<float> sceneCopy [[texture(0)]],
-                                       texture2d<float> linearDepth [[texture(1)]],
-                                       texture2d<float> skyViewLUT [[texture(2)]],
-                                       texture2d<float> panorama [[texture(3)]],
-                                       texture3d<float> fogVolume [[texture(4)]],
-                                       texture2d<float> reflections [[texture(5)]],
-                                       texture2d<float> gbufferNormal [[texture(6)]],
-                                       texture2d<float> fogFarScatter [[texture(7)]],
-                                       texture2d<float> fogFarTransmittance [[texture(8)]],
+                                       texture2d<float> skyViewLUT [[texture(1)]],
+                                       texture2d<float> panorama [[texture(2)]],
+                                       texture3d<float> fogVolume [[texture(3)]],
+                                       texture2d<float> fogFarScatter [[texture(4)]],
+                                       texture2d<float> fogFarTransmittance [[texture(5)]],
+                                       depth2d<float, access::read> frontDepth [[texture(6)]],
+                                       texture2d<float> reflAccum [[texture(7)]],
+                                       texture2d<float> reflGuide [[texture(8)]],
                                        constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                                        constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
-    GlassShading g = tr_shade(in, frontFacing, p, draw, lighting, sceneCopy, linearDepth, skyViewLUT, panorama, fogVolume,
-                              reflections, gbufferNormal, fogFarScatter, fogFarTransmittance, frame, scene);
+    constant NFSceneUniforms& su = *scene.uniforms;
+    NFMaterial m = scene.materials[draw.materialIndex];
+    NFSurface s = nf_eval_material(scene, m, in.uv, in.color, 0.0f);
+    float3 cam = frame.cameraPosition.xyz;
+    float3 P = in.world;
+    float3 V = normalize(cam - P);
+    float3 N = tr_normal(in, frontFacing, s, V);
+    float NdotV = max(dot(N, V), 1e-3f);
+    float2 uv = in.position.xy * frame.invRenderSize;
+    float paneDepth = fw_view_depth(in.position);
+    float roughness = max(s.roughness, 0.02f);
+    GlassSlab g = tr_slab(m, NdotV);
+    float3 transmittance = g.transmittance;
+    float3 Rdir = reflect(-V, N);
+
+    bool front = p.misc.w > 0.0f && fw_is_front(frontDepth, in.position);
+    float3 reflected = 0.0f;
+    if (front) {
+        float4 t = fw_front_reflection(reflAccum, reflGuide, in.position.xy, paneDepth, frame.invRenderSize);
+        reflected = t.w >= 0.0f ? t.rgb : fw_sky_radiance(skyViewLUT, panorama, Rdir);
+    } else {
+        reflected = fw_sky_radiance(skyViewLUT, panorama, Rdir);
+    }
+    float3 color = g.Rtotal * reflected;
+
+    // Lamp highlights: front layer only, and only lights that can make a visible one.
+    // Light bulbs are left out of traced reflections, so each light is counted once.
+    float3 f0 = float3((g.n - 1.0f) * (g.n - 1.0f) / ((g.n + 1.0f) * (g.n + 1.0f)));
+    if (front) {
+        float noise = nf_shadow_noise(uint2(in.position.xy), frame.frameIndex);
+        float3 spec = fw_eval_specular_lights(scene, lighting, uv, paneDepth, P, N, V, f0, roughness, noise);
+        spec += fw_moon_specular(scene, lighting, P, N, V, f0, roughness, paneDepth, noise);
+        color += spec * (g.Rtotal / max(g.R, 1e-4f));      // the back face reflects the lamp too
+    }
+    // Non-clear glass (painted, opal): a little ambient diffuse, plus any emission.
+    float opaquePart = 1.0f - m.transmission.a;
+    color += s.emissive + s.albedo * opaquePart * su.ambient.rgb;
+
+    // Frosted glass: the scene behind, blurred by the roughness, bent by refraction.
+    float frost = smoothstep(0.04f, 0.3f, roughness);
+    if (frost > 0.0f) {
+        float3 Tdir = refract(-V, N, 1.0f / g.n);
+        float3 behind = fw_project(P + Tdir * 0.3f, frame);
+        float blurLod = clamp(log2(max(1.0f, roughness * 0.25f * frame.renderSize.y)), 0.0f, p.misc.y);
+        color += transmittance * frost * sceneCopy.sample(nf_linear_clamp, behind.xy, level(blurLod)).rgb;
+        transmittance *= 1.0f - frost;
+    }
+
+    // Fog for this pane: what the pane adds is fogged at its own depth.
+    float4 fog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uv, paneDepth, su);
+    color = color * fog.a + fog.rgb * (1.0f - nf_luminance(transmittance));
+
     GlassOut o;
-    o.added = float4(g.added, 0.0f);
-    o.transmittance = float4(g.transmittance, 1.0f);
+    o.added = float4(min(color, float3(60000.0f)), 0.0f);
+    o.transmittance = float4(saturate(transmittance), 1.0f);
     return o;
+}
+
+// Front-surface pre-pass (ForwardReflections): normal, roughness and total reflectance
+// of the pane at this pixel.
+fragment float4 transparent_front_fragment(GlassVaryings in [[stage_in]],
+                                           bool frontFacing [[front_facing]],
+                                           constant NFDrawData& draw [[buffer(NFBufferIndexPass)]],
+                                           constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
+                                           constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
+    NFMaterial m = scene.materials[draw.materialIndex];
+    NFSurface s = nf_eval_material(scene, m, in.uv, in.color, 0.0f);
+    float3 V = normalize(frame.cameraPosition.xyz - in.world);
+    float3 N = tr_normal(in, frontFacing, s, V);
+    GlassSlab g = tr_slab(m, max(dot(N, V), 1e-3f));
+    return float4(nf_oct_encode(N), max(s.roughness, 0.02f), max(g.Rtotal, 1e-3f));
 }
 
 // Velocity: blended with alpha = how much the pixel shows the pane rather than the

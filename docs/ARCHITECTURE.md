@@ -242,24 +242,29 @@ Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
     once). The haze's glow around the city comes from the fog (emission map),
     not from the sprites. Not in the article; needed for a city at night and
     modelled on GTA V's distant light LODs.
-16. `WaterPass` — pool/ocean surface: wave normals, Fresnel, refraction of the
-    lit scene with depth absorption, SSR + ray-traced reflection, caustics.
-    Planes are a displaced grid, meshes (a pool outline) are drawn as is.
-    Rebuilds `linearDepthPyramid` after writing depth, so TAA, depth of field
-    and glass see the water surface. (Stage 7)
-17. `TransparentPass` — forward glass with clustered lights, reflection probe
-    and RT reflection reuse; each layer fogged at its own depth with the fog
-    pass's results. (Stage 7)
-18. `TemporalResolvePass` — in-house TAA with variance clipping, or MetalFX
+16. `ForwardReflectionsPass` — reflections for water and glass, once per
+    frame: a raster pre-pass finds the front-most water or glass surface at
+    each pixel, then one hybrid ray (screen, then BVH) per 2×2 block where the
+    reflection would be visible after exposure, then temporal accumulation.
+    Water and glass read it for their front-most surface only. (Stage 7)
+17. `WaterPass` — pool/ocean surface: wave normals, Fresnel, refraction of the
+    lit scene with absorption on the way down and back up, caustics, the
+    reflection from pass 16. Planes are a displaced grid, meshes (a pool
+    outline) are drawn as is. Rebuilds `linearDepthPyramid` after writing
+    depth, so TAA, depth of field and glass see the water surface. (Stage 7)
+18. `TransparentPass` — forward glass as thin slabs, back to front: every
+    pane gets tint, Fresnel and fog at its own depth; the front-most pane also
+    gets the reflection from pass 16 and lamp highlights. (Stage 7)
+19. `TemporalResolvePass` — in-house TAA with variance clipping, or MetalFX
     temporal upscaling when available (the PSSR role). (Presentation)
-19. `ExposurePass` — histogram auto exposure with adaptation. Writes `exposure`.
-20. `DepthOfFieldPass` — physically parameterised CoC, gather bokeh.
+20. `ExposurePass` — histogram auto exposure with adaptation. Writes `exposure`.
+21. `DepthOfFieldPass` — physically parameterised CoC, gather bokeh.
     `resolved` → `postColor`. Off by default; when off it does nothing and
     `postColor` is simply `resolved`. Output sharpening (RCAS) is done in
     OutputPass, so the TAA history stays unsharpened.
-21. `BloomPass` — 13-tap downsample / tent upsample chain, energy preserving.
-22. `LensPass` — anamorphic streaks, ghosts, veiling glare from bright lights.
-23. `OutputPass` — film-style tone mapping (AgX-like with a filmic shoulder),
+22. `BloomPass` — 13-tap downsample / tent upsample chain, energy preserving.
+23. `LensPass` — anamorphic streaks, ghosts, veiling glare from bright lights.
+24. `OutputPass` — film-style tone mapping (AgX-like with a filmic shoulder),
     colour grade LUT, vignette, grain, dithering, optional EDR output.
 
 Hair (strand rendering) is the one article stage not in v1; the pass list
@@ -285,7 +290,7 @@ Each header has one owner. Others include it but ask the owner for changes.
 | `Sky.h` | SkyPass | sky-view LUT mapping, `nf_sample_sky` |
 | `Fog.h` | VolumetricFogPass | froxel mapping, `nf_sample_fog`, `nf_sample_fog_far`, `nf_apply_fog`, `nf_fog_transmittance` |
 | `Atmosphere.h` | SkyPass / VolumetricFogPass | shared `AtmosphereParams`, closed-form `atmo_view_transmittance` |
-| `ForwardShading.h` | WaterPass / TransparentPass | clustered LTC lights and shadows for forward surfaces |
+| `ForwardShading.h` | WaterPass / TransparentPass | clustered LTC lights and shadows for forward surfaces, front-surface reflection lookup |
 
 ## Scene model (CPU side)
 

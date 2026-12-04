@@ -253,9 +253,11 @@ public struct RenderSettings: Equatable, Sendable {
     /// WaterPass.
     public struct Water: Equatable, Sendable {
         public var enabled = true
-        /// Screen-space reflection steps (0 = off).
+        /// Screen-space steps for the reflection ForwardReflectionsPass traces
+        /// (0 = no screen tracing). The pass uses the larger of this and
+        /// `Transparents.reflectionSteps`.
         public var reflectionSteps = 48
-        /// Trace a ray into the scene when screen-space reflection misses.
+        /// Trace a BVH ray when the screen-space reflection misses.
         public var rayTracedReflections = true
         public var caustics = true
         /// Width (m of water depth) over which the surface fades in at the shoreline.
@@ -265,11 +267,14 @@ public struct RenderSettings: Equatable, Sendable {
     /// TransparentPass.
     public struct Transparents: Equatable, Sendable {
         public var enabled = true
+        /// See `Water.reflectionSteps`.
         public var reflectionSteps = 40
+        /// See `Water.rayTracedReflections`.
         public var rayTracedReflections = true
-        /// Draw the faint second reflection from the back surface of thick glass.
+        /// Unused since glass reflections moved to ForwardReflectionsPass (the pane
+        /// is a thin slab; its back surface is in the slab's total reflectance).
         public var secondSurfaceReflection = true
-        /// Glass thickness assumed for the second reflection and its absorption (m).
+        /// Unused; see `secondSurfaceReflection`.
         public var glassThickness: Float = 0.012
     }
 

@@ -28,8 +28,26 @@ inline float fw_panorama_texel_solid_angle(float py, float2 size) {
 constexpr sampler fw_panorama_sampler(filter::linear, address::repeat, t_address::clamp_to_edge);
 
 // Radiance of the distant city lights arriving from direction `dir` (unit, world space).
+// A texel covers about 0.35 degrees, many screen pixels in a sharp reflection, and
+// most texels hold a single light. Plain bilinear filtering turns each light into a
+// visible square, so this uses a cubic B-spline (4 bilinear taps): soft round dots.
 inline float3 fw_distant_light_panorama(texture2d<float> panorama, float3 dir) {
-    return panorama.sample(fw_panorama_sampler, fw_panorama_uv(dir), level(0)).rgb;
+    float2 size = float2(panorama.get_width(), panorama.get_height());
+    float2 t = fw_panorama_uv(dir) * size - 0.5f;
+    float2 base = floor(t), f = t - base;
+    float2 f2 = f * f, f3 = f2 * f;
+    float2 w0 = (1.0f - 3.0f * f + 3.0f * f2 - f3) / 6.0f;
+    float2 w1 = (4.0f - 6.0f * f2 + 3.0f * f3) / 6.0f;
+    float2 w2 = (1.0f + 3.0f * f + 3.0f * f2 - 3.0f * f3) / 6.0f;
+    float2 w3 = f3 / 6.0f;
+    float2 g0 = w0 + w1, g1 = w2 + w3;
+    float2 c0 = (base - 0.5f + w1 / g0) / size;      // texel centres sit at +0.5
+    float2 c1 = (base + 1.5f + w3 / g1) / size;
+    float3 a = panorama.sample(fw_panorama_sampler, float2(c0.x, c0.y), level(0)).rgb;
+    float3 b = panorama.sample(fw_panorama_sampler, float2(c1.x, c0.y), level(0)).rgb;
+    float3 c = panorama.sample(fw_panorama_sampler, float2(c0.x, c1.y), level(0)).rgb;
+    float3 d = panorama.sample(fw_panorama_sampler, float2(c1.x, c1.y), level(0)).rgb;
+    return g0.y * (g0.x * a + g1.x * b) + g1.y * (g0.x * c + g1.x * d);
 }
 
 #endif // NF_FORWARD_PANORAMA_H
