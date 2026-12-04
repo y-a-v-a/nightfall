@@ -83,6 +83,11 @@ enum StahlCameras {
         cams["house"] = looking(eye: SIMD3(-24, 5.5, 27), at: SIMD3(-4, 1.0, 8.5), focal: 24,
                                 aperture: 4, shutter: 1.0 / 4, iso: 1600)
 
+        // Debug: from the living wing's east edge across the hillside and its neighbours (east-south-east).
+        // 35 mm, f/2.8, 1/4 s, ISO 1600: EV100 ≈ 0.97.
+        cams["hills"] = aimed(eye: SIMD3(7.5, 1.7, 12), bearing: 112, pitch: -9, focal: 35,
+                              aperture: 2.8, shutter: 1.0 / 4, iso: 1600, focus: 200)
+
         // High and far, for checking the layout of the city and terrain. 24 mm, f/2.8, 1 s, ISO 800:
         // EV100 = log2(7.84 / 8) ≈ −0.03.
         cams["overview"] = looking(eye: SIMD3(6000, 22000, -9000), at: SIMD3(0, -240, 14000), focal: 24,

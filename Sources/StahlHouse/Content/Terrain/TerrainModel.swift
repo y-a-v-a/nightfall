@@ -35,8 +35,8 @@ final class TerrainModel: @unchecked Sendable {
 
     /// Woods Drive, the street along the north side of the house (reference-frame polyline).
     static let woodsDrive: [SIMD2<Float>] = [
-        SIMD2(-140, 30), SIMD2(-95, 8), SIMD2(-55, -6), SIMD2(-20, -8.5), SIMD2(10, -8),
-        SIMD2(40, -12), SIMD2(70, -28), SIMD2(95, -55), SIMD2(120, -70),
+        SIMD2(-125, -80), SIMD2(-110, -45), SIMD2(-85, -22), SIMD2(-55, -10), SIMD2(-20, -8.5),
+        SIMD2(10, -8), SIMD2(40, -12), SIMD2(65, -25), SIMD2(85, -50), SIMD2(100, -85),
     ]
 
     // MARK: Flats
@@ -67,7 +67,7 @@ final class TerrainModel: @unchecked Sendable {
     /// higher to the west (Topanga, Saddle Peak ~840 m).
     static let crestRise: [SIMD2<Float>] = [
         SIMD2(-70000, 520), SIMD2(-35000, 620), SIMD2(-22000, 700), SIMD2(-12000, 470),
-        SIMD2(-6000, 400), SIMD2(-2000, 330), SIMD2(1500, 330), SIMD2(4500, 420),
+        SIMD2(-6000, 400), SIMD2(-2000, 360), SIMD2(1500, 360), SIMD2(4500, 420),
         SIMD2(8000, 320), SIMD2(70000, 300),
     ]
 
@@ -196,6 +196,16 @@ final class TerrainModel: @unchecked Sendable {
             let edge = smoothstep(-400, 80, d)
             h = max(h, basin + (hill - basin) * edge)
         }
+        // The spur the house sits on: a ridge running north from the pad, climbing at ~19 %
+        // towards Mulholland, its flanks falling away into the canyons either side.
+        if x > -400 && x < 400 && z < 60 && z > -750 {
+            let wander = 25 * Noise.perlin(z / 300, 0.5, seed: 61)          // the crest line meanders
+            let dx = x + 6 - wander * smoothstep(-60, -300, z)
+            let spur = 241 + 0.19 * max(0, -z - 10) - 0.0019 * dx * dx
+                + 5 * Noise.fbm(x / 70, z / 70, octaves: 3, seed: 62) * smoothstep(-40, -150, z)
+            let fade = smoothstep(60, -20, z) * smoothstep(-750, -450, z)
+            h = max(h, h + (spur - h) * fade)
+        }
         // Baldwin Hills: an oil-field dome centred near the scenic overlook (~150 m).
         let bw = baldwinWeight(x, z)
         if bw > 0 { h = max(h, basin + bw * (112 + 18 * Noise.ridged(x / 500, z / 500, octaves: 3, seed: 5))) }
@@ -258,21 +268,24 @@ final class TerrainModel: @unchecked Sendable {
         var h = base
         // The south drop starts at the pad edge (Z = 18.6, under the living room's cantilevered
         // last half bay), reaching the measured 234 m under the slab edge at Z = 21.3.
+        // The west and east falls fade out north of the pad, where the hill rises behind the street.
+        let northFade = 1 - smoothstep(0, 70, north)
+        let dWest = interp(westProfile, west) * northFade
+        let dEast = interp(eastProfile, east) * northFade
         var drop: Float = 0
         drop = min(drop, interp(southProfile, south))
-        drop = min(drop, interp(westProfile, west))
-        drop = min(drop, interp(eastProfile, east))
+        drop = min(drop, dWest)
+        drop = min(drop, dEast)
         // Combine corner falls so the south-west corner falls in both directions.
-        if west > 0 && south > 0 { drop = min(drop, interp(westProfile, west) + interp(southProfile, south) * 0.6) }
+        if west > 0 && south > 0 { drop = min(drop, dWest + interp(southProfile, south) * 0.6) }
         h += drop
-        // North: Woods Drive at street level, then the hillside rises to the ridge behind.
+        // North: Woods Drive runs at about pad level, then the hillside rises behind it.
+        // Added to the side drops, so the north-east and north-west corners stay continuous.
         if north > 0 {
-            let roadDist = distanceToPolyline(p, Self.woodsDrive)
             let roadZ = interpPolylineZ(Self.woodsDrive, x: p.x)
-            let behind = max(0, roadZ - 4 - p.y)          // metres north of the road's far edge
-            let street = base + 0.3 + 0.012 * abs(p.x + 5) // street climbs gently away from the house
-            let rise = street + 0.32 * behind + 0.0012 * behind * behind
-            h = roadDist < 4.5 ? street : (p.y > roadZ ? base + (street - base) * smoothstep(0, max(1, lo.y - roadZ), lo.y - p.y) : rise)
+            let behind = max(0, roadZ - 5 - p.y)             // metres north of the road's far edge
+            let rise = 0.3 * smoothstep(0, 3, north) + 0.19 * behind   // matches the spur's grade
+            h += rise
         }
         // Small-scale roughness off the pad (rock, terraced garden steps).
         let off = max(south, max(west, east))

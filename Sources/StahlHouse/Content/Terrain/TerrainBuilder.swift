@@ -23,8 +23,12 @@ enum TerrainBuilder {
 
     static func build(scene: Scene, config: StahlConfig, terrain: TerrainModel, rng: ContentRNG) -> TerrainResult {
         let materials = TerrainMaterials(scene: scene)
-        buildGround(scene: scene, terrain: terrain, materials: materials)
-        var result = TerrainResult()
+        let roads = timed("  hill streets") { HillRoads.generate(terrain: terrain, seed: config.seed) }
+        let index = RoadIndex(roads: roads)
+        timed("  ground mesh") { buildGround(scene: scene, terrain: terrain, roads: index, materials: materials) }
+        let result = timed("  neighbourhood") {
+            Neighbourhood.build(scene: scene, config: config, terrain: terrain, roads: roads, index: index, rng: rng.fork("hills"))
+        }
         // The ocean surface (drawn by WaterPass). The sea floor below it is dark geometry,
         // so the sea reads as a black band even without the water pass.
         var ocean = WaterSurface(geometry: .plane(center: SIMD3(-12000, 0, 45000), size: SIMD2(150_000, 110_000)))
@@ -38,9 +42,9 @@ enum TerrainBuilder {
         ocean.scattering = SIMD3(0.004, 0.008, 0.009)
         ocean.roughness = 0.08
         scene.add(ocean)
-        _ = rng
-        _ = config
-        result.distantLights = []
+        if let path = config.debugPath("hills-plan.png") {
+            TerrainDebug.writePlan(terrain: terrain, roads: roads, lights: result.distantLights, to: path)
+        }
         return result
     }
 
@@ -61,7 +65,7 @@ enum TerrainBuilder {
         return r
     }
 
-    private static func buildGround(scene: Scene, terrain: TerrainModel, materials: TerrainMaterials) {
+    private static func buildGround(scene: Scene, terrain: TerrainModel, roads: RoadIndex, materials: TerrainMaterials) {
         let radii = ringRadii()
         let segments = sectors * segmentsPerSector
         // Bands: [ring index range, material, flags].
@@ -85,7 +89,9 @@ enum TerrainBuilder {
                 for s in 0..<segments {
                     let a = Float(s) / Float(segments) * 2 * .pi
                     let x = center.x + r * cos(a), z = center.y + r * sin(a)
-                    base[j * segments + s] = SIMD3(x, terrain.height(x, z), z)
+                    var h = terrain.height(x, z)
+                    if r < nearRadius + 100 { h = roads.adjust(x, z, h) }
+                    base[j * segments + s] = SIMD3(x, h, z)
                 }
             }
         }
@@ -142,7 +148,7 @@ enum TerrainBuilder {
         let dryGrass = SIMD3<Float>(0.20, 0.17, 0.11)
         let rock = SIMD3<Float>(0.24, 0.21, 0.17)
         let urban = SIMD3<Float>(0.10, 0.10, 0.095) * (0.85 + 0.3 * n1)
-        var hillColor = chaparral + (dryGrass - chaparral) * smoothstep(0.55, 0.85, n1) * 0.6
+        var hillColor = chaparral + (dryGrass - chaparral) * smoothstep(0.6, 0.9, n1) * 0.35
         hillColor = hillColor + (rock - hillColor) * smoothstep(0.35, 0.7, slope)
         var c = urban + (hillColor - urban) * hill
         let sand = SIMD3<Float>(0.42, 0.38, 0.30)
