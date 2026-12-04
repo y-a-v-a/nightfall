@@ -606,6 +606,27 @@ public final class SceneGPU {
             cursor[t] += 1
             bounds[t].extend(l.position)
         }
+        // Within each tile, order lights so that every prefix is spread evenly over the tile:
+        // DistantLightsPass thins far tiles by drawing only their first N lights (and making
+        // those brighter). Sort the tile along a Morton (Z-order) curve, then read that list in
+        // bit-reversed index order: the first light is at the start of the curve, the second
+        // half-way along it, the next two at the quarter points, and so on.
+        for t in 0..<counts.count where counts[t] > 2 {
+            let ix = t % nx, iz = t / nx
+            let origin = SIMD2<Float>(lo.x + Float(ix) * tileSize, lo.y + Float(iz) * tileSize)
+            let range = starts[t]..<(starts[t] + counts[t])
+            var keyed: [(UInt32, NFDistantLight)] = range.map { k in
+                let p = sorted[k].positionSize
+                let q = simd_clamp((SIMD2(p.x, p.z) - origin) / tileSize, SIMD2(repeating: 0), SIMD2(repeating: 0.99999))
+                return (Self.mortonCode(UInt32(q.x * 65536), UInt32(q.y * 65536)), sorted[k])
+            }
+            keyed.sort { $0.0 < $1.0 }
+            var j = range.lowerBound
+            for r in Self.stratifiedOrder(count: keyed.count) {
+                sorted[j] = keyed[r].1
+                j += 1
+            }
+        }
         var tiles: [NFDistantLightTile] = []
         for i in 0..<counts.count where counts[i] > 0 {
             var tile = NFDistantLightTile()
@@ -616,5 +637,44 @@ public final class SceneGPU {
             tiles.append(tile)
         }
         return (sorted, tiles)
+    }
+
+    /// Morton (Z-order) code of two 16-bit coordinates.
+    static func mortonCode(_ x: UInt32, _ y: UInt32) -> UInt32 {
+        func spread(_ v: UInt32) -> UInt32 {
+            var v = v & 0xFFFF
+            v = (v | (v << 8)) & 0x00FF_00FF
+            v = (v | (v << 4)) & 0x0F0F_0F0F
+            v = (v | (v << 2)) & 0x3333_3333
+            v = (v | (v << 1)) & 0x5555_5555
+            return v
+        }
+        return spread(x) | (spread(y) << 1)
+    }
+
+    /// The indices 0..<count in bit-reversed (van der Corput) order: 0, n/2, n/4, 3n/4, …
+    /// Every prefix of the result is spread evenly over 0..<count.
+    static func stratifiedOrder(count: Int) -> [Int] {
+        guard count > 1 else { return Array(0..<count) }
+        var bits = 0
+        while (1 << bits) < count { bits += 1 }
+        var order: [Int] = []
+        order.reserveCapacity(count)
+        for i in 0..<(1 << bits) {
+            let r = Int(UInt32(i).bitReversed >> UInt32(32 - bits))
+            if r < count { order.append(r) }
+        }
+        return order
+    }
+}
+
+private extension UInt32 {
+    var bitReversed: UInt32 {
+        var v = self
+        v = ((v >> 1) & 0x5555_5555) | ((v & 0x5555_5555) << 1)
+        v = ((v >> 2) & 0x3333_3333) | ((v & 0x3333_3333) << 2)
+        v = ((v >> 4) & 0x0F0F_0F0F) | ((v & 0x0F0F_0F0F) << 4)
+        v = ((v >> 8) & 0x00FF_00FF) | ((v & 0x00FF_00FF) << 8)
+        return (v >> 16) | (v << 16)
     }
 }
