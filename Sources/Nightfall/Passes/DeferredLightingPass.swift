@@ -19,15 +19,15 @@ import simd
 ///          and the `lightingResources` argument buffer that forward passes
 ///          bind to light surfaces the same way (LightingResources.h).
 ///
-/// Debug: set `NIGHTFALL_LIGHTING=reference` (or `reference:1024` for the
-/// sample count per light) to replace the LTC evaluation with a Monte Carlo
-/// integration of the same lights, and `NIGHTFALL_LIGHTING=unshadowed` to
-/// render LTC without shadows, for comparing the two.
+/// Debug: set `mode` (or `Renderer.diagnostics.lighting`) to
+/// `.reference(samples:)` to replace the LTC evaluation with a Monte Carlo
+/// integration of the same lights, and to `.unshadowed` to render LTC
+/// without shadows, for comparing the two.
 public final class DeferredLightingPass: RenderPass {
     public let name = "DeferredLighting"
     public var isEnabled = true
 
-    public enum Mode: Equatable {
+    public enum Mode: Equatable, Sendable {
         case normal
         /// LTC without shadow maps (to compare against `reference`).
         case unshadowed
@@ -35,8 +35,8 @@ public final class DeferredLightingPass: RenderPass {
         case reference(samples: Int)
     }
 
-    /// Defaults to the `NIGHTFALL_LIGHTING` environment variable.
-    public var mode: Mode
+    /// `.normal` follows `RenderDiagnostics.lighting`; any other value wins over it.
+    public var mode: Mode = .normal
 
     /// Light textures are prefiltered into layers of this size.
     static let lightTextureSize = 256
@@ -78,7 +78,6 @@ public final class DeferredLightingPass: RenderPass {
         referenceKernel = try ComputeKernel(context, file: "DeferredLighting.metal", function: "deferred_lighting_reference")
         prefilterBase = try ComputeKernel(context, file: "DeferredLighting.metal", function: "light_texture_prefilter_base")
         prefilterDown = try ComputeKernel(context, file: "DeferredLighting.metal", function: "light_texture_prefilter_down")
-        mode = Self.modeFromEnvironment()
         (ltcMatrix, ltcAmplitude) = try Self.makeLTCTextures(context)
 
         func texture(_ format: MTLPixelFormat, _ type: MTLTextureType, _ label: String) throws -> MTLTexture {
@@ -110,17 +109,6 @@ public final class DeferredLightingPass: RenderPass {
         context.commandQueue.removeResidencySet(residency)
     }
 
-    static func modeFromEnvironment() -> Mode {
-        guard let value = ProcessInfo.processInfo.environment["NIGHTFALL_LIGHTING"]?.lowercased() else { return .normal }
-        if value == "unshadowed" { return .unshadowed }
-        if value.hasPrefix("reference") {
-            let parts = value.split(separator: ":")
-            let samples = parts.count > 1 ? Int(parts[1]) ?? 256 : 256
-            return .reference(samples: max(1, samples))
-        }
-        return .normal
-    }
-
     /// Shadow visibility per pixel, written by `deferred_shadows` and read by
     /// `deferred_lighting`: RGBA8, 4 slices; the moon in slice 0 channel 0,
     /// shadow slot s in channel s + 1 (DeferredLighting.metal).
@@ -144,19 +132,12 @@ public final class DeferredLightingPass: RenderPass {
     private struct Params {
         var shadows: UInt32
         var referenceSamples: UInt32
-        var terms: UInt32 = Self.termsFromEnvironment
+        var terms: UInt32 = 0xFFFF_FFFF
         var visScale: UInt32 = 1
         var visSlices: UInt32 = 1
         var contactLength: Float = 0
         var contactBudget: UInt32 = 1
         var pad: UInt32 = 0
-
-        /// Profiling: `NIGHTFALL_LIGHTING_TERMS=<mask>` turns parts of the
-        /// kernels off (bits in DeferredLighting.metal, NF_TERM_*). All on by default.
-        static let termsFromEnvironment: UInt32 = {
-            guard let s = ProcessInfo.processInfo.environment["NIGHTFALL_LIGHTING_TERMS"] else { return 0xFFFF_FFFF }
-            return s.hasPrefix("0x") ? UInt32(s.dropFirst(2), radix: 16) ?? 0xFFFF_FFFF : UInt32(s) ?? 0xFFFF_FFFF
-        }()
     }
 
     /// Gives every light with a shadow map a slot (0, 1, 2...) in the order
@@ -182,13 +163,15 @@ public final class DeferredLightingPass: RenderPass {
         let size = r.renderSize
         let shadows: Bool
         let samples: Int
+        let mode = self.mode == .normal ? frame.diagnostics.lighting : self.mode
         switch mode {
         case .normal: shadows = true; samples = 0
         case .unshadowed: shadows = false; samples = 0
         case .reference(let n): shadows = false; samples = n
         }
         let s = frame.settings.shadows
-        var params = Params(shadows: shadows ? 1 : 0, referenceSamples: UInt32(samples))
+        // Profiling: RenderDiagnostics.lightingTerms turns parts of the kernels off.
+        var params = Params(shadows: shadows ? 1 : 0, referenceSamples: UInt32(samples), terms: frame.diagnostics.lightingTerms)
         if case .reference = mode {
             try referenceKernel.dispatch(frame, width: size.x, height: size.y) { enc in
                 enc.setTextures([r.texture(.depth), r.texture(.gbufferAlbedo), r.texture(.gbufferNormal), r.texture(.gbufferMaterial),

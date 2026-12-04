@@ -109,12 +109,12 @@ public final class ShadowPass: RenderPass {
     private weak var cachedScene: SceneGPU?
     private var casterCache: CasterCache?
     private var cascadeTintDirty = false
-    // Diagnostics: with NIGHTFALL_SHADOW_STATS=1 in the environment, prints what was
-    // drawn (maps, draws, triangles) on the first frames and every 30th.
+    // Diagnostics: with RenderDiagnostics.logShadowStats, logs what was drawn
+    // (maps, draws, triangles) on the first frames and every 30th.
     private var debugTriangles = 0
     private var debugDraws = 0
     private var debugLog: [String] = []
-    private let debugEnabled = ProcessInfo.processInfo.environment["NIGHTFALL_SHADOW_STATS"] != nil
+    private var debugEnabled = false
     private func debugMark(_ what: String) {
         guard debugEnabled else { return }
         debugLog.append("\(what): \(debugDraws) draws \(debugTriangles / 1000)k tris")
@@ -217,18 +217,20 @@ public final class ShadowPass: RenderPass {
     public func execute(frame: FrameContext) throws {
         guard frame.settings.shadows.enabled else { writeDisabled(frame); return }
         let (casters, changes) = try prepareCasters(frame)
+        let log = frame.diagnostics.logShadowStats ? frame.context.log : nil
+        debugEnabled = log != nil
         debugTriangles = 0; debugDraws = 0; debugLog = []
         try renderCascades(frame, casters: casters, changes: changes)
         try renderLocalLights(frame, casters: casters, changes: changes)
-        if debugEnabled && frame.frameIndex == 0 {
+        if let log, frame.frameIndex == 0 {
             for c in casters {
                 let tris = (c.opaque + c.masked).reduce(0) { $0 + Int($1.indexCount) / 3 }
                 let name = frame.sceneModel.instances[Int(c.instance)].name
-                print("  caster \(c.instance) \(name) \(tris / 1000)k tris chunks=\(c.opaque.count + c.masked.count) min=\(c.bounds.min) max=\(c.bounds.max) lods=\(frame.scene.meshes[frame.sceneModel.instances[Int(c.instance)].mesh.index].lods.count)")
+                log("  caster \(c.instance) \(name) \(tris / 1000)k tris chunks=\(c.opaque.count + c.masked.count) min=\(c.bounds.min) max=\(c.bounds.max) lods=\(frame.scene.meshes[frame.sceneModel.instances[Int(c.instance)].mesh.index].lods.count)")
             }
         }
-        if debugEnabled && (frame.frameIndex < 4 || frame.frameIndex % 30 == 0) {
-            print("[shadow f\(frame.frameIndex)] casters \(casters.count) dyn \(casters.filter(\.isDynamic).count) | " + debugLog.joined(separator: " | "))
+        if let log, frame.frameIndex < 4 || frame.frameIndex % 30 == 0 {
+            log("[shadow f\(frame.frameIndex)] casters \(casters.count) dyn \(casters.filter(\.isDynamic).count) | " + debugLog.joined(separator: " | "))
         }
     }
 

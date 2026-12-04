@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
-            let context = try RenderContext()
+            let context = try DevSwitches.makeContext()
             let controller = try ViewController(context: context, options: options)
             let frame = NSRect(x: 0, y: 0, width: 1600, height: 900)
             let view = FlyView(frame: frame, device: context.device)
@@ -92,7 +92,8 @@ final class ViewController: NSObject, MTKViewDelegate {
         self.context = context
         scene = try provider.makeScene()
         renderer = try Renderer(context: context,
-                                settings: .recommended(for: context.capabilities, quality: options.preset ?? .high))
+                                settings: .recommended(for: context.capabilities, quality: options.preset ?? .high),
+                                diagnostics: DevSwitches.diagnostics)
         renderer.debugView = options.view
         camera = namedCamera(options.camera)
         super.init()

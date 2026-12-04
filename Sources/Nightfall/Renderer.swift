@@ -14,6 +14,8 @@ import simd
 public final class Renderer {
     public let context: RenderContext
     public var settings: RenderSettings
+    /// Developer switches (all off by default). See `RenderDiagnostics`.
+    public var diagnostics: RenderDiagnostics
     public var debugView: DebugView = .final
     public let resources: FrameResources
     /// GPU time per pass and per frame.
@@ -30,6 +32,7 @@ public final class Renderer {
     private var sceneGPU: SceneGPU?
     private weak var uploadedScene: Scene?
     private var appliedSettings: RenderSettings?
+    private var appliedDiagnostics: RenderDiagnostics?
     private var historyResetRequested = true
     private var previous: PreviousFrame?
     private let startTime = CACurrentMediaTime()
@@ -82,10 +85,14 @@ public final class Renderer {
         ]
     }
 
-    /// - Parameter passes: replaces the default pass list (for experiments and tests).
-    public init(context: RenderContext, settings: RenderSettings = .high, passes: [RenderPass]? = nil) throws {
+    /// - Parameters:
+    ///   - diagnostics: developer switches; the default changes nothing.
+    ///   - passes: replaces the default pass list (for experiments and tests).
+    public init(context: RenderContext, settings: RenderSettings = .high, diagnostics: RenderDiagnostics = RenderDiagnostics(),
+                passes: [RenderPass]? = nil) throws {
         self.context = context
         self.settings = settings
+        self.diagnostics = diagnostics
         resources = FrameResources(context: context, settings: settings)
         allocator = try FrameAllocator(device: context.device)
         self.passes = try passes ?? Self.makeDefaultPasses(context: context)
@@ -110,10 +117,11 @@ public final class Renderer {
     /// call it yourself to front-load the upload.
     @discardableResult
     public func prepare(scene: Scene) throws -> SceneGPU {
-        if let gpu = sceneGPU, uploadedScene === scene, gpu.revision == scene.revision { return gpu }
+        if let gpu = sceneGPU, uploadedScene === scene, gpu.revision == scene.revision,
+           gpu.rayTracingExcludedPrefixes == diagnostics.rayTracingExcludedPrefixes { return gpu }
         waitUntilIdle()
         sceneGPU = nil
-        let gpu = try SceneGPU(context: context, scene: scene)
+        let gpu = try SceneGPU(context: context, scene: scene, diagnostics: diagnostics)
         sceneGPU = gpu
         uploadedScene = scene
         historyResetRequested = true
@@ -147,17 +155,19 @@ public final class Renderer {
     private func applySizesAndSettings(output: SIMD2<Int>) throws -> Bool {
         let render = Self.renderSize(output: output, settings: settings)
         let sizeChanged = render != resources.renderSize || output != resources.outputSize
-        let settingsChanged = appliedSettings != settings
+        let settingsChanged = appliedSettings != settings || appliedDiagnostics != diagnostics
         guard sizeChanged || settingsChanged else { return false }
         // Resizing replaces textures and residency sets that frames still on
         // the GPU may read (some only through argument buffers, which do not
         // keep them alive). Let those frames finish first.
         waitUntilIdle()
         resources.settings = settings
+        resources.diagnostics = diagnostics
         try resources.setSizes(render: render, output: output)
         try resources.registerStandardTextures()
         for pass in passes { try pass.resize(context: context, resources: resources) }
         appliedSettings = settings
+        appliedDiagnostics = diagnostics
         return sizeChanged
     }
 
@@ -201,7 +211,7 @@ public final class Renderer {
             encoding = commandBuffer
             resources.encodePendingClears(commandBuffer)
             let frame = FrameContext(context: context, commandBuffer: commandBuffer, resources: resources, scene: gpu,
-                                     sceneModel: scene, camera: camera, settings: settings, uniforms: uniforms,
+                                     sceneModel: scene, camera: camera, settings: settings, diagnostics: diagnostics, uniforms: uniforms,
                                      uniformsSlice: uniformsSlice, allocator: allocator, visibility: Visibility(),
                                      debugView: debugView, frameIndex: frameIndex, frameSlot: slot, historyInvalid: historyInvalid)
 

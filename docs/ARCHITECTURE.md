@@ -42,9 +42,14 @@ How the shader library works:
   and line.
 - Fast math is on; the language version is the newest available (Metal 4.0 on
   macOS 26, 3.2 on macOS 15).
-- Libraries and pipeline states are cached. `NIGHTFALL_SHADER_DIR=<path>`
+- Libraries and pipeline states are cached. `RenderContext(shaderDirectory:)`
   reads shaders from a source folder instead of the bundle, for editing
-  without rebuilding.
+  without rebuilding (the demo sets it from `NIGHTFALL_SHADER_DIR`).
+- The library never reads environment variables and never prints.
+  Developer switches are `Renderer.diagnostics` (`RenderDiagnostics`, all
+  off by default); log lines go to `RenderContext.log`. A development tool
+  opts in to the `NIGHTFALL_*` variables with
+  `RenderDiagnostics.fromEnvironment()`, as the demo does.
 
 ## Conventions (non-negotiable)
 

@@ -109,12 +109,12 @@ func namedCamera(_ name: String?) -> Camera {
 
 func runHeadless(_ o: Options) {
     do {
-        let context = try RenderContext()
+        let context = try DevSwitches.makeContext()
         let scene = try provider.makeScene()
         var settings = RenderSettings.recommended(for: context.capabilities, quality: o.preset ?? .film)
         var cam = namedCamera(o.camera)
         applyPostOptions(o.post, settings: &settings, camera: &cam)
-        let renderer = try Renderer(context: context, settings: settings)
+        let renderer = try Renderer(context: context, settings: settings, diagnostics: DevSwitches.diagnostics)
         renderer.debugView = o.view
         renderer.fixedTimeStep = 1.0 / 60.0
         let target = try ImageExport.makeTarget(context: context, width: o.width, height: o.height)

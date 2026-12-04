@@ -127,6 +127,8 @@ public final class FrameResources {
     public private(set) var outputSize = SIMD2<Int>(1, 1)
     /// Settings in effect; passes may read them in `resize`.
     public internal(set) var settings: RenderSettings
+    /// Diagnostics in effect (`Renderer.diagnostics`); passes may read them in `resize`.
+    public internal(set) var diagnostics = RenderDiagnostics()
     /// Index of the frame-in-flight slot being encoded (0 ..< NF_FRAMES_IN_FLIGHT).
     public internal(set) var frameSlot = 0
 

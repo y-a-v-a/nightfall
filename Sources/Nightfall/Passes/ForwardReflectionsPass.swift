@@ -12,7 +12,7 @@ import Metal
 ///    water or glass surface at each pixel survives. It writes `fw.front` (normal,
 ///    roughness, reflectance) and `fw.frontDepth`.
 /// 2. **Trace** (`fwr_trace`): the centre pixel of each 4×4 block (2×2 with
-///    NIGHTFALL_FWR_SCALE=2), one ray in the mirror direction. The traced pixel
+///    `RenderDiagnostics.forwardReflectionBlock` = 2), one ray in the mirror direction. The traced pixel
 ///    does not move from frame to frame, so a still view settles quickly. It traces only where the reflection would be visible after
 ///    exposure (reflectance × exposure × a cheap radiance guess ≥ `threshold`).
 ///    Elsewhere it uses sky + distant-city panorama. Rays use the hybrid tracer
@@ -60,15 +60,10 @@ public final class ForwardReflectionsPass: RenderPass {
     private let depthState: MTLDepthStencilState
     private let trace: ComputeKernel
     private let temporal: ComputeKernel
-    /// NIGHTFALL_FWR_OFF: flag bits to clear, for measuring (1 screen, 2 BVH, 4 history).
-    private let flagsOff = UInt32(ProcessInfo.processInfo.environment["NIGHTFALL_FWR_OFF"] ?? "") ?? 0
     /// Pixels per traced sample along each axis: 4 (one ray per 4×4 block), or 2 with
-    /// NIGHTFALL_FWR_SCALE=2. A ray costs a lot where the GPU walks the BVH in
-    /// software, and water and glass reflections are smooth enough for 4.
-    private let block: Int = {
-        let v = Int(ProcessInfo.processInfo.environment["NIGHTFALL_FWR_SCALE"] ?? "") ?? 4
-        return v == 2 ? 2 : 4
-    }()
+    /// `RenderDiagnostics.forwardReflectionBlock`. A ray costs a lot where the GPU walks
+    /// the BVH in software, and water and glass reflections are smooth enough for 4.
+    private var block = 4
 
     public init(context: RenderContext) throws {
         let formats: [MTLPixelFormat] = [.rgba16Float]
@@ -101,6 +96,7 @@ public final class ForwardReflectionsPass: RenderPass {
     }
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
+        block = resources.diagnostics.forwardReflectionBlock == 2 ? 2 : 4
         try resources.register(Self.frontKey, TextureSpec(.rgba16Float))
         try resources.register(Self.frontDepthKey, TextureSpec(.depth32Float, usage: [.shaderRead], clear: .depth(0)))
         let reduced = TextureSize.render(1 / Float(block))
@@ -187,7 +183,7 @@ public final class ForwardReflectionsPass: RenderPass {
         if lighting != nil { flags |= 32 }
         let fogVolume = r.textureIfPresent(.fogVolume)
         if fogVolume != nil { flags |= 64 }
-        p.flags = flags & ~flagsOff
+        p.flags = flags & ~frame.diagnostics.forwardReflectionDisabledFlags
         let params = p
 
         let panorama = r.texture(.distantLightsPanorama)

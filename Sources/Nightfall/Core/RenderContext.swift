@@ -74,11 +74,16 @@ public final class RenderContext {
     public let commandQueue: MTLCommandQueue
     public let shaders: ShaderLibrary
     public let capabilities: Capabilities
+    /// Receives the renderer's log lines (the statistics `RenderDiagnostics`
+    /// asks for). Nil, the default, drops them: the library never prints.
+    /// Called on the thread that calls `Renderer.render` / `prepare`.
+    public var log: ((String) -> Void)?
 
     /// - Parameters:
     ///   - device: defaults to the system default device.
-    ///   - shaderDirectory: overrides where `.metal` / `.h` sources are read from.
-    ///     Defaults to `$NIGHTFALL_SHADER_DIR` if set, else the bundled `Shaders/`.
+    ///   - shaderDirectory: overrides where `.metal` / `.h` sources are read from
+    ///     (live shader editing; `RenderDiagnostics.shaderDirectory`). Defaults
+    ///     to the bundled `Shaders/`.
     public init(device: MTLDevice? = nil, shaderDirectory: URL? = nil) throws {
         guard let device = device ?? MTLCreateSystemDefaultDevice() else { throw NightfallError.noDevice }
         self.device = device

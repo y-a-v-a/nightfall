@@ -15,10 +15,10 @@ import Metal
 /// Without ray tracing it falls back to screen trace + cache, then to the
 /// environment ambient. Honours `settings.gi`.
 ///
-/// Debugging (environment variables):
-///   - `NIGHTFALL_GI_REFERENCE=1`: brute-force path tracer accumulated over frames
+/// Debugging (`Renderer.diagnostics`):
+///   - `giReference`: brute-force path tracer accumulated over frames
 ///     instead of the real-time path (keep the camera still).
-///   - `NIGHTFALL_GI_DEBUG=raw|temporal|cache`: show the raw rays (upsampled), the
+///   - `giDebug` (`raw`, `temporal`, `cache`): show the raw rays (upsampled), the
 ///     temporal result without spatial filtering, or the cache at primary surfaces.
 ///
 /// Inputs:  depth, gbufferNormal, gbufferMaterial, gbufferEmissive, linearDepthPyramid,
@@ -29,8 +29,6 @@ public final class DiffuseGIPass: RenderPass {
     public let name = "DiffuseGI"
     public var isEnabled = true
 
-    enum DebugMode: String { case none, raw, temporal, cache }
-
     private let neutral: ComputeKernel
     private let trace: ComputeKernel
     private let temporal: ComputeKernel
@@ -40,14 +38,10 @@ public final class DiffuseGIPass: RenderPass {
     private let reference: ComputeKernel?
     private let cache: IrradianceCache
     private let blueNoise: MTLTexture
-    private let referenceMode: Bool
-    private let useScreenTrace: Bool
-    private let usePrior: Bool
-    private let debugMode: DebugMode
     private var referenceSamples: UInt32 = 0
-    private let statsKernel: ComputeKernel?
+    /// Made the first time `RenderDiagnostics.logGIStats` is on.
+    private var statsKernel: ComputeKernel?
     private var statsBuffers: [MTLBuffer] = []
-    private let statsEvery = max(ProcessInfo.processInfo.environment["NIGHTFALL_GI_STATS_EVERY"].flatMap(Int.init) ?? 32, 4)   // >= frames in flight
     /// Render pixels per trace pixel along x and y (from settings.gi.traceFraction).
     private var block = SIMD2<Int>(2, 2)
 
@@ -66,11 +60,6 @@ public final class DiffuseGIPass: RenderPass {
     static let atrousIterations = 4
 
     public init(context: RenderContext) throws {
-        let env = ProcessInfo.processInfo.environment
-        referenceMode = env["NIGHTFALL_GI_REFERENCE"].map { $0 != "0" } ?? false
-        useScreenTrace = env["NIGHTFALL_GI_SCREEN"] == "1"
-        usePrior = env["NIGHTFALL_GI_PRIOR"] != "0"
-        debugMode = DebugMode(rawValue: env["NIGHTFALL_GI_DEBUG"] ?? "none") ?? .none
         let file = "DiffuseGI.metal"
         neutral = try ComputeKernel(context, file: file, function: "gi_neutral")
         trace = try ComputeKernel(context, file: file, function: "gi_trace")
@@ -80,18 +69,12 @@ public final class DiffuseGIPass: RenderPass {
         debugCache = try ComputeKernel(context, file: file, function: "gi_debug_cache")
         reference = context.capabilities.supportsRayTracing ? try ComputeKernel(context, file: file, function: "gi_reference") : nil
         cache = try IrradianceCache(context: context)
-        if env["NIGHTFALL_GI_STATS"] == "1" {
-            statsKernel = try ComputeKernel(context, file: file, function: "gi_stats")
-            statsBuffers = try (0..<2).map { try context.makeBuffer(length: 6 * 4 * 4, label: "gi.stats\($0)") }
-        } else {
-            statsKernel = nil
-        }
         blueNoise = try BlueNoise.shared(context: context)
     }
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
         let gi = resources.settings.gi
-        block = Self.block(for: gi)
+        block = Self.block(for: gi, override: resources.diagnostics.giTraceFraction)
         // Square blocks get exactly sized textures; 2x1 uses full-size ones and the left half.
         let size = block.x == block.y ? TextureSize.render(1 / Float(block.x)) : TextureSize.render(1)
         try resources.register("gi.raw", TextureSpec(.rgba16Float, size))
@@ -102,7 +85,7 @@ public final class DiffuseGIPass: RenderPass {
         try resources.registerHistory("gi.moments", history: "gi.momentsPrev", TextureSpec(.rgba32Float, size))
         try resources.registerPingPong("gi.filter", TextureSpec(.rgba16Float, size))
         try resources.registerPingPong("gi.variance", TextureSpec(.r16Float, size))
-        if referenceMode {
+        if resources.diagnostics.giReference {
             try resources.register("gi.reference", TextureSpec(.rgba32Float))
         }
         try IrradianceCache.register(resources)
@@ -113,6 +96,8 @@ public final class DiffuseGIPass: RenderPass {
         let settings = frame.settings.gi
         guard settings.enabled else { try writeNeutral(frame: frame); return }
         let r = frame.resources
+        let diagnostics = frame.diagnostics
+        let debugMode = diagnostics.giDebug
         let hasRT = frame.scene.hasRayTracing && frame.context.capabilities.supportsRayTracing
         let cacheValid = try cache.update(frame: frame, enabled: settings.irradianceCache)
 
@@ -136,12 +121,12 @@ public final class DiffuseGIPass: RenderPass {
         // No screen trace for GI: on the test room its hits came out up to 40 %
         // darker than BVH hits (last frame's image carries the GI's own error and
         // TAA clipping back in), and on the Stahl House it saved no time.
-        // NIGHTFALL_GI_SCREEN=1 turns it back on for comparison.
-        if useScreenTrace && r.isHistoryValid(.sceneColorHistory) && !frame.historyInvalid { flags.insert(.screenTrace) }
+        // RenderDiagnostics.giScreenTrace turns it back on for comparison.
+        if diagnostics.giScreenTrace && r.isHistoryValid(.sceneColorHistory) && !frame.historyInvalid { flags.insert(.screenTrace) }
         if hasRT { flags.insert(.rayTrace) }
         if cacheValid { flags.insert(.cache) }
-        // Cache as base, rays as detail (see DiffuseGI.metal). NIGHTFALL_GI_PRIOR=0 turns it off.
-        if cacheValid && hasRT && usePrior { flags.insert(.prior) }
+        // Cache as base, rays as detail (see DiffuseGI.metal). RenderDiagnostics.giCachePrior turns it off.
+        if cacheValid && hasRT && diagnostics.giCachePrior { flags.insert(.prior) }
         let sky = r.textureIfPresent(.skyViewLUT)
         if sky != nil { flags.insert(.skyLUT) }
         if r.isHistoryValid("gi.accum") && !frame.historyInvalid { flags.insert(.history) }
@@ -156,7 +141,7 @@ public final class DiffuseGIPass: RenderPass {
         let cacheParams = r.buffer(.rtCacheParams)
         let cacheVisibility = r.buffer(.rtCacheVisibility)
 
-        if referenceMode, let reference, hasRT {
+        if diagnostics.giReference, let reference, hasRT {
             try runReference(frame: frame, kernel: reference, params: params, sky: sky)
             try recordStats(frame: frame)
             return
@@ -234,11 +219,9 @@ public final class DiffuseGIPass: RenderPass {
         try recordStats(frame: frame)
     }
 
-    static func block(for gi: RenderSettings.GI) -> SIMD2<Int> {
-        // NIGHTFALL_GI_FRACTION=16|4|2|1 overrides the setting (for measuring).
-        var fraction = gi.halfResolution ? gi.traceFraction : .full
-        if let v = ProcessInfo.processInfo.environment["NIGHTFALL_GI_FRACTION"].flatMap(Int.init),
-           let f = RenderSettings.GITraceFraction(rawValue: v) { fraction = f }
+    /// - Parameter override: `RenderDiagnostics.giTraceFraction` (for measuring).
+    static func block(for gi: RenderSettings.GI, override: RenderSettings.GITraceFraction? = nil) -> SIMD2<Int> {
+        let fraction = override ?? (gi.halfResolution ? gi.traceFraction : .full)
         switch fraction {
         case .sixteenth: return SIMD2(4, 4)
         case .quarter: return SIMD2(2, 2)
@@ -255,12 +238,17 @@ public final class DiffuseGIPass: RenderPass {
         return SIMD2(UInt32(max(w, 1)), UInt32(max(h, 1)))
     }
 
-    /// NIGHTFALL_GI_STATS=1: every `statsEvery` frames (NIGHTFALL_GI_STATS_EVERY,
-    /// default 32), prints the per-region means of giDiffuse measured one interval
-    /// earlier (two buffers, so the CPU never reads one the GPU is writing).
+    /// `RenderDiagnostics.logGIStats`: every `giStatsInterval` frames, logs the
+    /// per-region means of giDiffuse measured one interval earlier (two
+    /// buffers, so the CPU never reads one the GPU is writing).
     private func recordStats(frame: FrameContext) throws {
-        let n = statsEvery
-        guard let statsKernel, frame.frameIndex % n == n - 1 else { return }
+        let n = max(frame.diagnostics.giStatsInterval, 4)   // >= frames in flight
+        guard frame.diagnostics.logGIStats, let log = frame.context.log, frame.frameIndex % n == n - 1 else { return }
+        if statsKernel == nil {
+            statsKernel = try ComputeKernel(frame.context, file: "DiffuseGI.metal", function: "gi_stats")
+            statsBuffers = try (0..<2).map { try frame.context.makeBuffer(length: 6 * 4 * 4, label: "gi.stats\($0)") }
+        }
+        guard let statsKernel else { return }
         let slot = (frame.frameIndex / n) % 2
         let ready = statsBuffers[1 - slot]
         if frame.frameIndex >= 2 * n - 1 {
@@ -271,7 +259,7 @@ public final class DiffuseGIPass: RenderPass {
                 let n = max(v[i * 4 + 3], 1)
                 line += String(format: " %@=(%.4f,%.4f,%.4f)", names[i], v[i * 4] / n, v[i * 4 + 1] / n, v[i * 4 + 2] / n)
             }
-            print(line)
+            log(line)
         }
         let buffer = statsBuffers[slot]
         memset(buffer.contents(), 0, buffer.length)
@@ -296,8 +284,8 @@ public final class DiffuseGIPass: RenderPass {
         if frame.historyInvalid { referenceSamples = 0 }
         var p = params
         p.sampleCount = referenceSamples
-        // NIGHTFALL_GI_REFERENCE_BOUNCES=n: stop paths after n hits (default 8).
-        let bounces = ProcessInfo.processInfo.environment["NIGHTFALL_GI_REFERENCE_BOUNCES"].flatMap(Int.init) ?? 8
+        // Stop paths after n hits (RenderDiagnostics.giReferenceBounces, default 8).
+        let bounces = frame.diagnostics.giReferenceBounces
         p.tuning.x = Float(min(max(bounces, 1), 8))
         let target = r.texture(.giDiffuse)
         try kernel.dispatch(frame, width: target.width, height: target.height, label: "reference") { enc in

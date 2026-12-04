@@ -137,6 +137,8 @@ public final class FrameContext {
     public let sceneModel: Scene
     public let camera: Camera
     public let settings: RenderSettings
+    /// Developer switches (`Renderer.diagnostics`).
+    public let diagnostics: RenderDiagnostics
     /// CPU copy of this frame's uniforms.
     public let uniforms: NFFrameUniforms
     /// GPU copy of `uniforms`; bound at `NFBufferIndexFrame` by `bindCommon`.
@@ -157,7 +159,7 @@ public final class FrameContext {
     private(set) var indirectBuffers: [MTLBuffer] = []
 
     init(context: RenderContext, commandBuffer: MTLCommandBuffer, resources: FrameResources, scene: SceneGPU,
-         sceneModel: Scene, camera: Camera, settings: RenderSettings, uniforms: NFFrameUniforms,
+         sceneModel: Scene, camera: Camera, settings: RenderSettings, diagnostics: RenderDiagnostics, uniforms: NFFrameUniforms,
          uniformsSlice: BufferSlice, allocator: FrameAllocator, visibility: Visibility, debugView: DebugView,
          frameIndex: Int, frameSlot: Int, historyInvalid: Bool) {
         self.context = context
@@ -167,6 +169,7 @@ public final class FrameContext {
         self.sceneModel = sceneModel
         self.camera = camera
         self.settings = settings
+        self.diagnostics = diagnostics
         self.uniforms = uniforms
         self.uniformsSlice = uniformsSlice
         self.allocator = allocator

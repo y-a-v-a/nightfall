@@ -48,6 +48,8 @@ public final class SceneGPU {
     /// Different for every upload in the process (revisions are per scene, so
     /// two scenes can share one). Key caches of scene content on this.
     public let uploadID: UInt64
+    /// `RenderDiagnostics.rayTracingExcludedPrefixes` this upload was made with.
+    public let rayTracingExcludedPrefixes: [String]
     private static let uploadCounter = UploadCounter()
 
     public let vertexBuffer: MTLBuffer
@@ -86,6 +88,7 @@ public final class SceneGPU {
     private let resourceBuffers: [MTLBuffer]
     private var slotNeedsFullWrite: [Bool]
     private var refitScratch: MTLBuffer?
+    private let logRayTracingStats: Bool
     private var tlasDescriptor: MTLInstanceAccelerationStructureDescriptor?
     private var residency: MTLResidencySet?
     private var retired: [MTLBuffer] = []
@@ -109,9 +112,11 @@ public final class SceneGPU {
     /// Size (m) of a distant-light tile along X and Z.
     public static let distantLightTileSize: Float = 250
 
-    public init(context: RenderContext, scene: Scene) throws {
+    public init(context: RenderContext, scene: Scene, diagnostics: RenderDiagnostics = RenderDiagnostics()) throws {
         try scene.validate()
         self.context = context
+        rayTracingExcludedPrefixes = diagnostics.rayTracingExcludedPrefixes
+        logRayTracingStats = diagnostics.logRayTracingStats
         revision = scene.revision
         uploadID = Self.uploadCounter.next()
 
@@ -268,7 +273,8 @@ public final class SceneGPU {
             g.flags = inst.flags.rawValue
             ptr[i] = g
             if let descriptors {
-                descriptors[i] = Self.instanceDescriptor(inst, blasIndex: mesh.blasIndex, mask: instanceRayMasks[i])
+                descriptors[i] = Self.instanceDescriptor(inst, blasIndex: mesh.blasIndex, mask: instanceRayMasks[i],
+                                                         excludedPrefixes: rayTracingExcludedPrefixes)
             }
         }
         for i in 0..<instanceCount where !scene.instances[i].flags.contains(.isStatic) {
@@ -423,13 +429,10 @@ public final class SceneGPU {
         residency = set
     }
 
-    /// NIGHTFALL_RT_EXCLUDE=prefix,prefix: leave instances whose name starts with a
-    /// prefix out of ray tracing (to measure what a content change would save).
-    static let rtExcludedPrefixes: [String] = (ProcessInfo.processInfo.environment["NIGHTFALL_RT_EXCLUDE"] ?? "")
-        .split(separator: ",").map(String.init)
-
-    /// NIGHTFALL_RT_STATS=1: triangles per ray-traced instance (TLAS contents), largest first.
-    private func printRayTracingStats(scene: Scene, meshes: [MeshEntry]) {
+    /// `RenderDiagnostics.logRayTracingStats`: triangles per ray-traced instance
+    /// (TLAS contents), largest first, to `RenderContext.log`.
+    private func logRayTracingStats(scene: Scene, meshes: [MeshEntry]) {
+        guard let log = context.log else { return }
         var rows: [(name: String, tris: Int)] = []
         for inst in scene.instances where inst.flags.contains(.rayTraced) {
             let mesh = meshes[inst.mesh.index]
@@ -440,8 +443,8 @@ public final class SceneGPU {
         }
         rows.sort { $0.tris > $1.tris }
         let total = rows.reduce(0) { $0 + $1.tris }
-        print("Ray tracing: \(rows.count) instances, \(total) triangles")
-        for r in rows { print(String(format: "  %9d  %5.1f%%  %@", r.tris, 100 * Double(r.tris) / Double(max(total, 1)), r.name)) }
+        log("Ray tracing: \(rows.count) instances, \(total) triangles")
+        for r in rows { log(String(format: "  %9d  %5.1f%%  %@", r.tris, 100 * Double(r.tris) / Double(max(total, 1)), r.name)) }
     }
 
     /// `NF_RT_MASK_*` bit for a material: glass (alpha blend), water (shading model), else opaque.
@@ -451,7 +454,8 @@ public final class SceneGPU {
         return NFConstants.rtMaskOpaque
     }
 
-    static func instanceDescriptor(_ inst: Instance, blasIndex: Int?, mask: UInt32 = NFConstants.rtMaskOpaque) -> MTLAccelerationStructureInstanceDescriptor {
+    static func instanceDescriptor(_ inst: Instance, blasIndex: Int?, mask: UInt32 = NFConstants.rtMaskOpaque,
+                                   excludedPrefixes: [String] = []) -> MTLAccelerationStructureInstanceDescriptor {
         var d = MTLAccelerationStructureInstanceDescriptor()
         let m = inst.transform
         d.transformationMatrix = MTLPackedFloat4x3(columns: (
@@ -464,7 +468,7 @@ public final class SceneGPU {
         // Queries that use force_opacity(opaque) still see everything as before.
         // The instance mask (NF_RT_MASK_*) selects by kind; see RayTracing.h.
         d.options = []
-        let excluded = rtExcludedPrefixes.contains { inst.name.hasPrefix($0) }
+        let excluded = excludedPrefixes.contains { inst.name.hasPrefix($0) }
         d.mask = (inst.flags.contains(.rayTraced) && blasIndex != nil && !excluded) ? mask : 0
         d.intersectionFunctionTableOffset = 0
         d.accelerationStructureIndex = UInt32(blasIndex ?? 0)
@@ -547,9 +551,7 @@ public final class SceneGPU {
         cb2.waitUntilCompleted()
         if let error = cb2.error { throw NightfallError.resourceCreationFailed("BLAS compaction: \(error)") }
         blas = compacted
-        if ProcessInfo.processInfo.environment["NIGHTFALL_RT_STATS"] == "1" {
-            printRayTracingStats(scene: scene, meshes: mutableMeshes)
-        }
+        if logRayTracingStats { logRayTracingStats(scene: scene, meshes: mutableMeshes) }
 
         // Instance descriptors (one ring buffer per frame in flight) and the TLAS.
         let stride = MemoryLayout<MTLAccelerationStructureInstanceDescriptor>.stride
@@ -557,7 +559,8 @@ public final class SceneGPU {
             let b = try context.makeBuffer(length: max(1, instanceCount) * stride, label: "TLAS instances[\(i)]")
             let p = b.contents().bindMemory(to: MTLAccelerationStructureInstanceDescriptor.self, capacity: max(1, instanceCount))
             for (k, inst) in scene.instances.enumerated() {
-                p[k] = Self.instanceDescriptor(inst, blasIndex: mutableMeshes[inst.mesh.index].blasIndex, mask: instanceRayMasks[k])
+                p[k] = Self.instanceDescriptor(inst, blasIndex: mutableMeshes[inst.mesh.index].blasIndex, mask: instanceRayMasks[k],
+                                               excludedPrefixes: rayTracingExcludedPrefixes)
             }
             instanceDescriptorBuffers.append(b)
         }
