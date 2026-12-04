@@ -544,7 +544,10 @@ enum Neighbourhood {
     /// Hand-placed trees around the site that frame the views: a stone pine and eucalyptus
     /// down the west slope, Aleppo pines and palms on the slope below the living room.
     static func addForegroundTrees(ground: (Float, Float) -> Float, veg: Vegetation.Materials, rng: inout ContentRNG, out: inout Batches) {
+        // The first two rise above the terrace edge and frame the terrace and pool views on the west;
+        // both stay outside Shulman's frame (bearings 142°–208° from his camera), which has no trees.
         let trees: [(SIMD2<Float>, Vegetation.Kind, Float)] = [
+            (SIMD2(-23, 29), .pine, 18), (SIMD2(-29, 3), .eucalyptus, 21),
             (SIMD2(-30, 24), .pine, 13), (SIMD2(-38, 6), .eucalyptus, 16), (SIMD2(-26, 40), .pine, 11),
             (SIMD2(14, 34), .pine, 10), (SIMD2(22, 58), .palm, 19), (SIMD2(-12, 70), .palm, 21),
             (SIMD2(-44, 52), .palm, 17), (SIMD2(30, 18), .cypress, 10), (SIMD2(-20, 95), .pine, 12),
