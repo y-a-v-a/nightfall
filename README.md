@@ -112,12 +112,27 @@ Window mode:
 | drag with the mouse | look around |
 | V / Shift+V | next / previous debug view |
 | P | save a PNG screenshot in the current folder |
-| T | print GPU time per pass |
+| T | print GPU timings |
+| Shift+T | per-pass timing on / off |
+| F | flythrough on / off |
 | 1 – 4 | quality preset low / medium / high / ultra |
 | R | reset the camera |
 | Esc | quit |
 
-The window title shows the debug view, frame rate and GPU frame time.
+The window title shows the debug view, frame rate, GPU and CPU time per
+frame, and the render scale (dynamic resolution changes it to keep the GPU
+under 28 ms per frame). Window flags:
+
+- `--flythrough`: fly a looping path (terrace, across the pool, the glass
+  corner, the living room, out over the city) and print frame timing every
+  2 seconds; `--log-timing` prints the timing without the path
+- `--quit-after seconds`: quit by itself, printing a summary
+- `--drawable WxH`: render and show at this size whatever the window size,
+  for example `--drawable 2560x1440`
+- `--preset`, `--camera`, `--set name=value` as below
+
+`MTL_HUD_ENABLED=1 .build/release/StahlHouse` adds Apple's Metal
+performance overlay.
 
 Headless mode renders off-screen and writes an 8-bit sRGB PNG:
 
@@ -127,11 +142,14 @@ Headless mode renders off-screen and writes an 8-bit sRGB PNG:
 
 Extra flags:
 
-- `--preset low|medium|high|ultra`: quality preset (default `high`)
-- `--timings`: print the GPU time of every pass
+- `--preset low|medium|high|ultra|film`: quality preset (default `film` headless, `high` in the window). A headless still always renders at one fixed scale (dynamic resolution off unless `--set dynres=1`)
+- `--timings`: print GPU timings (add `--set passTiming=1` for a time per pass)
 - `--motion dx,dy,dz[,yawDegrees]`: move the camera this much every frame (to
   check motion vectors)
 - `--list`: print the debug view and camera names
+- `--fly-at seconds`: follow the flythrough path, ending at this time
+- `--bench`: time the cameras off-screen; `Scripts/benchmark.sh` runs the
+  whole set and writes tables to `bench/` (see docs/PERFORMANCE.md)
 
 - `--scene name`: `stahl` (default) or a test scene: `lighting`, `rt`,
   `atmosphere`, `post`, `forward`, `demo`

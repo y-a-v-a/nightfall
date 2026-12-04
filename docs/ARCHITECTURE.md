@@ -103,12 +103,29 @@ buffer, light buffers, acceleration structure), the CPU `Scene`, the camera,
 the settings, the debug view, `visibility` (this frame's culled draw lists),
 `historyInvalid`, and a per-frame bump allocator for small uniform blocks.
 
-Internal render resolution and output resolution are separate (default
-internal 1440p-class at 0.67× output; the temporal resolve upscales).
+Internal render resolution and output resolution are separate (the presets
+render at 0.5–0.77× the output size; the temporal resolve upscales).
 
-With `settings.debug.perPassTiming` on (the default), each pass gets its own
-command buffer, so `frame.commandBuffer` changes between passes; never keep it.
-Read the GPU times from `renderer.timings` (`.table` prints them).
+Dynamic resolution (`settings.dynamicResolution`, on in the real-time
+presets, off for `film`) picks the render scale each frame from measured GPU
+frame times: `DynamicResolutionController` (Core/DynamicResolution.swift)
+steps down quickly when frames go over the target and back up slowly when
+there is room, on a fixed ladder of scales. A change of scale recreates the
+render-size textures (their histories start again, as after a resize) and
+keeps the output-size TAA history and the world-space caches (irradiance
+cache, shadow atlas). Passes read the size from the frame, so they need
+nothing special: jitter, motion vectors, the depth pyramid, froxels and the
+half/quarter-size passes all follow the render size of the frame.
+
+By default a frame is one command buffer and `renderer.timings` has only the
+frame's GPU time. With `settings.debug.perPassTiming` on, each pass gets its
+own command buffer, so `frame.commandBuffer` changes between passes; never
+keep it. Read the GPU times from `renderer.timings` (`.table` prints them).
+Per-pass command buffers cost CPU time and stop passes from overlapping, so
+their total is higher than the real frame time. For a finer split without
+that, set `RenderDiagnostics.encoderTiming` (`NIGHTFALL_ENCODER_TIMING=1`):
+every encoder gets GPU timestamps, read from `renderer.encoderTimings`.
+See docs/PERFORMANCE.md.
 
 ### Writing a pass
 
