@@ -8,14 +8,21 @@ import simd
 enum StahlCameras {
     static let defaultName = "shulman"
 
-    /// White balance (K) each camera is meant to be rendered at. The renderer's default is
-    /// 6500 K; hero cameras use 3200-3800 K so incandescent reads warm-neutral and the
-    /// city keeps its mix of 2700 K, 4000 K and sodium. Pass it as
-    /// `--set whiteBalance=<K>` until the demo applies it per camera.
+    /// White balance (K) each camera is rendered at (applied through `look(for:)`). The
+    /// renderer's default is 6500 K; hero cameras use 3200-3800 K so incandescent reads
+    /// warm-neutral and the city keeps its mix of 2700 K, 4000 K and sodium.
+    /// `--set whiteBalance=<K>` still overrides it.
     static let whiteBalance: [String: Float] = [
         "shulman": 3400, "terrace": 3600, "pool": 3600, "interior": 3300, "house": 3600,
         "skyline": 3800, "grid": 3800, "aerial": 3800, "hills": 3800, "overview": 4000,
     ]
+
+    /// The per-shot presentation settings of a named camera.
+    static func look(for name: String) -> CameraLook {
+        var look = CameraLook()
+        look.whiteBalance = whiteBalance[name]
+        return look
+    }
 
     /// How exposures were chosen: a photographer meters the lit interior and the lamp-lit
     /// terrace, not the sky. EV100 2.5-3 puts the interior ceiling about a stop over middle

@@ -99,6 +99,13 @@ func parseOptions(_ args: [String]) -> Options {
     return o
 }
 
+/// The quality preset with the named camera's look applied on top.
+func settingsFor(camera name: String?, preset: RenderSettings.Quality, context: RenderContext) -> RenderSettings {
+    var settings = RenderSettings.recommended(for: context.capabilities, quality: preset)
+    provider.look(forCamera: name ?? provider.defaultCamera).apply(to: &settings)
+    return settings
+}
+
 func namedCamera(_ name: String?) -> Camera {
     let key = name ?? provider.defaultCamera
     guard let c = provider.cameras[key] else {
@@ -111,7 +118,7 @@ func runHeadless(_ o: Options) {
     do {
         let context = try RenderContext()
         let scene = try provider.makeScene()
-        var settings = RenderSettings.recommended(for: context.capabilities, quality: o.preset ?? .film)
+        var settings = settingsFor(camera: o.camera, preset: o.preset ?? .film, context: context)
         var cam = namedCamera(o.camera)
         applyPostOptions(o.post, settings: &settings, camera: &cam)
         let renderer = try Renderer(context: context, settings: settings)

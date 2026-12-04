@@ -31,8 +31,38 @@ protocol SceneProvider {
     /// Animates the scene. `time` is in seconds since start. Only change
     /// transforms of non-static instances, area lights and the environment here.
     func update(scene: Scene, time: Double)
+
+    /// The presentation settings that belong to a named camera (white balance,
+    /// vignette, ...). Applied on top of the quality preset and before any
+    /// `--set` overrides, in both the window and headless paths.
+    func look(forCamera name: String) -> CameraLook
 }
 
 extension SceneProvider {
     func update(scene: Scene, time: Double) {}
+    func look(forCamera name: String) -> CameraLook { CameraLook() }
+}
+
+/// Per-shot presentation settings, the way a photographer sets white balance
+/// and lens character for each frame. Every field is optional: nil keeps the
+/// renderer's default.
+struct CameraLook {
+    /// White balance (K): the light that should render as neutral.
+    var whiteBalance: Float?
+    /// Green-magenta tint (> 0 towards magenta).
+    var tint: Float?
+    var vignette: Float?
+    var grain: Float?
+    var bloomStrength: Float?
+    /// Exposure compensation in stops, on top of the camera's own settings.
+    var exposureCompensation: Float?
+
+    func apply(to settings: inout RenderSettings) {
+        if let v = whiteBalance { settings.post.whiteBalance = v }
+        if let v = tint { settings.post.whiteBalanceTint = v }
+        if let v = vignette { settings.post.vignette = v }
+        if let v = grain { settings.post.grain = v }
+        if let v = bloomStrength { settings.post.bloomStrength = v }
+        if let v = exposureCompensation { settings.post.exposureCompensation = v }
+    }
 }

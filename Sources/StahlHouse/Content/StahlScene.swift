@@ -30,6 +30,8 @@ struct StahlScene: SceneProvider {
 
     var cameras: [String: Camera] { StahlCameras.all }
 
+    func look(forCamera name: String) -> CameraLook { StahlCameras.look(for: name) }
+
     func makeScene() throws -> Scene {
         let t0 = Date()
         let scene = Scene()

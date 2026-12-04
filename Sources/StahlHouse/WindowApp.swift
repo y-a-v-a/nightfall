@@ -91,18 +91,26 @@ final class ViewController: NSObject, MTKViewDelegate {
     init(context: RenderContext, options: Options) throws {
         self.context = context
         scene = try provider.makeScene()
+        cameraName = options.camera ?? provider.defaultCamera
         renderer = try Renderer(context: context,
-                                settings: .recommended(for: context.capabilities, quality: options.preset ?? .high))
+                                settings: settingsFor(camera: cameraName, preset: options.preset ?? .high, context: context))
         renderer.debugView = options.view
-        camera = namedCamera(options.camera)
+        camera = namedCamera(cameraName)
         super.init()
         (yaw, pitch) = camera.yawPitch
     }
 
+    /// The named camera the fly camera started from; its look (white balance, ...) stays applied.
+    let cameraName: String
+
     func resetCamera() {
-        camera = namedCamera(nil)
+        camera = namedCamera(cameraName)
         (yaw, pitch) = camera.yawPitch
         renderer.resetHistory()
+    }
+
+    func setQuality(_ quality: RenderSettings.Quality) {
+        renderer.settings = settingsFor(camera: cameraName, preset: quality, context: context)
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -170,10 +178,10 @@ final class ViewController: NSObject, MTKViewDelegate {
         case "p": screenshotRequested = true
         case "t": print(renderer.timings.table)
         case "r": resetCamera()
-        case "1": renderer.settings = .recommended(for: context.capabilities, quality: .low)
-        case "2": renderer.settings = .recommended(for: context.capabilities, quality: .medium)
-        case "3": renderer.settings = .recommended(for: context.capabilities, quality: .high)
-        case "4": renderer.settings = .recommended(for: context.capabilities, quality: .ultra)
+        case "1": setQuality(.low)
+        case "2": setQuality(.medium)
+        case "3": setQuality(.high)
+        case "4": setQuality(.ultra)
         default: pressed.insert(key)
         }
     }
