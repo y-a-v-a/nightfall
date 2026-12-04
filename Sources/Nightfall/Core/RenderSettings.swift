@@ -300,10 +300,13 @@ public struct RenderSettings: Equatable, Sendable {
             s.gi.irradianceCache = false
             s.reflections.rayTraced = false
             s.reflections.halfResolution = true
+            // The far raymarch stays on (about 1 ms): it is the haze over the basin and the
+            // extinction the city lights are dimmed with, so turning it off would leave the
+            // lights unfogged under a hazy sky.
             s.volumetrics.froxelGrid = SIMD3(80, 44, 32)
-            s.volumetrics.farRaymarch = false
-            s.volumetrics.farSteps = 16
-            s.clouds.enabled = false
+            s.volumetrics.farSteps = 12
+            s.clouds.maxSteps = 32
+            s.clouds.lightSteps = 3
             s.post.depthOfField = false
             s.post.lens = false
             s.upscaling.renderScale = 0.5
@@ -313,6 +316,7 @@ public struct RenderSettings: Equatable, Sendable {
             s.water.rayTracedReflections = false
             s.transparents.reflectionSteps = 20
             s.transparents.rayTracedReflections = false
+            s.transparents.secondSurfaceReflection = false
             s.skin.samples = 7
         case .medium:
             s.shadows.cascadeCount = 3
@@ -322,7 +326,11 @@ public struct RenderSettings: Equatable, Sendable {
             s.volumetrics.froxelGrid = SIMD3(120, 66, 48)
             s.volumetrics.farSteps = 20
             s.clouds.maxSteps = 48
+            s.clouds.lightSteps = 4
             s.upscaling.renderScale = 0.59
+            s.water.reflectionSteps = 32
+            s.transparents.reflectionSteps = 32
+            s.skin.samples = 9
         case .high:
             break
         case .ultra:
@@ -330,7 +338,13 @@ public struct RenderSettings: Equatable, Sendable {
             s.gi.halfResolution = false
             s.reflections.maxRoughness = 0.8
             s.upscaling.renderScale = 0.77
+            s.volumetrics.farSteps = 32
+            s.clouds.maxSteps = 96
+            s.clouds.lightSteps = 6
             s.distantLights.maxLightsPerPixel = 4
+            s.water.reflectionSteps = 64
+            s.transparents.reflectionSteps = 56
+            s.skin.samples = 15
         }
         return s
     }
