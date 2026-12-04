@@ -333,9 +333,12 @@ struct Flythrough {
 
     var duration: Double { Double(keys.count) * Self.secondsPerStop }
 
-    func camera(at time: Double) -> Camera {
+    func camera(at time: Double) -> Camera { Self.camera(keys: keys, start: start, at: time) }
+
+    static func camera(keys: [Camera], start: Camera, at time: Double) -> Camera {
         let n = keys.count
-        let t = (time.truncatingRemainder(dividingBy: duration)) / Self.secondsPerStop
+        let duration = Double(n) * secondsPerStop
+        let t = (time.truncatingRemainder(dividingBy: duration)) / secondsPerStop
         let i = Int(t) % n
         let f = Float(t - floor(t))
         func key(_ k: Int) -> Camera { keys[((k % n) + n) % n] }
@@ -346,6 +349,10 @@ struct Flythrough {
         pos += (2 * p0 - 5 * p1 + 4 * p2 - p3) * f2
         pos += (3 * p1 - p0 - 3 * p2 + p3) * f3
         pos *= 0.5
+        // Never lower than the lower of the two stops. The spline overshoots where the path
+        // comes down steeply: from the aerial view over the terrace it dipped under the pool's
+        // water on its way to the low pool camera.
+        pos.y = max(pos.y, min(p1.y, p2.y))
         // Direction: ease from this stop's view to the next one's.
         let e = f * f * (3 - 2 * f)
         let a = key(i).yawPitch, b = key(i + 1).yawPitch
