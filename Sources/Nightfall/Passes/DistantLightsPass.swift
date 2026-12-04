@@ -42,7 +42,7 @@ import simd
 ///      The temporal history keeps the clean `resolved`, so the lights are never
 ///      fed back into TAA. `DistantLightsPanoramaPass` clears the override early
 ///      in the next frame, before the temporal resolve.
-///   5. The same lights, thinned for a 1024×512 panorama around the camera
+///   5. The same lights, thinned for a 2048×1024 panorama around the camera
 ///      (`distantLightsPanorama`), for reflections that leave the screen. It is
 ///      rebuilt only when the camera has moved more than `panoramaRebuildDistance`,
 ///      from a fixed position, a sixteenth of the tiles per frame into a back
@@ -62,7 +62,7 @@ public final class DistantLightsPass: RenderPass {
     public var isEnabled = true
 
     /// Size of `distantLightsPanorama` (layout in ForwardPanorama.h).
-    public static let panoramaSize = SIMD2<Int>(1024, 512)
+    public static let panoramaSize = SIMD2<Int>(2048, 1024)
     /// Lights per instanced chunk (`DL_CHUNK` in DistantLights.metal).
     static let chunk = 32
     /// The aureole is drawn at this fraction of the output resolution.
@@ -353,6 +353,12 @@ public final class DistantLightsPass: RenderPass {
         let r = frame.resources
         enc.setVertexTextures([r.texture(.depth), r.texture(.fogVolume), r.texture(.fogFarScatter),
                                r.texture(.fogFarTransmittance)], range: 0..<4)
+        // The front-most glass at each pixel (ForwardReflections' pre-pass): lights behind a pane
+        // are dimmed by it. Only read when that pass ran this frame (counts.z, set in makeParams).
+        if let front = r.textureIfPresent(ForwardReflectionsPass.frontKey),
+           let frontDepth = r.textureIfPresent(ForwardReflectionsPass.frontDepthKey) {
+            enc.setVertexTextures([front, frontDepth], range: 4..<6)
+        }
         enc.drawPrimitives(type: .point, indirectBuffer: args, indirectBufferOffset: argsOffset)
         enc.endEncoding()
     }
@@ -400,7 +406,9 @@ public final class DistantLightsPass: RenderPass {
             g: fog.anisotropy, sharpG: AtmosphereModel.fogSharpLobeG, sharpWeight: AtmosphereModel.fogSharpLobeWeight,
             albedo: simd_reduce_add(fog.albedo) / 3, cone: cone)
         p.halo = SIMD4(Float(halo.x), Float(halo.y), haloBlurSigma, aureole)
-        p.counts = SIMD4(UInt32(tileCount), UInt32(workCapacity), 0, 0)
+        let glassValid = ForwardReflectionsPass.isActive(frame)
+            && frame.resources.textureIfPresent(ForwardReflectionsPass.frontKey) != nil
+        p.counts = SIMD4(UInt32(tileCount), UInt32(workCapacity), glassValid ? 1 : 0, 0)
         return p
     }
 }

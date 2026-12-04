@@ -28,7 +28,7 @@
 //                       luminance of the haze aureole around each light
 //   dl_halo_*           the aureole: 4x4 downsample, separable blur
 //   dl_composite        lit = resolved + direct + aureole
-//   dl_panorama_vertex  the same lights, thinned for a 1024x512
+//   dl_panorama_vertex  the same lights, thinned for a 2048x1024
 //                       equirectangular map around the camera, read by water
 //                       and glass when a reflection leaves the screen. Built
 //                       from a fixed position over 16 frames (1/16 of the
@@ -268,6 +268,8 @@ vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                               texture3d<float> fogVolume [[texture(1)]],
                               texture2d<float> fogFarScatter [[texture(2)]],
                               texture2d<float> fogFarTransmittance [[texture(3)]],
+                              texture2d<float> glassFront [[texture(4)]],
+                              depth2d<float> glassFrontDepth [[texture(5)]],
                               constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                               constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
     DLLight l;
@@ -306,6 +308,14 @@ vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     // Fog between the camera and the light (clip.w is the light's linear view depth).
     float3 T = nf_fog_transmittance(uv, clip.w, fogVolume, fogFarScatter, fogFarTransmittance, p.misc.y);
     float tLight = max(nf_luminance(T), 1e-4f);
+    // Glass between the camera and the light. The sprites are drawn after the glass was blended,
+    // so they would skip its dimming: a clear pane lets through 1 - (its total reflectance),
+    // which falls to ~40% when it is seen nearly edge-on. Front-most pane only.
+    if (p.counts.z != 0u) {
+        uint2 q = uint2(clamp(rpx, float2(0.0f), rsize - 1.0f));
+        float reflectance = glassFront.read(q).w;
+        if (reflectance > 0.0f && glassFrontDepth.read(q) > lightDepth) T *= saturate(1.0f - reflectance);
+    }
     float temporal = dl_temporal(l.seed, d, p.misc.z, p);
     float3 e = l.intensity * T * (l.weight * nearFade * temporal * visibility / (d * d));
     DLPoint o;

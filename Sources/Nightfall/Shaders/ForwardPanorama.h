@@ -3,7 +3,7 @@
 // writes it; WaterPass and TransparentPass read it for reflections that leave
 // the screen). Anyone else may read it the same way.
 //
-// Equirectangular, 1024 x 512, rgba16Float, radiance in nits (haze applied):
+// Equirectangular, 2048 x 1024, rgba16Float, radiance in nits (haze applied):
 //   u = azimuth / 2pi + 0.5, azimuth = atan2(x, -z): -Z (the city in the demo)
 //       is the centre column, the seam is behind it at +Z;
 //   v = polar angle / pi: v = 0 straight up, v = 1 straight down.
@@ -27,8 +27,18 @@ inline float fw_panorama_texel_solid_angle(float py, float2 size) {
 
 constexpr sampler fw_panorama_sampler(filter::linear, address::repeat, t_address::clamp_to_edge);
 
+// Distance stored by ForwardReflections for a sample whose ray missed (or was not traced).
+// Hits store their real distance, at most a few hundred metres.
+#define FW_MISS_DISTANCE 1.0e4f
+
+// Fraction of a front-surface reflection lookup that came from rays that missed, from its
+// (bilinearly blended) stored distance. The panorama is added per pixel in that proportion.
+inline float fw_front_miss_fraction(float storedDistance) {
+    return saturate(storedDistance / FW_MISS_DISTANCE);
+}
+
 // Radiance of the distant city lights arriving from direction `dir` (unit, world space).
-// A texel covers about 0.35 degrees, many screen pixels in a sharp reflection, and
+// A texel covers about 0.18 degrees, several screen pixels in a sharp reflection, and
 // most texels hold a single light. Plain bilinear filtering turns each light into a
 // visible square, so this uses a cubic B-spline (4 bilinear taps): soft round dots.
 inline float3 fw_distant_light_panorama(texture2d<float> panorama, float3 dir) {

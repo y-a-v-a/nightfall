@@ -142,8 +142,11 @@ fragment GlassOut transparent_fragment(GlassVaryings in [[stage_in]],
     bool front = p.misc.w > 0.0f && fw_is_front(frontDepth, in.position);
     float3 reflected = 0.0f;
     if (front) {
+        // The traced reflection holds hits and sky; the city lights come from the panorama at
+        // this pixel's own mirror direction, so they stay sharp (see ForwardReflections.metal).
         float4 t = fw_front_reflection(reflAccum, reflGuide, in.position.xy, paneDepth, frame.invRenderSize);
-        reflected = t.w >= 0.0f ? t.rgb : fw_sky_radiance(skyViewLUT, panorama, Rdir);
+        reflected = t.w >= 0.0f ? t.rgb + fw_distant_light_panorama(panorama, Rdir) * fw_front_miss_fraction(t.w)
+                                : fw_sky_radiance(skyViewLUT, panorama, Rdir);
     } else {
         reflected = fw_sky_radiance(skyViewLUT, panorama, Rdir);
     }

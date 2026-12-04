@@ -207,7 +207,9 @@ inline FWReflection water_reflection(bool front, texture2d<float> accum, texture
                                      texture2d<float> sky, texture2d<float> panorama, float3 R, float2 invRenderSize) {
     FWReflection r;
     float4 t = front ? fw_front_reflection(accum, guide, pixel, linearDepth, invRenderSize) : float4(0.0f, 0.0f, 0.0f, -1.0f);
-    if (t.w >= 0.0f) { r.radiance = t.rgb; r.distance = t.w; }
+    // The traced reflection holds hits and sky; the city lights come from the panorama in this
+    // pixel's own (rippled) mirror direction, so ripples break them into streaks per pixel.
+    if (t.w >= 0.0f) { r.radiance = t.rgb + fw_distant_light_panorama(panorama, R) * fw_front_miss_fraction(t.w); r.distance = t.w; }
     else { r.radiance = fw_sky_radiance(sky, panorama, R); r.distance = 1.0e4f; }
     return r;
 }

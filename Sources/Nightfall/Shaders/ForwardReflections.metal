@@ -11,8 +11,9 @@
 //   2. fwr_trace, at reduced resolution: the centre pixel of each 4x4 block (2x2
 //      with NIGHTFALL_FWR_SCALE=2), one mirror-direction ray. It traces only where the reflection can be seen. The expected
 //      contribution, reflectance x exposure x a cheap guess of the reflected
-//      radiance, must reach about 1/300 of display white. Elsewhere it uses sky +
-//      distant-city panorama. Rays go screen first, then the BVH (opaque only:
+//      radiance, must reach about 1/300 of display white. Elsewhere, and where a
+//      ray misses, it stores the sky only: the consumers add the distant-city
+//      panorama per pixel (fw_front_miss_fraction). Rays go screen first, then the BVH (opaque only:
 //      glass and water are skipped), and light bulbs are left out of hits because
 //      the forward shaders add each light's highlight analytically. So each light
 //      is counted once.
@@ -102,8 +103,14 @@ kernel void fwr_trace(texture2d<float> front [[texture(0)]],
     }
     bool trace = reflectance * exposure.exposure * guess >= p.threshold && roughness < 0.6f && (p.flags & 3u) != 0u;
 
-    float3 radiance = cheap;
-    float distance = 1.0e4f;
+    // A miss stores the sky only. The city lights (the panorama) are added by Water.metal and
+    // Transparent.metal per pixel, in each pixel's own mirror direction, weighted by how much
+    // of this sample missed (fw_front_miss_fraction). Stored here, each light would be blurred
+    // by the block grid and the 3x3 filter below into a soft blob many pixels wide, which reads
+    // as a grey veil over the glass and a smear on the water.
+    float3 skyOnly = hasSky ? nf_sample_sky(skyLUT, R) : float3(0.0f);
+    float3 radiance = skyOnly;
+    float distance = FW_MISS_DISTANCE;
     if (trace) {
         RTLightingContext ctx;
         ctx.probes = probes;
@@ -148,7 +155,7 @@ kernel void fwr_trace(texture2d<float> front [[texture(0)]],
             radiance = r.radiance;
             distance = r.distance;
         } else if (r.source == RT_SOURCE_FAR) {
-            radiance = cheap * r.radiance;              // r.radiance holds glass transmittance here
+            radiance = skyOnly * r.radiance;            // r.radiance holds glass transmittance here
         }
     }
     radiance = min(rt_sanitize(radiance), float3(60000.0f));
