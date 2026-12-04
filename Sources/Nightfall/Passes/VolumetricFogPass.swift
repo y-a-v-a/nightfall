@@ -215,6 +215,7 @@ public final class VolumetricFogPass: RenderPass {
     /// No fog: fogVolume = (0,0,0,1), far fog neutral. The composite still
     /// runs so clouds in front of opaque surfaces are applied.
     public func writeNeutral(frame: FrameContext) throws {
+        for key in [Self.inject, .fogFarScatter, .fogFarTransmittance] { frame.resources.discardHistory(key) }
         let volume = frame.texture(.fogVolume)
         try clearKernel.dispatch(frame, width: volume.width, height: volume.height, depth: volume.depth, label: "clear") { enc in
             enc.setTexture(volume, index: 0)

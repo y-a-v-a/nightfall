@@ -186,7 +186,7 @@ public final class DistantLightsPass: RenderPass {
         let s = frame.settings.distantLights
         return [env.fog.density, env.fog.heightFalloff, env.fog.baseHeight, env.fog.marineLayerDensity,
                 env.fog.marineLayerTop, env.fog.marineLayerFade, env.atmosphere.mieScale, s.maxDistance,
-                s.nearFadeStart, s.nearFadeEnd, Float(frame.scene.distantLightCount), Float(frame.sceneModel.revision % 1_000_000)]
+                s.nearFadeStart, s.nearFadeEnd, Float(frame.scene.distantLightCount), Float(frame.scene.uploadID & 0xFF_FFFF)]
     }
 
     /// Step 1 and 5: cull the tiles and draw (a slice of) the panorama. `DistantLightsPanoramaPass` calls this

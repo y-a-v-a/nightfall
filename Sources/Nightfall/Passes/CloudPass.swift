@@ -98,6 +98,7 @@ public final class CloudPass: RenderPass {
     /// No clouds: cloudLayer (both halves of the history pair) = (0,0,0,1),
     /// cloudLayerDepth = 0. Cleared once and then left alone.
     public func writeNeutral(frame: FrameContext) throws {
+        frame.resources.discardHistory(.cloudLayer)
         guard !neutralWritten else { return }
         let targets: [(MTLTexture, Double)] = [(frame.texture(.cloudLayer), 1), (frame.texture(Self.historyPrev), 1),
                                                (frame.texture(.cloudLayerDepth), 0)]

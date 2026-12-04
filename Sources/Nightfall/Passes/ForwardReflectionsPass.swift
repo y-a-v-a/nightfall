@@ -111,9 +111,15 @@ public final class ForwardReflectionsPass: RenderPass {
     }
 
     public func execute(frame: FrameContext) throws {
-        guard Self.isActive(frame) else { return }
+        guard Self.isActive(frame) else { try writeNeutral(frame: frame); return }
         try drawFront(frame: frame)
         try traceAndAccumulate(frame: frame)
+    }
+
+    /// Nothing reads this pass's output while it is idle; its history goes stale.
+    public func writeNeutral(frame: FrameContext) throws {
+        frame.resources.discardHistory(Self.accumKey)
+        frame.resources.discardHistory(Self.countKey)
     }
 
     /// Step 1: the front-most water or glass surface at each pixel.

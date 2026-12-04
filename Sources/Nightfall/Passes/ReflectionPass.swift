@@ -169,6 +169,7 @@ public final class ReflectionPass: RenderPass {
     }
 
     public func writeNeutral(frame: FrameContext) throws {
+        for key: TextureKey in ["refl.guide", "refl.accum", "refl.meta"] { frame.resources.discardHistory(key) }
         let target = frame.texture(.reflections)
         try neutral.dispatch(frame, width: target.width, height: target.height) { enc in
             enc.setTexture(target, index: 0)

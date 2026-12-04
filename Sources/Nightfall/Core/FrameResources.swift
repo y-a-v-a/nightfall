@@ -98,6 +98,9 @@ public final class TexturePair {
     public private(set) var previous: MTLTexture
     /// False until a full frame has been written into `current` and swapped.
     public internal(set) var isHistoryValid = false
+    /// Set by `FrameResources.discardHistory`: `current` was not written this
+    /// frame, so it must not become valid history at the swap.
+    var discarded = false
 
     init(current: MTLTexture, previous: MTLTexture) {
         self.current = current
@@ -349,12 +352,24 @@ public final class FrameResources {
 
     // MARK: Frame lifecycle
 
-    /// Swaps every history pair and marks its history valid.
+    /// Swaps every history pair and marks its history valid, except pairs
+    /// discarded this frame (`discardHistory`).
     public func swapHistory() {
         for entry in pairs.values where entry.autoSwap {
             entry.pair.swap()
-            entry.pair.isHistoryValid = true
+            entry.pair.isHistoryValid = !entry.pair.discarded
+            entry.pair.discarded = false
         }
+    }
+
+    /// Says that the producer of history pair `key` did not write it this
+    /// frame (it was switched off and wrote neutral output instead), so the
+    /// pair is not valid history next frame. Call it from the producer's
+    /// neutral path; unknown keys are ignored.
+    public func discardHistory(_ key: TextureKey) {
+        guard let entry = pairs[key] ?? pairAliases[key].flatMap({ pairs[$0] }) else { return }
+        entry.pair.discarded = true
+        entry.pair.isHistoryValid = false
     }
 
     /// Marks every history as invalid (camera cut).

@@ -90,7 +90,7 @@ public final class SkyPass: RenderPass {
         }
 
         let newCityKey: [Float] = [Float(env.cityEmissionMap?.index ?? -1), env.cityEmissionScale,
-                                   Float(frame.sceneModel.revision % 1_000_000)]
+                                   Float(frame.scene.uploadID & 0xFF_FFFF)]
         if newCityKey != cityKey {
             let pyramid = frame.texture(.cityLightPyramid)
             try cityKernel.dispatch(frame, width: pyramid.width, height: pyramid.height, label: "cityPyramid") { enc in

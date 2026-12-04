@@ -284,6 +284,7 @@ public final class DiffuseGIPass: RenderPass {
 
     public func writeNeutral(frame: FrameContext) throws {
         IrradianceCache.writeDisabled(frame.resources)
+        for key: TextureKey in ["gi.guide", "gi.accum", "gi.fast", "gi.moments"] { frame.resources.discardHistory(key) }
         let target = frame.texture(.giDiffuse)
         try neutral.dispatch(frame, width: target.width, height: target.height) { enc in
             enc.setTexture(target, index: 0)

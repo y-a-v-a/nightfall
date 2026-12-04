@@ -45,6 +45,10 @@ public final class SceneGPU {
     public let context: RenderContext
     /// `Scene.revision` this upload corresponds to.
     public let revision: Int
+    /// Different for every upload in the process (revisions are per scene, so
+    /// two scenes can share one). Key caches of scene content on this.
+    public let uploadID: UInt64
+    private static let uploadCounter = UploadCounter()
 
     public let vertexBuffer: MTLBuffer
     public let indexBuffer: MTLBuffer
@@ -109,6 +113,7 @@ public final class SceneGPU {
         try scene.validate()
         self.context = context
         revision = scene.revision
+        uploadID = Self.uploadCounter.next()
 
         // Geometry: every mesh and LOD into one vertex and one index buffer.
         var vertices: [NFVertex] = []
@@ -727,5 +732,16 @@ private extension UInt32 {
         v = ((v >> 4) & 0x0F0F_0F0F) | ((v & 0x0F0F_0F0F) << 4)
         v = ((v >> 8) & 0x00FF_00FF) | ((v & 0x00FF_00FF) << 8)
         return (v >> 16) | (v << 16)
+    }
+}
+
+/// Process-wide counter for `SceneGPU.uploadID`.
+private final class UploadCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt64 = 0
+    func next() -> UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        value += 1
+        return value
     }
 }
