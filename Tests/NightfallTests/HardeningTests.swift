@@ -206,6 +206,59 @@ final class InstanceOpacityTests: XCTestCase {
     }
 }
 
+/// A moving glass pane under a light with a cached shadow takes its coloured
+/// shadow with it.
+final class MovingGlassShadowTests: XCTestCase {
+    /// Red over green of the floor where the pane's shadow falls when the pane
+    /// is at x = 1 (around x = 2.5, seen from low in front, with the pane out
+    /// of the middle of the view), after the pane spent 12 frames at each of
+    /// `positions` in turn.
+    private func floorRedness(positions: [Float]) throws -> Double {
+        let context = try RenderContext()
+        let scene = Scene()
+        let grey = scene.add(Material(name: "grey", baseColor: SIMD3(repeating: 0.6), roughness: 0.8))
+        var glassMaterial = Material(name: "redGlass")
+        glassMaterial.alphaMode = .blend
+        glassMaterial.shadingModel = .glass
+        glassMaterial.opacity = 0.1
+        glassMaterial.transmission = 1
+        glassMaterial.transmissionTint = SIMD3(1, 0.05, 0.05)
+        let glass = scene.add(glassMaterial)
+        scene.addInstance(of: scene.add(MeshBuilder.plane(size: SIMD2(20, 20)).mesh(name: "floor", material: grey)))
+        let pane = scene.addInstance(of: scene.add(MeshBuilder.box(size: SIMD3(1.5, 0.02, 1.5)).mesh(name: "pane", material: glass)),
+                                     transform: simd_float4x4(translation: SIMD3(positions[0], 1.5, 0)), flags: .dynamic)
+        scene.add(AreaLight(shape: .disk(radius: 0.1),
+                            transform: AreaLight.transform(at: SIMD3(0, 3, 0), facing: SIMD3(0, -1, 0)),
+                            luminance: 200_000, range: 10, shadowMode: .cached))
+        var settings = RenderSettings.high
+        settings.upscaling.mode = .native
+        settings.gi.enabled = false
+        settings.reflections.enabled = false
+        settings.volumetrics.enabled = false
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let camera = Camera.lookingAt(eye: SIMD3(2.5, 1, 3), target: SIMD3(2.5, 0, 0))
+        let target = try ImageExport.makeTarget(context: context, width: 64, height: 64)
+        for x in positions {
+            scene.instances[pane.index].transform = simd_float4x4(translation: SIMD3(x, 1.5, 0))
+            for _ in 0..<12 { try renderer.render(scene: scene, camera: camera, to: target) }
+        }
+        renderer.waitUntilIdle()
+        let image = try ImageExport.read(target, context: context)
+        var r = 0.0, g = 0.0
+        for y in 28..<36 { for x in 28..<36 { let p = image.pixel(x: x, y: y); r += Double(p.x); g += Double(p.y) } }
+        return r / max(g, 1)
+    }
+
+    func testTheTintedShadowFollowsThePane() throws {
+        let under = try floorRedness(positions: [1])
+        let movedAway = try floorRedness(positions: [1, -4])
+        let neverThere = try floorRedness(positions: [-4])
+        XCTAssertGreaterThan(under, neverThere * 1.5, "the premise: the pane tints the floor (\(under) vs \(neverThere))")
+        XCTAssertEqual(movedAway, neverThere, accuracy: 0.1 * neverThere, "the old tinted shadow stayed behind")
+    }
+}
+
 /// A mirror shows ray-traced geometry up to `mirrorRayLength`, not a fixed
 /// 80 m that suits only the demo city.
 final class ReflectionRangeTests: XCTestCase {
