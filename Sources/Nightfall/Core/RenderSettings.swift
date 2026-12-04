@@ -6,6 +6,9 @@ import simd
 public struct RenderSettings: Equatable, Sendable {
     public enum Quality: String, CaseIterable, Sendable {
         case low, medium, high, ultra
+        /// Stills (headless renders): not time-bound. GI on every pixel with
+        /// more rays, full-resolution reflections, long accumulation.
+        case film
     }
 
     public struct Shadows: Equatable, Sendable {
@@ -45,6 +48,8 @@ public struct RenderSettings: Equatable, Sendable {
         /// Share of pixels that trace a ray each frame (see GITraceFraction).
         public var traceFraction: GITraceFraction = .quarter
         public var raysPerPixel = 1
+        /// Longest temporal history of the GI filter (frames). Film uses more.
+        public var maxHistory = 32
         /// World-space irradiance cache (camera-centred SH clipmap) for further bounces.
         public var irradianceCache = true
         public var denoise = true
@@ -56,6 +61,9 @@ public struct RenderSettings: Equatable, Sendable {
         public var rayTraced = true
         /// Trace a quarter of the pixels (2x2 blocks, rotating), then upsample.
         public var halfResolution = true
+        /// Trace one pixel in 16 (4x4 blocks). Wins over `halfResolution`.
+        /// Used by the real-time tier on GPUs without hardware ray tracing.
+        public var quarterResolution = false
         /// Above this roughness, reflections fall back to the GI / probe term.
         public var maxRoughness: Float = 0.6
         public var denoise = true
@@ -225,10 +233,11 @@ public struct RenderSettings: Equatable, Sendable {
     /// DistantLightsPass: millions of far city lights drawn as energy-conserving points.
     public struct DistantLights: Equatable, Sendable {
         public var enabled = true
-        /// Width at half maximum of the smallest footprint a light is drawn with, in render pixels.
-        /// Lights smaller than this are spread over this footprint with their total energy kept, which stops shimmer.
-        public var minFootprintPixels: Float = 1.5
-        /// Largest sprite drawn for one light, in render pixels (the Gaussian's ±3 sigma square), with its energy
+        /// Width at half maximum of the smallest footprint a light is drawn with, in pixels. The lights are drawn
+        /// at output resolution after the temporal resolve (round 2), so these are output pixels; the footprint is
+        /// integrated over each pixel's square, so the light keeps its exact energy at any width.
+        public var minFootprintPixels: Float = 1.05
+        /// Largest sprite drawn for one light, in output pixels (the Gaussian's ±3 sigma square), with its energy
         /// kept. Close lights seen through a long lens would otherwise become wide soft balls that read as bokeh;
         /// at these distances real geometry shows the fixture and the sprite only needs to be its bright core.
         public var maxPointSizePixels: Float = 12
@@ -238,10 +247,11 @@ public struct RenderSettings: Equatable, Sendable {
         public var nearFadeEnd: Float = 250
         /// Lights farther than this (m) are culled.
         public var maxDistance: Float = 80_000
-        /// Beyond `thinningStartDistance` (m), a tile keeps at most `maxLightsPerPixel` lights per pixel of its
-        /// screen area; the lights it keeps are made brighter so the total energy stays the same.
+        /// Beyond `thinningStartDistance` (m), a tile keeps at most `maxLightsPerPixel` lights per (output) pixel
+        /// of its screen area; the lights it keeps are made brighter so the total energy stays the same.
+        /// 1 per output pixel is the old 2 per render pixel at the default 0.67 render scale.
         public var thinningStartDistance: Float = 1500
-        public var maxLightsPerPixel: Float = 2
+        public var maxLightsPerPixel: Float = 1
         /// Scintillation: relative intensity swing, growing from 0 at `twinkleStartDistance` to `twinkle` at
         /// `twinkleFullDistance` (m). Slow (about 0.5 to 3 Hz) so the temporal resolve keeps it.
         public var twinkle: Float = 0.3
@@ -253,6 +263,11 @@ public struct RenderSettings: Equatable, Sendable {
         /// (0 = off). The fog pass already adds the city light scattered by haze (from the emission map), so this
         /// is an artistic extra on top of a physically complete picture, not part of its energy budget.
         public var haloStrength: Float = 0
+        /// Multiplier on the physical haze aureole around each light: the light its own beam scatters forward
+        /// into a small cone around it (fog albedo × the fog phase function's share of that cone). The fog
+        /// owns the light scattered at larger angles, so 1 keeps the energy consistent; 0 turns it off.
+        /// (Added by the atmosphere group, round 2.)
+        public var aureole: Float = 1
         /// Also splat the lights into a small panorama around the camera, used by water and glass for reflections
         /// that leave the screen (`distantLightsPanorama`).
         public var panorama = true
@@ -261,9 +276,11 @@ public struct RenderSettings: Equatable, Sendable {
     /// WaterPass.
     public struct Water: Equatable, Sendable {
         public var enabled = true
-        /// Screen-space reflection steps (0 = off).
+        /// Screen-space steps for the reflection ForwardReflectionsPass traces
+        /// (0 = no screen tracing). The pass uses the larger of this and
+        /// `Transparents.reflectionSteps`.
         public var reflectionSteps = 48
-        /// Trace a ray into the scene when screen-space reflection misses.
+        /// Trace a BVH ray when the screen-space reflection misses.
         public var rayTracedReflections = true
         public var caustics = true
         /// Width (m of water depth) over which the surface fades in at the shoreline.
@@ -273,11 +290,14 @@ public struct RenderSettings: Equatable, Sendable {
     /// TransparentPass.
     public struct Transparents: Equatable, Sendable {
         public var enabled = true
+        /// See `Water.reflectionSteps`.
         public var reflectionSteps = 40
+        /// See `Water.rayTracedReflections`.
         public var rayTracedReflections = true
-        /// Draw the faint second reflection from the back surface of thick glass.
+        /// Unused since glass reflections moved to ForwardReflectionsPass (the pane
+        /// is a thin slab; its back surface is in the slab's total reflectance).
         public var secondSurfaceReflection = true
-        /// Glass thickness assumed for the second reflection and its absorption (m).
+        /// Unused; see `secondSurfaceReflection`.
         public var glassThickness: Float = 0.012
     }
 
@@ -311,6 +331,29 @@ public struct RenderSettings: Equatable, Sendable {
     public var debug = Debug()
 
     public init() {}
+
+    /// The settings to use on this device. Presets assume hardware ray tracing
+    /// (the article's settings: GI on 1/4 of the pixels, half-resolution
+    /// reflections). On GPUs that trace rays in software (before Apple9: M1, M2,
+    /// A16 and older) the real-time presets trace 1/16 of the pixels for GI and
+    /// reflections at quarter resolution; the denoiser uses the irradiance cache
+    /// as the smooth base, so the sparse rays only add contact detail. `film` is
+    /// the same everywhere: it is for stills and is not time-bound.
+    public static func recommended(for capabilities: Capabilities, quality: Quality) -> RenderSettings {
+        var s = preset(quality)
+        guard !capabilities.hasHardwareRayTracing else { return s }
+        switch quality {
+        case .medium, .high:
+            s.gi.traceFraction = .sixteenth
+            s.reflections.quarterResolution = true
+        case .ultra:
+            s.gi.traceFraction = .quarter
+            s.reflections.halfResolution = true
+        case .low, .film:
+            break
+        }
+        return s
+    }
 
     public static func preset(_ quality: Quality) -> RenderSettings {
         var s = RenderSettings()
@@ -359,7 +402,7 @@ public struct RenderSettings: Equatable, Sendable {
             s.skin.samples = 9
         case .high:
             break
-        case .ultra:
+        case .ultra, .film:
             s.shadows.localUpdatesPerFrame = 16
             s.gi.traceFraction = .half
             s.reflections.halfResolution = false
@@ -372,6 +415,13 @@ public struct RenderSettings: Equatable, Sendable {
             s.water.reflectionSteps = 64
             s.transparents.reflectionSteps = 56
             s.skin.samples = 15
+        }
+        if quality == .film {
+            // Stills: every pixel traces two GI rays, long histories, full resolution.
+            s.gi.traceFraction = .full
+            s.gi.raysPerPixel = 2
+            s.gi.maxHistory = 128
+            s.upscaling.renderScale = 1
         }
         return s
     }

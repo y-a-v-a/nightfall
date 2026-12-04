@@ -78,7 +78,8 @@ final class StahlSmokeTests: XCTestCase {
 
         // Passes that draw into scene colour: turning each off must change the
         // picture by clearly more than frame-to-frame noise.
-        try assertPassChangesSceneColor(DistantLightsPass.self, f, camera: "shulman")
+        // The lights are drawn after the temporal resolve, into `resolved` (atmosphere round 2).
+        try assertPassChangesSceneColor(DistantLightsPass.self, f, camera: "shulman", texture: .resolved)
         try assertPassChangesSceneColor(TransparentPass.self, f, camera: "shulman")
         try assertPassChangesSceneColor(VolumetricFogPass.self, f, camera: "skyline")
         try assertPassChangesSceneColor(WaterPass.self, f, camera: "pool")
@@ -87,13 +88,14 @@ final class StahlSmokeTests: XCTestCase {
     /// Mean relative difference of scene colour between pass on and pass off,
     /// compared with the difference between two pass-on renders (the noise floor).
     private func assertPassChangesSceneColor<T: RenderPass>(_ type: T.Type, _ f: Fixture, camera: String,
+                                                          texture key: TextureKey = .sceneColor,
                                                           file: StaticString = #filePath, line: UInt = #line) throws {
         let pass = try XCTUnwrap(f.renderer.pass(type), file: file, line: line)
         // Luminance capped at 100 nits (so a few emitter pixels cannot dominate) and averaged
         // over 8x8 blocks (so per-pixel GI and shadow noise averages out).
         func capture() throws -> [Float] {
             try render(f, camera: camera, frames: 4)
-            let texture = f.renderer.resources.texture(.sceneColor)
+            let texture = f.renderer.resources.texture(key)
             let lum = try TextureProbe.read(texture, context: f.context).luminance
             let w = texture.width, h = texture.height, bw = w / 8, bh = h / 8
             var blocks = [Float](repeating: 0, count: bw * bh)

@@ -59,6 +59,9 @@ public struct Capabilities: Sendable {
     public var hasUnifiedMemory: Bool
     public var maxThreadsPerThreadgroup: Int
     public var recommendedMaxWorkingSetSize: UInt64
+    /// Ray traversal in hardware: Apple9 family and later (A17 Pro, M3 and newer).
+    /// Earlier Apple GPUs run the same intersector in software, several times slower.
+    public var hasHardwareRayTracing: Bool = false
 }
 
 /// The device, queue and shader library shared by everything in one renderer.
@@ -95,7 +98,8 @@ public final class RenderContext {
             supportsBCTextureCompression: device.supportsBCTextureCompression,
             hasUnifiedMemory: device.hasUnifiedMemory,
             maxThreadsPerThreadgroup: device.maxThreadsPerThreadgroup.width,
-            recommendedMaxWorkingSetSize: device.recommendedMaxWorkingSetSize
+            recommendedMaxWorkingSetSize: device.recommendedMaxWorkingSetSize,
+            hasHardwareRayTracing: device.supportsRaytracing && device.supportsFamily(.apple9)
         )
     }
 

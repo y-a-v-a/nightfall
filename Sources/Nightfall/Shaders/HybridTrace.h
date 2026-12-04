@@ -127,13 +127,20 @@ inline RTHybridResult rt_trace_hybrid(constant NFSceneResources& scene, RTLighti
 // Radiance for an RT_SOURCE_FAR result: the cache seen from the end of the
 // capped ray (what lies beyond it), else the sky. `r.radiance` holds the glass
 // transmittance along the traced part.
+// `fromCache` says which one answered (false: the ray is taken to leave the scene).
 inline float3 rt_far_radiance(constant NFSceneResources& scene, RTLightingContext ctx, float3 origin, float3 dir,
-                              RTHybridResult r) {
+                              RTHybridResult r, thread bool& fromCache) {
     float3 L;
     float3 Pe = origin + dir * r.distance;
-    if (ctx.hasCache && rt_cache_radiance(ctx.probes, ctx.cacheVisibility, *ctx.cacheParams, Pe, -dir, -dir, dir, L))
-        return L * r.radiance;
+    fromCache = ctx.hasCache && rt_cache_radiance(ctx.probes, ctx.cacheVisibility, *ctx.cacheParams, Pe, -dir, -dir, dir, L);
+    if (fromCache) return L * r.radiance;
     return rt_sky_radiance(scene, ctx, dir) * r.radiance;
+}
+
+inline float3 rt_far_radiance(constant NFSceneResources& scene, RTLightingContext ctx, float3 origin, float3 dir,
+                              RTHybridResult r) {
+    bool fromCache;
+    return rt_far_radiance(scene, ctx, origin, dir, r, fromCache);
 }
 
 #endif // NF_HYBRID_TRACE_H

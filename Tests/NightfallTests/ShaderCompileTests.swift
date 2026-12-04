@@ -35,14 +35,17 @@ final class ShaderCompileTests: XCTestCase {
     func testEveryPassBuildsItsPipelines() throws {
         let context = try RenderContext()
         let passes = try Renderer.makeDefaultPasses(context: context)
-        XCTAssertEqual(passes.count, 24)
+        XCTAssertEqual(passes.count, 25)
         // Data-flow order that wiring mistakes have broken before (see Renderer.makeDefaultPasses).
         func index<T: RenderPass>(_ type: T.Type) -> Int { passes.firstIndex { $0 is T } ?? -1 }
         XCTAssertLessThan(index(SkyPass.self), index(DiffuseGIPass.self), "GI samples this frame's sky LUT")
         XCTAssertLessThan(index(SkyPass.self), index(ReflectionPass.self), "reflections sample this frame's sky LUT")
         XCTAssertLessThan(index(DistantLightsPanoramaPass.self), index(ReflectionPass.self), "the panorama is ready for reflections")
         XCTAssertLessThan(index(VolumetricFogPass.self), index(DistantLightsPass.self), "lights are dimmed by the fog's own transmittance")
-        XCTAssertLessThan(index(DistantLightsPass.self), index(WaterPass.self), "water and glass see the city lights behind them")
+        // The lights are drawn at output resolution after the temporal resolve, so they stay sharp single
+        // pixels (atmosphere round 2). Water never covers them on screen; glass passes them undimmed (~10 %).
+        XCTAssertLessThan(index(TemporalResolvePass.self), index(DistantLightsPass.self), "lights are drawn after TAA, at output resolution")
+        XCTAssertLessThan(index(ForwardReflectionsPass.self), index(WaterPass.self), "water and glass read this frame's reflections")
         XCTAssertLessThan(index(WaterPass.self), index(TransparentPass.self))
         XCTAssertLessThan(index(TransparentPass.self), index(TemporalResolvePass.self))
     }

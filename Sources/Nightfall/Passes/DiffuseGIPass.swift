@@ -42,6 +42,7 @@ public final class DiffuseGIPass: RenderPass {
     private let blueNoise: MTLTexture
     private let referenceMode: Bool
     private let useScreenTrace: Bool
+    private let usePrior: Bool
     private let debugMode: DebugMode
     private var referenceSamples: UInt32 = 0
     private let statsKernel: ComputeKernel?
@@ -68,6 +69,7 @@ public final class DiffuseGIPass: RenderPass {
         let env = ProcessInfo.processInfo.environment
         referenceMode = env["NIGHTFALL_GI_REFERENCE"].map { $0 != "0" } ?? false
         useScreenTrace = env["NIGHTFALL_GI_SCREEN"] == "1"
+        usePrior = env["NIGHTFALL_GI_PRIOR"] != "0"
         debugMode = DebugMode(rawValue: env["NIGHTFALL_GI_DEBUG"] ?? "none") ?? .none
         let file = "DiffuseGI.metal"
         neutral = try ComputeKernel(context, file: file, function: "gi_neutral")
@@ -127,7 +129,7 @@ public final class DiffuseGIPass: RenderPass {
         let prevOffset = RTPixelPattern.offset(frame: frame.frameIndex - 1, block: block)
         // A light changed in the last few frames: keep the history short, so the
         // new bounce light shows within about ten frames.
-        let historyCap = cache.lightsChanging ? Self.changeHistory : Self.maxHistory
+        let historyCap = cache.lightsChanging ? Self.changeHistory : Float(max(settings.maxHistory, 4))
         params.tuning = SIMD4(Self.screenIterations, historyCap, Self.fastHistory, Self.atrousSigmaL)
         params.tuning2 = SIMD4(Float(prevOffset.x), Float(prevOffset.y), 1, Float(max(1, settings.raysPerPixel)))
         var flags: RTPassFlags = []
@@ -138,6 +140,8 @@ public final class DiffuseGIPass: RenderPass {
         if useScreenTrace && r.isHistoryValid(.sceneColorHistory) && !frame.historyInvalid { flags.insert(.screenTrace) }
         if hasRT { flags.insert(.rayTrace) }
         if cacheValid { flags.insert(.cache) }
+        // Cache as base, rays as detail (see DiffuseGI.metal). NIGHTFALL_GI_PRIOR=0 turns it off.
+        if cacheValid && hasRT && usePrior { flags.insert(.prior) }
         let sky = r.textureIfPresent(.skyViewLUT)
         if sky != nil { flags.insert(.skyLUT) }
         if r.isHistoryValid("gi.accum") && !frame.historyInvalid { flags.insert(.history) }
@@ -223,6 +227,9 @@ public final class DiffuseGIPass: RenderPass {
         try upsample.dispatch(frame, width: target.width, height: target.height, label: "upsample") { enc in
             enc.setTextures([input, guide, r.texture(.depth), r.texture(.gbufferNormal), target], startingAt: 0)
             enc.setValue(params, index: NFBufferIndex.pass)
+            enc.setBuffer(probes, offset: 0, index: NFBufferIndex.pass + 1)
+            enc.setBuffer(cacheParams, offset: 0, index: NFBufferIndex.pass + 2)
+            enc.setBuffer(cacheVisibility, offset: 0, index: NFBufferIndex.pass + 3)
         }
         try recordStats(frame: frame)
     }

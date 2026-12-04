@@ -1,0 +1,220 @@
+import Foundation
+import Metal
+
+/// Reflections for water and glass, traced once per frame at half resolution.
+///
+/// Runs right before WaterPass. Before it existed, every water and glass fragment
+/// traced its own reflection ray, on every layer. On GPUs that walk the BVH in
+/// software (M1/M2) that cost 10–30 ms per frame. Now:
+///
+/// 1. **Front-surface pre-pass.** Copies the opaque depth, then draws the water
+///    surfaces and the transparent items with depth write on. Only the front-most
+///    water or glass surface at each pixel survives. It writes `fw.front` (normal,
+///    roughness, reflectance) and `fw.frontDepth`.
+/// 2. **Trace** (`fwr_trace`): the centre pixel of each 4×4 block (2×2 with
+///    NIGHTFALL_FWR_SCALE=2), one ray in the mirror direction. The traced pixel
+///    does not move from frame to frame, so a still view settles quickly. It traces only where the reflection would be visible after
+///    exposure (reflectance × exposure × a cheap radiance guess ≥ `threshold`).
+///    Elsewhere it uses sky + distant-city panorama. Rays use the hybrid tracer
+///    (HybridTrace.h): screen first, then the BVH, opaque geometry only. Light
+///    bulbs are left out of hits: Water.metal and Transparent.metal add each lamp's
+///    highlight analytically, so each lamp is counted once.
+/// 3. **Temporal** (`fwr_temporal`): a 3×3 blend on the same surface, then a
+///    running average over up to 8 frames,
+///    reprojected with the motion of the reflected image and clamped to the
+///    current neighbourhood.
+///
+/// Water and glass shaders read the result for the front-most surface only
+/// (`fw_is_front`, `fw_front_reflection` in ForwardShading.h). Surfaces behind it
+/// get the cheap reflection.
+///
+/// Inputs:  water surfaces, transparent draws, depth, linearDepthPyramid,
+///          gbufferNormal, gbufferEmissive, velocity, sceneColorHistory, sceneColor,
+///          skyViewLUT, distantLightsPanorama, fogVolume, scene BVH, irradiance
+///          cache, lightingResources, exposure.
+/// Outputs: fw.front, fw.frontDepth, fw.reflGuide, fw.reflAccum.
+public final class ForwardReflectionsPass: RenderPass {
+    public let name = "ForwardReflections"
+    public var isEnabled = true
+
+    static let frontKey: TextureKey = "fw.front"
+    static let frontDepthKey: TextureKey = "fw.frontDepth"
+    static let rawKey: TextureKey = "fw.reflRaw"
+    static let guideKey: TextureKey = "fw.reflGuide"
+    static let accumKey: TextureKey = "fw.reflAccum"
+    static let accumPrevKey: TextureKey = "fw.reflAccumPrev"
+    static let countKey: TextureKey = "fw.reflCount"
+    static let countPrevKey: TextureKey = "fw.reflCountPrev"
+
+    /// Trace only where the reflection adds at least this much to the exposed
+    /// image (1 = display white): about 1/300 of white, under one 8-bit step.
+    static let threshold: Float = 0.003
+    static let maxDistance: Float = 300
+    static let emissiveClamp: Float = 2000
+    /// Smallest weight of a new sample: a running average over up to 8 frames.
+    static let historyWeight: Float = 1.0 / 8
+
+    private let waterGrid: MTLRenderPipelineState
+    private let waterMesh: MTLRenderPipelineState
+    private let glass: MTLRenderPipelineState
+    private let depthState: MTLDepthStencilState
+    private let trace: ComputeKernel
+    private let temporal: ComputeKernel
+    /// NIGHTFALL_FWR_OFF: flag bits to clear, for measuring (1 screen, 2 BVH, 4 history).
+    private let flagsOff = UInt32(ProcessInfo.processInfo.environment["NIGHTFALL_FWR_OFF"] ?? "") ?? 0
+    /// Pixels per traced sample along each axis: 4 (one ray per 4×4 block), or 2 with
+    /// NIGHTFALL_FWR_SCALE=2. A ray costs a lot where the GPU walks the BVH in
+    /// software, and water and glass reflections are smooth enough for 4.
+    private let block: Int = {
+        let v = Int(ProcessInfo.processInfo.environment["NIGHTFALL_FWR_SCALE"] ?? "") ?? 4
+        return v == 2 ? 2 : 4
+    }()
+
+    public init(context: RenderContext) throws {
+        let formats: [MTLPixelFormat] = [.rgba16Float]
+        waterGrid = try context.shaders.renderPipeline(RenderPipelineDescription(
+            file: "Water.metal", vertex: "water_vertex", fragment: "water_front_fragment",
+            colorFormats: formats, depthFormat: .depth32Float, label: "ForwardReflections.waterGrid"))
+        waterMesh = try context.shaders.renderPipeline(RenderPipelineDescription(
+            file: "Water.metal", vertex: "water_mesh_vertex", fragment: "water_front_fragment",
+            colorFormats: formats, depthFormat: .depth32Float, label: "ForwardReflections.waterMesh"))
+        glass = try context.shaders.renderPipeline(RenderPipelineDescription(
+            file: "Transparent.metal", vertex: "transparent_vertex", fragment: "transparent_front_fragment",
+            colorFormats: formats, depthFormat: .depth32Float, label: "ForwardReflections.glass"))
+        let d = MTLDepthStencilDescriptor()
+        d.depthCompareFunction = .greater          // reverse-Z: keep the nearest surface
+        d.isDepthWriteEnabled = true
+        d.label = "ForwardReflections depth"
+        guard let state = context.device.makeDepthStencilState(descriptor: d) else {
+            throw NightfallError.resourceCreationFailed("forward reflections depth state")
+        }
+        depthState = state
+        trace = try ComputeKernel(context, file: "ForwardReflections.metal", function: "fwr_trace")
+        temporal = try ComputeKernel(context, file: "ForwardReflections.metal", function: "fwr_temporal")
+    }
+
+    /// Whether this pass has work this frame. Water and glass read its output only then.
+    static func isActive(_ frame: FrameContext) -> Bool {
+        let water = frame.settings.water.enabled && frame.scene.waterSurfaceCount > 0
+        let glass = frame.settings.transparents.enabled && !frame.visibility.transparent.isEmpty
+        return water || glass
+    }
+
+    public func resize(context: RenderContext, resources: FrameResources) throws {
+        try resources.register(Self.frontKey, TextureSpec(.rgba16Float))
+        try resources.register(Self.frontDepthKey, TextureSpec(.depth32Float, usage: [.shaderRead], clear: .depth(0)))
+        let reduced = TextureSize.render(1 / Float(block))
+        try resources.register(Self.rawKey, TextureSpec(.rgba16Float, reduced))
+        try resources.register(Self.guideKey, TextureSpec(.r32Float, reduced))
+        try resources.registerHistory(Self.accumKey, history: Self.accumPrevKey, TextureSpec(.rgba16Float, reduced))
+        try resources.registerHistory(Self.countKey, history: Self.countPrevKey, TextureSpec(.r16Float, reduced))
+    }
+
+    public func execute(frame: FrameContext) throws {
+        guard Self.isActive(frame) else { return }
+        try drawFront(frame: frame)
+        try traceAndAccumulate(frame: frame)
+    }
+
+    /// Step 1: the front-most water or glass surface at each pixel.
+    private func drawFront(frame: FrameContext) throws {
+        let r = frame.resources
+        let frontDepth = r.texture(Self.frontDepthKey)
+        let blit = try frame.makeBlitEncoder("copy depth")
+        blit.copy(from: r.texture(.depth), to: frontDepth)
+        blit.endEncoding()
+
+        let rp = MTLRenderPassDescriptor()
+        rp.colorAttachments[0].texture = r.texture(Self.frontKey)
+        rp.colorAttachments[0].loadAction = .clear
+        rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        rp.colorAttachments[0].storeAction = .store
+        rp.depthAttachment.texture = frontDepth
+        rp.depthAttachment.loadAction = .load
+        rp.depthAttachment.storeAction = .store
+        let enc = try frame.makeRenderEncoder(rp, "front")
+        enc.setDepthStencilState(depthState)
+        frame.bindCommon(enc)
+        if frame.settings.water.enabled && frame.scene.waterSurfaceCount > 0 {
+            let p = WaterPass.params(frame: frame, reflections: true)
+            enc.setVertexValue(p, index: NFBufferIndex.pass)
+            enc.setFragmentValue(p, index: NFBufferIndex.pass)
+            enc.setCullMode(.none)
+            WaterPass.drawSurfaces(frame: frame, encoder: enc, grid: waterGrid, mesh: waterMesh)
+        }
+        let items = frame.visibility.transparent
+        if frame.settings.transparents.enabled && !items.isEmpty {
+            enc.setRenderPipelineState(glass)
+            TransparentPass.drawItems(items, encoder: enc, scene: frame.scene)
+        }
+        enc.endEncoding()
+    }
+
+    /// Steps 2 and 3: trace at reduced resolution, then accumulate.
+    private func traceAndAccumulate(frame: FrameContext) throws {
+        let r = frame.resources
+        let raw = r.texture(Self.rawKey)
+        let guide = r.texture(Self.guideKey)
+        let accum = r.texture(Self.accumKey)
+
+        var p = FWRParams()
+        // The centre pixel of each block, every frame: a still view then traces the same
+        // rays each frame and settles quickly (a rotating pixel kept the reflection moving).
+        p.offset = SIMD2(repeating: UInt32(block / 2))
+        p.block = UInt32(block)
+        p.frame = UInt32(truncatingIfNeeded: frame.frameIndex)
+        p.threshold = Self.threshold
+        p.maxDistance = Self.maxDistance
+        p.emissiveClamp = Self.emissiveClamp
+        p.historyWeight = Self.historyWeight
+        let water = frame.settings.water, glassSettings = frame.settings.transparents
+        let wantsRT = water.rayTracedReflections || glassSettings.rayTracedReflections
+        p.screenSteps = UInt32(max(water.reflectionSteps, glassSettings.reflectionSteps, 0))
+        var flags: UInt32 = 0
+        if p.screenSteps > 0 && r.isHistoryValid(.sceneColorHistory) && !frame.historyInvalid { flags |= 1 }
+        if wantsRT && frame.scene.hasRayTracing && frame.context.capabilities.supportsRayTracing { flags |= 2 }
+        if r.isHistoryValid(Self.accumKey) && !frame.historyInvalid { flags |= 4 }
+        if frame.settings.gi.enabled && frame.settings.gi.irradianceCache { flags |= 8 }
+        let sky = r.textureIfPresent(.skyViewLUT)
+        if sky != nil { flags |= 16 }
+        let lighting = r.bufferIfPresent(.lightingResources)
+        if lighting != nil { flags |= 32 }
+        let fogVolume = r.textureIfPresent(.fogVolume)
+        if fogVolume != nil { flags |= 64 }
+        p.flags = flags & ~flagsOff
+        let params = p
+
+        let panorama = r.texture(.distantLightsPanorama)
+        try trace.dispatch(frame, width: raw.width, height: raw.height, label: "trace") { enc in
+            enc.setTextures([r.texture(Self.frontKey), r.texture(Self.frontDepthKey), r.texture(.linearDepthPyramid),
+                             r.texture(.gbufferNormal), r.texture(.gbufferEmissive), r.texture(.velocity),
+                             r.texture(.sceneColorHistory)], startingAt: 0)
+            if let fogVolume { enc.setTexture(fogVolume, index: 7) }
+            enc.setTextures([sky ?? panorama, panorama, r.texture(.sceneColor), raw, guide], startingAt: 8)
+            enc.setValue(params, index: NFBufferIndex.pass)
+            enc.setBuffer(r.buffer(.rtCacheProbes), offset: 0, index: NFBufferIndex.pass + 1)
+            enc.setBuffer(r.buffer(.rtCacheParams), offset: 0, index: NFBufferIndex.pass + 2)
+            enc.setBuffer(r.buffer(.rtCacheVisibility), offset: 0, index: NFBufferIndex.pass + 3)
+            enc.setBuffer(lighting ?? r.buffer(.rtCacheParams), offset: 0, index: NFBufferIndex.pass + 4)
+            enc.setBuffer(frame.buffer(.exposure), offset: 0, index: NFBufferIndex.pass + 5)
+        }
+        try temporal.dispatch(frame, width: raw.width, height: raw.height, label: "temporal") { enc in
+            enc.setTextures([raw, guide, r.texture(Self.accumPrevKey), accum, r.texture(Self.frontDepthKey),
+                             r.texture(Self.countPrevKey), r.texture(Self.countKey)], startingAt: 0)
+            enc.setValue(params, index: NFBufferIndex.pass)
+        }
+    }
+}
+
+/// Parameters of ForwardReflections.metal (`FWRParams`).
+struct FWRParams {
+    var offset = SIMD2<UInt32>()
+    var flags: UInt32 = 0
+    var frame: UInt32 = 0
+    var threshold: Float = 0
+    var maxDistance: Float = 0
+    var emissiveClamp: Float = 0
+    var historyWeight: Float = 0
+    var screenSteps: UInt32 = 0
+    var block: UInt32 = 2
+}

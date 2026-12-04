@@ -19,6 +19,18 @@
 // Output giDiffuse: rgb = indirect irradiance / pi (what the composite
 // multiplies by the diffuse colour), a = ambient occlusion from short ray hits.
 //
+// Cache as base, rays as detail (RT_FLAG_PRIOR): the irradiance cache already
+// knows the smooth part of the bounce light. For each ray, gi_trace stores the
+// ray's radiance minus what the cache predicts for that direction, plus the
+// cache's irradiance once. The prediction is chosen so its cosine-weighted
+// average is exactly that irradiance, so the result is the same as tracing
+// alone on average, with much less noise: the rays only supply what the
+// cache's coarse grid misses (contact shadows, nearby bright surfaces). A
+// pixel with no history (just revealed) starts from the cache, not from one
+// noisy ray. The base is added at the trace pixel, before the filters, so
+// they also smooth the cache's own blotches (adding it per render pixel after
+// the filters showed those blotches on large open floors).
+//
 // RTPassParams.tuning:  x = screen trace iterations, y = max history frames,
 //                       z = fast history frames, w = a-trous luminance sigma.
 // RTPassParams.tuning2: xy = previous frame's pixel offset, z = a-trous step,
@@ -29,6 +41,47 @@
 
 // Surfaces farther than this from the camera (m) take GI from the cache, no ray.
 #define RT_GI_TRACE_DEPTH 60.0f
+
+// The cache's L1 spherical harmonics at one point (one set per colour channel).
+struct GIPrior {
+    float4 r, g, b;
+    bool valid;
+};
+
+inline GIPrior gi_prior(device const RTCacheProbe* probes, device const half2* vis, constant RTCacheParams& cp,
+                        float3 P, float3 N, float3 V) {
+    GIPrior p;
+    p.valid = rt_cache_lookup(probes, vis, cp, P, N, V, p.r, p.g, p.b);
+    return p;
+}
+
+// Predicted radiance from direction d. Uses the same shortened linear band as
+// rt_sh_irradiance and no clamp, so that its cosine-weighted average over the
+// hemisphere around N is exactly gi_prior_mean(N).
+inline float gi_prior_channel(float4 sh, float3 d) {
+    return RT_SH_Y0 * sh.x + RT_SH_Y1 * dot(rt_sh_limit(sh, 0.866f), d);
+}
+inline float3 gi_prior_radiance(GIPrior p, float3 d) {
+    if (!p.valid) return float3(0.0f);
+    return float3(gi_prior_channel(p.r, d), gi_prior_channel(p.g, d), gi_prior_channel(p.b, d));
+}
+// Cache irradiance / pi at normal N (= rt_cache_irradiance / pi, never negative).
+inline float3 gi_prior_mean(GIPrior p, float3 N) {
+    if (!p.valid) return float3(0.0f);
+    return float3(rt_sh_irradiance(p.r, N), rt_sh_irradiance(p.g, N), rt_sh_irradiance(p.b, N)) * NF_INV_PI;
+}
+
+// GI guide.w: the cache base luminance (0 without the prior), negated and
+// shifted by -1 on moving objects, so one channel holds both.
+inline float gi_guide_w(bool dynamic, float baseL) { return dynamic ? -1.0f - baseL : baseL; }
+inline bool gi_guide_dynamic(float4 g) { return g.w < -0.5f; }
+inline float gi_guide_base(float4 g) { return g.w < -0.5f ? -1.0f - g.w : g.w; }
+
+// Like rt_sanitize4 but keeps negative values (the stored differences are signed).
+inline float4 gi_finite4(float4 c) {
+    uint4 bits = as_type<uint4>(c);
+    return select(float4(0.0f), c, (bits & 0x7f800000u) != 0x7f800000u);
+}
 
 // Radiance arriving at a primary surface point from direction `dir`
 // (HybridTrace.h: screen, then BVH, then sky). Without ray tracing, the cache
@@ -91,7 +144,7 @@ kernel void gi_trace(depth2d<float, access::read> depth [[texture(0)]],
     float lin = nf_linear_depth(d, frame);
     float3 N = nf_oct_decode(gNormal.read(p).xy);
     uint gflags = uint(gMaterial.read(p).a * 255.0f + 0.5f);
-    outGuide.write(rt_make_guide(lin, N, (gflags & NFGBufferFlagDynamic) != 0u ? 1.0f : 0.0f), gid);
+    outGuide.write(rt_make_guide(lin, N, gi_guide_w((gflags & NFGBufferFlagDynamic) != 0u, 0.0f)), gid);
 
     RTLightingContext ctx;
     ctx.probes = probes;
@@ -125,6 +178,12 @@ kernel void gi_trace(depth2d<float, access::read> depth [[texture(0)]],
 
     // Far surfaces (the city, distant terrain): no ray, the cache's irradiance.
     // Their bounce light is dim and smooth, and rays from there cost the most.
+    bool usePrior = (params.flags & RT_FLAG_PRIOR) != 0u;
+    if (lin > RT_GI_TRACE_DEPTH && usePrior) {
+        GIPrior far = gi_prior(probes, cacheVisibility, cp, P, N, normalize(frame.cameraPosition.xyz - P));
+        outRaw.write(float4(far.valid ? gi_prior_mean(far, N) : scene.uniforms->ambient.rgb, 1.0f), gid);
+        return;
+    }
     if (lin > RT_GI_TRACE_DEPTH) {
         float3 E;
         float3 V = normalize(frame.cameraPosition.xyz - P);
@@ -136,17 +195,28 @@ kernel void gi_trace(depth2d<float, access::read> depth [[texture(0)]],
     uint rays = max(1u, uint(params.tuning2.w));
     float3 sum = 0.0f;
     float aoSum = 0.0f;
+    GIPrior prior;
+    prior.valid = false;
+    if (usePrior) prior = gi_prior(probes, cacheVisibility, cp, P, N, normalize(frame.cameraPosition.xyz - P));
     for (uint i = 0; i < rays; ++i) {
         float2 u = rt_blue_noise(blueNoise, gid, frame.frameIndex * rays + i, 0u);
         float3 dir = rt_cosine_direction(u, N);
         float hitDistance;
         float3 L = gi_incoming(P, N, dir, lin, gid, i, tr, ctx, frame, scene, hitDistance);
-        sum += rt_clamp_luminance(L, params.maxRadiance);
+        sum += rt_clamp_luminance(L, params.maxRadiance) - gi_prior_radiance(prior, dir);
         float occ = saturate(1.0f - hitDistance / params.aoRadius);
         aoSum += 1.0f - occ * occ;
     }
     // With cosine-weighted rays, the mean incoming radiance is irradiance / pi.
-    outRaw.write(float4(sum / float(rays), aoSum / float(rays)), gid);
+    // With the prior, each ray only adds its difference from the cache's
+    // prediction for its direction, and the cache's exact irradiance / pi is
+    // added once: same average, much less noise.
+    // Signed: one ray that sees far less than the cache predicts gives a
+    // negative value. Clamping it here biased GI bright by up to 35 % (only the
+    // low side was cut); the filters average the signed values and gi_upsample
+    // clamps the result.
+    float3 E = sum / float(rays) + gi_prior_mean(prior, N);
+    outRaw.write(gi_finite4(float4(E, aoSum / float(rays))), gid);
 }
 
 // MARK: - Temporal accumulation
@@ -191,7 +261,7 @@ kernel void gi_temporal(texture2d<float> raw [[texture(0)]],
     bool haveHistory = false;
     if ((params.flags & RT_FLAG_HISTORY) != 0u) {
         float2 prevUV = uv - velocity.read(p).xy;
-        bool dynamic = g.w > 0.5f;
+        bool dynamic = gi_guide_dynamic(g);
         float expected = dynamic ? lin : -(frame.prevView * float4(P, 1.0f)).z;
         float tol = rt_depth_tolerance(expected, dot(N, V), rt_pixel_angle(frame), 2.0f * float(max(params.scale.x, params.scale.y)),
                                        dynamic ? 0.06f : 0.02f);
@@ -248,7 +318,8 @@ kernel void gi_temporal(texture2d<float> raw [[texture(0)]],
         if (n >= 8.0f) {
             r1 /= n; r2 /= n; h1 /= n;
             float sigmaMean = sqrt(max(r2 - r1 * r1, 0.0f) / n);
-            float tolerance = 4.0f * sigmaMean + 0.25f * h1 + 1e-4f;
+            // Relative to the full signal (with the prior, h1 is only the difference from the cache).
+            float tolerance = 4.0f * sigmaMean + 0.25f * abs(h1 + gi_guide_base(g)) + 1e-4f;
             // Only shorten the history: rescaling it to the window mean was tried
             // and biased GI about 20 % dark (a mean of a few heavy-tailed samples
             // is usually below the true mean, so the test fires mostly on dark
@@ -266,11 +337,13 @@ kernel void gi_temporal(texture2d<float> raw [[texture(0)]],
     if (haveHistory) {
         float fm = nf_luminance(fastNew);
         float fs = sqrt(max(fastM2 - fm * fm, 0.0f));
-        float lo = max(fm - 2.5f * fs, 0.0f), hi = fm + 2.5f * fs + 0.001f;
+        float lo = fm - 2.5f * fs - 0.001f, hi = fm + 2.5f * fs + 0.001f;
         float hl = nf_luminance(hist.rgb);
         float clamped = clamp(hl, lo, hi);
         if (clamped != hl) {
-            hist.rgb = hl > 1e-6f ? hist.rgb * (clamped / hl) : fastNew;
+            // Move the history towards the fast history until its luminance is in
+            // range (works for the signed differences the prior mode stores).
+            hist.rgb = mix(fastNew, hist.rgb, (clamped - fm) / (hl - fm));
             float ratio = max(hl, 1e-4f) / max(clamped, 1e-4f);
             if (ratio > 2.0f || ratio < 0.5f) len = min(len, fastLen + 1.0f);
         }
@@ -297,7 +370,7 @@ kernel void gi_temporal(texture2d<float> raw [[texture(0)]],
         variance = max(variance, max(s2 - s1 * s1, 0.0f) * (4.0f / len));
     }
 
-    outTemporal.write(rt_sanitize4(slow), gid);
+    outTemporal.write(gi_finite4(slow), gid);
     outFast.write(float4(fastNew, 0.0f), gid);
     outMoments.write(float4(m1, m2, len, fastM2), gid);
     outVariance.write(float4(variance, 0.0f, 0.0f, 0.0f), gid);
@@ -381,6 +454,9 @@ kernel void gi_upsample(texture2d<float> filtered [[texture(0)]],
                         texture2d<float> gNormal [[texture(3)]],
                         texture2d<float, access::write> outGI [[texture(4)]],
                         constant RTPassParams& params [[buffer(NFBufferIndexPass)]],
+                        device const RTCacheProbe* probes [[buffer(NFBufferIndexPass + 1)]],
+                        constant RTCacheParams& cp [[buffer(NFBufferIndexPass + 2)]],
+                        device const half2* cacheVisibility [[buffer(NFBufferIndexPass + 3)]],
                         constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                         uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= outGI.get_width() || gid.y >= outGI.get_height()) return;

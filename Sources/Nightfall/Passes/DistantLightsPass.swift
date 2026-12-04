@@ -6,45 +6,57 @@ import simd
 ///
 /// Each light is a point of luminous intensity I (cd). It delivers
 /// illuminance E = I·T/d² at the camera (T = haze transmittance). That energy
-/// is spread over a Gaussian footprint whose weights sum to one over the pixel
-/// grid, and every pixel divides by its own solid angle. So the total light in
-/// the picture is the same at any render resolution and any footprint size.
-/// Lights smaller than a pixel get a minimum footprint of 1.5 px (full width at
-/// half maximum), which is what keeps them from shimmering.
+/// is spread over a small Gaussian footprint integrated over each pixel's
+/// square, so the weights sum to exactly one over the pixel grid at any
+/// sub-pixel position, and every pixel divides by its own solid angle. The
+/// total light in the picture is the same at any resolution and footprint.
+///
+/// Lights are drawn at OUTPUT resolution after the temporal resolve, with the
+/// un-jittered projection. Point lights are what TAA and upscaling handle
+/// worst: drawn before them they need a footprint of about 2 output pixels to
+/// stay stable, and read as soft blobs. Drawn after, a far light is one sharp
+/// pixel (minimum footprint `minFootprintPixels`, about 1 output pixel wide)
+/// that sits still because its position is not jittered. The depth test and
+/// the fog still read the render-resolution buffers, at the jittered position
+/// they were drawn with. Cost of the choice: screen-space reflections (water)
+/// and glass, which run before the resolve, do not see the sprites; water
+/// still gets them from `distantLightsPanorama`.
 ///
 /// Work per frame, all on the GPU:
 ///   1. Cull the 250 m tiles against the frustum and the distance range. For
 ///      each far tile, choose how many of its lights to draw so that it puts at
-///      most `maxLightsPerPixel` lights in a pixel. Lights inside a tile are
-///      stored in a stratified order (`SceneGPU.tileDistantLights`), so
+///      most `maxLightsPerPixel` lights in an output pixel. Lights inside a tile
+///      are stored in a stratified order (`SceneGPU.tileDistantLights`), so
 ///      "draw the first N" thins the tile evenly. The N drawn lights are made
 ///      brighter by count/N, and the last one fades with the fractional part,
 ///      so the total energy is exact and nothing pops.
 ///   2. Draw one point sprite per kept light (vertex pulling, instanced 32-light
-///      chunks, indirect draw). The vertex shader projects the light and applies
-///      the near fade, twinkle and flicker, a 2×2 depth test, and the fog: the
-///      pass runs after VolumetricFogPass and dims each light by the fog's own
-///      transmittance at the light's depth (Fog.h `nf_fog_transmittance`), so a
-///      light is dimmed once, by the same amount as the surface behind it. The
-///      fragment shader evaluates the normalised Gaussian, divides by the
-///      pixel's solid angle and adds the result to sceneColor. No atomics:
-///      blending happens in tile memory.
-///   3. Optional halo (`haloStrength`, off by default): a fraction of the light
-///      the fog removed from each beam, drawn as a soft glow at quarter
-///      resolution. The fog already adds the city's scattered light (emission
-///      map), so a non-zero halo adds energy on top of that.
-///   4. The same lights, thinned for a 1024×512 panorama around the camera
-///      (`distantLightsPanorama`), for reflections that leave the screen.
+///      chunks, indirect draw) into an output-size target, dimmed by the fog's
+///      own transmittance at the light's depth (Fog.h `nf_fog_transmittance`).
+///   3. The haze aureole: the light each beam scatters forward into a small cone
+///      around the light (fog albedo × the fog phase function's share of that
+///      cone; the fog owns everything scattered at larger angles), plus the
+///      optional artistic `haloStrength`, drawn as a soft glow at quarter size.
+///   4. lit = resolved + lights, in the pass's own texture, and `resolved` (and
+///      `postColor` when it aliases it) point to `lit` for the rest of the frame.
+///      The temporal history keeps the clean `resolved`, so the lights are never
+///      fed back into TAA. `DistantLightsPanoramaPass` clears the override early
+///      in the next frame, before the temporal resolve.
+///   5. The same lights, thinned for a 1024×512 panorama around the camera
+///      (`distantLightsPanorama`), for reflections that leave the screen. It is
+///      rebuilt only when the camera has moved more than `panoramaRebuildDistance`,
+///      from a fixed position, a sixteenth of the tiles per frame into a back
+///      buffer that is copied over the panorama when complete (a camera cut
+///      rebuilds it at once).
 ///
-/// Temporal stability: lights are static on the city surface, so the velocity
-/// the G-buffer wrote for the surface under them is already their motion; this
-/// pass writes no velocity. Twinkle is slow (about 0.4–3 Hz) and limited in
-/// strength, the footprint never drops below one pixel, and thinning changes
-/// smoothly with distance, so the temporal resolve has nothing to reject.
+/// Temporal stability: positions are un-jittered and continuous, the footprint
+/// never drops below about one output pixel, twinkle is slow (about 0.4–3 Hz)
+/// and thinning changes smoothly with distance.
 ///
 /// Inputs:  scene distantLights + distantLightTiles, depth, fogVolume,
-///          fogFarScatter, fogFarTransmittance, environment (panorama).
-/// Outputs: sceneColor (additive, over the fogged scene), distantLightsPanorama.
+///          fogFarScatter, fogFarTransmittance, resolved, environment.
+/// Outputs: resolved (overridden by `distantLights.lit` for the rest of the
+///          frame), distantLightsPanorama.
 public final class DistantLightsPass: RenderPass {
     public let name = "DistantLights"
     public var isEnabled = true
@@ -53,8 +65,16 @@ public final class DistantLightsPass: RenderPass {
     public static let panoramaSize = SIMD2<Int>(1024, 512)
     /// Lights per instanced chunk (`DL_CHUNK` in DistantLights.metal).
     static let chunk = 32
-    /// The halo is drawn at this fraction of the render resolution.
+    /// The aureole is drawn at this fraction of the output resolution.
     static let haloScale: Float = 0.25
+    /// Blur of the aureole, in its own texels.
+    static let haloBlurSigma: Float = 1.5
+    /// The panorama is rebuilt over this many frames.
+    static let panoramaSlices = 16
+    /// Camera movement (m) after which the panorama is rebuilt, and beyond which
+    /// (a cut) it is rebuilt in one frame.
+    static let panoramaRebuildDistance: Float = 2
+    static let panoramaCutDistance: Float = 50
 
     /// Counts from a recent frame (read back without waiting, so a frame or two old).
     public struct Statistics: Sendable {
@@ -88,6 +108,22 @@ public final class DistantLightsPass: RenderPass {
     static let directKey: TextureKey = "distantLights.direct"
     static let haloKey: TextureKey = "distantLights.halo"
     static let haloTempKey: TextureKey = "distantLights.haloTemp"
+    static let litKey: TextureKey = "distantLights.lit"
+    static let panoramaBuildKey: TextureKey = "distantLights.panoramaBuild"
+
+    /// Panorama schedule.
+    private struct PanoramaState {
+        var valid = false
+        var building = false
+        var slice = 0
+        var buildCamera = SIMD3<Float>(repeating: 0)
+        var builtCamera = SIMD3<Float>(repeating: 0)
+        var buildKey: [Float] = []
+        var builtKey: [Float] = []
+    }
+    private var pano = PanoramaState()
+    /// Whether `resolved` currently points at `distantLights.lit`.
+    private var resolvedOverridden = false
 
     public init(context: RenderContext) throws {
         let file = "DistantLights.metal"
@@ -102,8 +138,8 @@ public final class DistantLightsPass: RenderPass {
         viewPipeline = try points("dl_view_vertex", "dl_point_fragment")
         haloDownsample = try ComputeKernel(context, file: file, function: "dl_halo_downsample")
         panoramaPipeline = try points("dl_panorama_vertex", "dl_panorama_fragment")
-        composite = try FullscreenPass(context, file: file, fragment: "dl_composite", blending: [.additive],
-                                           prewarm: [.rgba16Float])
+        composite = try FullscreenPass(context, file: file, fragment: "dl_composite", blending: [.opaque],
+                                       prewarm: [.rgba16Float])
         // Shared so `statistics` can read a recent frame's counts on the CPU.
         args = try context.makeBuffer(length: 16 * 4, label: "DistantLights.args", options: .storageModeShared)
     }
@@ -111,9 +147,12 @@ public final class DistantLightsPass: RenderPass {
     public func resize(context: RenderContext, resources: FrameResources) throws {
         let p = Self.panoramaSize
         try resources.register(.distantLightsPanorama, TextureSpec(.rgba16Float, .fixed(width: p.x, height: p.y)))
-        try resources.register(Self.directKey, TextureSpec(.rgba16Float))
-        try resources.register(Self.haloKey, TextureSpec(.rgba16Float, .render(Self.haloScale)))
-        try resources.register(Self.haloTempKey, TextureSpec(.rgba16Float, .render(Self.haloScale)))
+        try resources.register(Self.panoramaBuildKey, TextureSpec(.rgba16Float, .fixed(width: p.x, height: p.y)))
+        try resources.register(Self.directKey, TextureSpec(.rgba16Float, .output()))
+        try resources.register(Self.litKey, TextureSpec(.rgba16Float, .output()))
+        try resources.register(Self.haloKey, TextureSpec(.rgba16Float, .output(Self.haloScale)))
+        try resources.register(Self.haloTempKey, TextureSpec(.rgba16Float, .output(Self.haloScale)))
+        pano = PanoramaState()
     }
 
     private func ensureCapacity(context: RenderContext, tiles: Int, lights: Int) throws {
@@ -130,13 +169,32 @@ public final class DistantLightsPass: RenderPass {
 
     /// Frame index whose cull and panorama are done (by `DistantLightsPanoramaPass` or by `execute`).
     private var preparedFrame = -1
+    /// Whether this frame's `prepare` ran before the temporal resolve.
+    private var preparedEarly = false
     private var preparedParams = DLParams()
 
-    /// Step 1 and 5: cull the tiles and draw the panorama. `DistantLightsPanoramaPass` calls this early in the
-    /// frame so reflections can read `distantLightsPanorama`; `execute` calls it itself when nothing did.
-    func prepare(frame: FrameContext) throws {
+    /// Points `resolved` back at the temporal pass's own texture. Must run before the temporal resolve.
+    func clearOverride(frame: FrameContext) {
+        guard resolvedOverridden else { return }
+        frame.resources.setExternal(.resolved, nil)
+        resolvedOverridden = false
+    }
+
+    /// What the panorama depends on besides the camera position.
+    private static func panoramaKey(frame: FrameContext) -> [Float] {
+        let env = frame.sceneModel.environment
+        let s = frame.settings.distantLights
+        return [env.fog.density, env.fog.heightFalloff, env.fog.baseHeight, env.fog.marineLayerDensity,
+                env.fog.marineLayerTop, env.fog.marineLayerFade, env.atmosphere.mieScale, s.maxDistance,
+                s.nearFadeStart, s.nearFadeEnd, Float(frame.scene.distantLightCount), Float(frame.sceneModel.revision % 1_000_000)]
+    }
+
+    /// Step 1 and 5: cull the tiles and draw (a slice of) the panorama. `DistantLightsPanoramaPass` calls this
+    /// early in the frame so reflections can read `distantLightsPanorama`; `execute` calls it itself when nothing did.
+    func prepare(frame: FrameContext, early: Bool) throws {
         guard preparedFrame != frame.frameIndex else { return }
         preparedFrame = frame.frameIndex
+        preparedEarly = early
         let scene = frame.scene
         let settings = frame.settings.distantLights
         let tiles = scene.distantLightTiles.count
@@ -148,10 +206,39 @@ public final class DistantLightsPass: RenderPass {
                                 viewLightSlots: Int(words[1]) * Self.chunk, panoramaLightSlots: Int(words[5]) * Self.chunk,
                                 tiles: tiles, sceneLights: scene.distantLightCount)
 
+        // Panorama schedule: nothing, the whole panorama now, or the next slice of a rebuild.
+        enum PanoramaWork { case none, full, slice(Int) }
+        var work = PanoramaWork.none
+        if settings.panorama {
+            let camera = frame.camera.position
+            let key = Self.panoramaKey(frame: frame)
+            let moved = simd_distance(camera, pano.builtCamera)
+            if !pano.valid || moved > Self.panoramaCutDistance || frame.historyInvalid || key != pano.builtKey {
+                work = .full
+                pano.building = false
+                pano.buildCamera = camera
+                pano.buildKey = key
+            } else if pano.building {
+                work = .slice(pano.slice)
+            } else if moved > Self.panoramaRebuildDistance {
+                pano.building = true
+                pano.slice = 0
+                pano.buildCamera = camera
+                pano.buildKey = key
+                work = .slice(0)
+            }
+        }
+
         let r = frame.resources
         let halo = r.texture(Self.haloKey)
-        let p = Self.makeParams(frame: frame, settings: settings, tileCount: tiles, workCapacity: workCapacity,
+        var p = Self.makeParams(frame: frame, settings: settings, tileCount: tiles, workCapacity: workCapacity,
                                 halo: SIMD2(halo.width, halo.height))
+        p.panoCamera = SIMD4(pano.buildCamera, 0)
+        switch work {
+        case .none: p.panorama.w = 0
+        case .full: p.panoSlice = SIMD4(0, 1, 0, 0)
+        case .slice(let s): p.panoSlice = SIMD4(UInt32(s), UInt32(Self.panoramaSlices), 0, 0)
+        }
         preparedParams = p
 
         // 1. Cull tiles, build the chunk lists and the indirect draw arguments.
@@ -170,30 +257,52 @@ public final class DistantLightsPass: RenderPass {
         enc.endEncoding()
 
         // 5. Panorama for reflections.
-        if settings.panorama {
+        if !settings.panorama {
+            try clearPanorama(frame: frame)
+            pano = PanoramaState()
+            return
+        }
+        switch work {
+        case .none:
+            break
+        case .full:
             try drawPoints(frame, pipeline: panoramaPipeline, target: r.texture(.distantLightsPanorama), load: .clear, params: p,
                            work: panoramaWork, tileInfo: panoramaTileInfo, argsOffset: 4 * 4, label: "panorama")
-        } else {
-            try clearPanorama(frame: frame)
+            pano.valid = true
+            pano.builtCamera = pano.buildCamera
+            pano.builtKey = pano.buildKey
+        case .slice(let s):
+            let build = r.texture(Self.panoramaBuildKey)
+            try drawPoints(frame, pipeline: panoramaPipeline, target: build, load: s == 0 ? .clear : .load, params: p,
+                           work: panoramaWork, tileInfo: panoramaTileInfo, argsOffset: 4 * 4, label: "panoramaSlice")
+            pano.slice = s + 1
+            if pano.slice >= Self.panoramaSlices {
+                let blit = try frame.makeBlitEncoder("panoramaSwap")
+                blit.copy(from: build, to: r.texture(.distantLightsPanorama))
+                blit.endEncoding()
+                pano.building = false
+                pano.builtCamera = pano.buildCamera
+                pano.builtKey = pano.buildKey
+            }
         }
     }
 
     public func execute(frame: FrameContext) throws {
         let settings = frame.settings.distantLights
         guard settings.enabled, frame.scene.distantLightTiles.count > 0 else { return try writeNeutral(frame: frame) }
-        try prepare(frame: frame)
+        try prepare(frame: frame, early: false)
         guard let viewTileInfo, let viewWork else { return }
         let r = frame.resources
         let halo = r.texture(Self.haloKey), haloTemp = r.texture(Self.haloTempKey)
         let p = preparedParams
 
-        // 2. Points into the pass's own target (rgb = radiance, a = halo luminance).
+        // 2. Points into the pass's own target (rgb = radiance, a = aureole luminance).
         let direct = r.texture(Self.directKey)
         try drawPoints(frame, pipeline: viewPipeline, target: direct, load: .clear, params: p,
                        work: viewWork, tileInfo: viewTileInfo, argsOffset: 0, label: "view")
 
-        // 3. Halo: the light the haze scatters out of each beam, downsampled and blurred.
-        if settings.haloStrength > 0 {
+        // 3. Aureole: the light the haze scatters forward around each light, downsampled and blurred.
+        if p.misc.w + p.halo.w > 0 {
             try haloDownsample.dispatch(frame, width: halo.width, height: halo.height, label: "haloDownsample") { e in
                 e.setTextures([direct, halo], startingAt: 0)
             }
@@ -206,10 +315,25 @@ public final class DistantLightsPass: RenderPass {
             }
         }
 
-        // 4. sceneColor += direct + halo.
-        try composite.draw(frame, to: [r.texture(.sceneColor)], load: .load, label: "composite") { e in
-            e.setFragmentTextures([direct, halo], startingAt: 0)
+        // 4. lit = resolved + direct + aureole; downstream passes read lit as `resolved`.
+        let resolved = r.texture(.resolved)
+        let lit = r.texture(Self.litKey)
+        try composite.draw(frame, to: [lit], load: .dontCare, label: "composite") { e in
+            e.setFragmentTextures([direct, halo, resolved], startingAt: 0)
             e.setFragmentValue(p, index: NFBufferIndex.pass)
+        }
+        if preparedEarly {
+            let postAliasesResolved = r.textureIfPresent(.postColor) === resolved
+            r.setExternal(.resolved, lit)
+            if postAliasesResolved { r.setExternal(.postColor, lit) }
+            resolvedOverridden = true
+        } else {
+            // No DistantLightsPanoramaPass in the pass list to undo an override before the next
+            // temporal resolve: copy the lit image into `resolved` (the lights then also enter
+            // the TAA history, which the default pass list avoids).
+            let blit = try frame.makeBlitEncoder("litCopy")
+            blit.copy(from: lit, to: resolved)
+            blit.endEncoding()
         }
     }
 
@@ -236,6 +360,7 @@ public final class DistantLightsPass: RenderPass {
     public func writeNeutral(frame: FrameContext) throws {
         guard preparedFrame != frame.frameIndex else { return }
         preparedFrame = frame.frameIndex
+        pano = PanoramaState()
         try clearPanorama(frame: frame)
     }
 
@@ -252,7 +377,8 @@ public final class DistantLightsPass: RenderPass {
                            halo: SIMD2<Int>) -> DLParams {
         let u = frame.uniforms
         let planes = Frustum(viewProjection: u.viewProjNoJitter).planes
-        let pixelAngle = DistantLightMath.pixelAngle(tanHalfFovY: u.tanHalfFovY, renderHeight: Float(frame.renderSize.y))
+        // Sprites are drawn at output resolution: footprints, thinning and solid angles are per output pixel.
+        let pixelAngle = DistantLightMath.pixelAngle(tanHalfFovY: u.tanHalfFovY, renderHeight: Float(frame.outputSize.y))
         let sigmaMin = settings.minFootprintPixels / DistantLightMath.fwhmPerSigma
         var p = DLParams()
         p.plane0 = planes[0]; p.plane1 = planes[1]; p.plane2 = planes[2]
@@ -267,15 +393,22 @@ public final class DistantLightsPass: RenderPass {
         p.misc = SIMD4(max(settings.maxPointSizePixels, 6 * sigmaMin),
                        frame.settings.volumetrics.froxelRange, u.time, settings.haloStrength)
         p.panorama = SIMD4(Float(panoramaSize.x), Float(panoramaSize.y), 2, settings.panorama ? 1 : 0)
-        p.halo = SIMD4(Float(halo.x), Float(halo.y), 1.5, 0)
+        // The aureole cone: twice the blur radius of the halo, in output pixels, as an angle.
+        let cone = 2 * haloBlurSigma / haloScale * pixelAngle
+        let fog = frame.sceneModel.environment.fog
+        let aureole = settings.aureole * DistantLightMath.aureoleFraction(
+            g: fog.anisotropy, sharpG: AtmosphereModel.fogSharpLobeG, sharpWeight: AtmosphereModel.fogSharpLobeWeight,
+            albedo: simd_reduce_add(fog.albedo) / 3, cone: cone)
+        p.halo = SIMD4(Float(halo.x), Float(halo.y), haloBlurSigma, aureole)
         p.counts = SIMD4(UInt32(tileCount), UInt32(workCapacity), 0, 0)
         return p
     }
 }
 
 /// Runs the cull and the panorama of a `DistantLightsPass` early in the frame (before DiffuseGIPass and
-/// ReflectionPass), so `distantLightsPanorama` is this frame's when reflections read it. The sprites themselves
-/// are drawn later by the `DistantLightsPass`, after the fog.
+/// ReflectionPass), so `distantLightsPanorama` is current when reflections read it, and undoes the previous
+/// frame's `resolved` override before the temporal resolve. The sprites themselves are drawn later by the
+/// `DistantLightsPass`, after the temporal resolve.
 public final class DistantLightsPanoramaPass: RenderPass {
     public let name = "DistantLightsPanorama"
     public var isEnabled = true
@@ -286,16 +419,22 @@ public final class DistantLightsPanoramaPass: RenderPass {
     public func resize(context: RenderContext, resources: FrameResources) throws {}
 
     public func execute(frame: FrameContext) throws {
+        lights.clearOverride(frame: frame)
         guard lights.isEnabled else { return try lights.writeNeutral(frame: frame) }
         guard frame.settings.distantLights.enabled, frame.scene.distantLightTiles.count > 0 else {
             return try lights.writeNeutral(frame: frame)
         }
-        try lights.prepare(frame: frame)
+        try lights.prepare(frame: frame, early: true)
+    }
+
+    public func writeNeutral(frame: FrameContext) throws {
+        lights.clearOverride(frame: frame)
+        try lights.writeNeutral(frame: frame)
     }
 }
 
 /// Parameters of DistantLights.metal (`DLParams`). Every member is a 16-byte vector, so the
-/// layout matches the Metal struct exactly (240 bytes).
+/// layout matches the Metal struct exactly (272 bytes).
 struct DLParams {
     var plane0 = SIMD4<Float>(), plane1 = SIMD4<Float>(), plane2 = SIMD4<Float>()
     var plane3 = SIMD4<Float>(), plane4 = SIMD4<Float>(), plane5 = SIMD4<Float>()
@@ -307,12 +446,30 @@ struct DLParams {
     var panorama = SIMD4<Float>()
     var halo = SIMD4<Float>()
     var counts = SIMD4<UInt32>()
+    var panoCamera = SIMD4<Float>()
+    var panoSlice = SIMD4<UInt32>()
 }
 
 /// The energy and thinning maths of DistantLights.metal, on the CPU (for tests and tools).
 public enum DistantLightMath {
     /// Full width at half maximum of a Gaussian divided by its sigma: 2·sqrt(2·ln 2).
     public static let fwhmPerSigma: Float = 2.354_82
+
+    /// Share of the light a beam's haze scatters forward into a cone of half-angle `cone` (radians) around
+    /// the light, per unit of light removed by the haze: albedo × the fog phase function's cumulative share of
+    /// that cone. The fog phase is the user's Henyey-Greenstein lobe `g` mixed with a sharp lobe (`sharpG`,
+    /// weight `sharpWeight`), as in Atmosphere.h `atmo_fog_phase`.
+    public static func aureoleFraction(g: Float, sharpG: Float, sharpWeight: Float, albedo: Float, cone: Float) -> Float {
+        func share(_ g: Float) -> Float {
+            let g = simd_clamp(g, -0.99, 0.99)
+            if abs(g) < 1e-4 { return (1 - cos(cone)) * 0.5 }
+            let a = 1 / (1 - g)
+            let b = 1 / (1 + g * g - 2 * g * cos(cone)).squareRoot()
+            return (1 - g * g) / (2 * g) * (a - b)
+        }
+        let s = (1 - sharpWeight) * share(g) + sharpWeight * share(sharpG)
+        return max(albedo, 0) * simd_clamp(s, 0, 1)
+    }
 
     /// Radians covered by one render pixel at the image centre.
     public static func pixelAngle(tanHalfFovY: Float, renderHeight: Float) -> Float {

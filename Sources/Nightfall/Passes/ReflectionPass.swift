@@ -67,7 +67,8 @@ public final class ReflectionPass: RenderPass {
     }
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
-        scale = resources.settings.reflections.halfResolution || forceHalf ? 2 : 1
+        let refl = resources.settings.reflections
+        scale = refl.quarterResolution ? 4 : (refl.halfResolution || forceHalf ? 2 : 1)
         // NIGHTFALL_REFL_SCALE=1|2|4 overrides the block size (for measuring).
         if let v = ProcessInfo.processInfo.environment["NIGHTFALL_REFL_SCALE"].flatMap(Int.init), [1, 2, 4].contains(v) { scale = v }
         let size = TextureSize.render(1 / Float(scale))
@@ -115,6 +116,8 @@ public final class ReflectionPass: RenderPass {
         if lighting != nil { flags.insert(.shadowMaps) }
         let fogVolume = r.textureIfPresent(.fogVolume)
         if fogVolume != nil { flags.insert(.fog) }
+        let panorama = r.textureIfPresent(.distantLightsPanorama)
+        if panorama != nil { flags.insert(.panorama) }
         params.flags = flags.rawValue
 
         let w = Int(params.traceSize.x), h = Int(params.traceSize.y)
@@ -125,6 +128,7 @@ public final class ReflectionPass: RenderPass {
                              r.texture(.gbufferEmissive), sky ?? blueNoise, blueNoise, raw, guide,
                              r.texture(.giDiffuse)], startingAt: 0)
             if let fogVolume { enc.setTexture(fogVolume, index: 12) }
+            if let panorama { enc.setTexture(panorama, index: 13) }
             enc.setValue(params, index: NFBufferIndex.pass)
             enc.setBuffer(r.buffer(.rtCacheProbes), offset: 0, index: NFBufferIndex.pass + 1)
             enc.setBuffer(r.buffer(.rtCacheParams), offset: 0, index: NFBufferIndex.pass + 2)

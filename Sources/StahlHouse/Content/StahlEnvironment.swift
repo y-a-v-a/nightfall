@@ -69,16 +69,46 @@ enum StahlEnvironment {
         // Urban sky glow at the horizon (nits) by lamp era (reference 4.9): LED neutral grey-white with a
         // slight warm cast, HPS orange-pink, 1960 a weaker blue-green-white. A Bortle 9 horizon towards the
         // basin is ~0.1–0.3 cd/m² (sky ~16–17 mag/arcsec² at the zenith is ~0.02 cd/m²).
+        // The values below are the lower end of that range: at a photographic exposure for a lit
+        // interior (EV100 ≈ 3) the sky must fall five or more stops under middle grey to read as
+        // the deep, faintly warm black of a night photograph.
         let haze: Float = preset == .hazy ? 1.6 : 1.0
         switch era {
-        case .led: e.atmosphere.skyGlow = SIMD3(0.15, 0.135, 0.115) * haze
-        case .sodium: e.atmosphere.skyGlow = SIMD3(0.20, 0.12, 0.06) * haze
-        case .shulman1960: e.atmosphere.skyGlow = SIMD3(0.05, 0.06, 0.06) * haze
+        case .led: e.atmosphere.skyGlow = SIMD3(0.075, 0.066, 0.055) * haze
+        case .sodium: e.atmosphere.skyGlow = SIMD3(0.10, 0.06, 0.03) * haze
+        case .shulman1960: e.atmosphere.skyGlow = SIMD3(0.03, 0.035, 0.035) * haze
         }
         e.atmosphere.skyGlowFalloff = 5
         e.atmosphere.mieScale = preset == .hazy ? 2.0 : 1.3
         // Ambient fallback (GI misses, glass, in-water scattering): the city's sky glow, faint.
         e.ambient = SIMD3(0.0025, 0.0024, 0.0026)
+
+        // MARK: Atmosphere-group recommended haze (round 2) — content, please review and keep or move.
+        // The haze over LA at night sits in a low layer under an inversion, mostly below the house
+        // (240 m). Seen from the house, the long horizontal paths through that layer glow with
+        // city light (the horizon band), while looking up crosses very little of it (dark sky).
+        // The old single exponential (2e-4 /m, scale height 400 m) put as much haze above the house
+        // as in a band, which washed the whole sky to one flat brown.
+        // Visibility over the basin floor (y ≈ 75 m) is unchanged: Koschmieder V = 3.912 / σ.
+        switch preset {
+        case .clear:
+            // σ(75 m) = 1.6e-4·e^(-75/180) + 0.9e-4 ≈ 1.95e-4 /m  →  V ≈ 20 km.
+            e.fog.density = 1.6e-4
+            e.fog.heightFalloff = 1.0 / 180
+            e.fog.baseHeight = 0
+            e.fog.marineLayerDensity = 0.9e-4
+            e.fog.marineLayerTop = 380
+            e.fog.marineLayerFade = 220
+        case .hazy:
+            // σ(75 m) = 3.0e-4·e^(-75/250) + 2.2e-4 ≈ 4.4e-4 /m  →  V ≈ 9 km. Layer top under the 650 m deck.
+            e.fog.density = 3.0e-4
+            e.fog.heightFalloff = 1.0 / 250
+            e.fog.baseHeight = 0
+            e.fog.marineLayerDensity = 2.2e-4
+            e.fog.marineLayerTop = 520
+            e.fog.marineLayerFade = 200
+        }
+        // MARK: end of atmosphere-group block
         return e
     }
 }

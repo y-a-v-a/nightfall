@@ -32,7 +32,7 @@ final class IrradianceCache {
     static let coldStartFrames = 6
     /// Blend weight of the old value during the cold start (mostly replace).
     static let coldStartHysteresis: Float = 0.3
-    static let hysteresis: Float = 0.95
+    static let hysteresis: Float = 0.98
     /// When a light changes (switched, dimmed, moved, recoloured, or the moon),
     /// the cache runs this many frames with short periods and little hysteresis,
     /// so the change's multi-bounce light arrives within about ten frames.
