@@ -59,13 +59,13 @@ enum StahlCameras {
         // image area 120 × 96 mm) with a 92 mm lens at f/32, which keeps everything from ~1.3 m
         // to infinity sharp, as in the print. Shulman's 7-minute exposure (EV100 1.3) went with a
         // flash for the interior and film reciprocity failure. One modern exposure of this scene
-        // is 2.5 minutes: f/32, 150 s, ISO 100 → EV100 = log2(1024 / 150) ≈ 2.8. (If a motion-blur pass ever
+        // is 3 minutes: f/32, 180 s, ISO 100 → EV100 = log2(1024 / 180) ≈ 2.5. (If a motion-blur pass ever
         // reads `shutter`, clamp it; this is a still photograph of a static scene.)
         // Eye at X −0.12 instead of the reference's −0.3: 18 cm east puts the nearest column
         // (grid 0 / 12.19, 2.6 m away) 2.3° right of the axis, as in the print, instead of
         // 1.6° left; everything beyond 10 m moves by under 1°, so the solved framing holds.
         cams["shulman"] = aimed(eye: SIMD3(-0.12, 1.43, 9.6), bearing: 175, pitch: 0, focal: 92,
-                                sensor: SIMD2(120, 96), aperture: 32, shutter: 150, iso: 100, focus: 12)
+                                sensor: SIMD2(120, 96), aperture: 32, shutter: 180, iso: 100, focus: 12)
 
         // Standing on the entry walk by the pool, looking south over the water to the city.
         // 24 mm, f/4, 1/3 s, ISO 800: EV100 = log2(16 · 3 / 8) ≈ 2.6.
