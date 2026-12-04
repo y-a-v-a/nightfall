@@ -28,6 +28,20 @@ public final class WaterPass: RenderPass {
     static let copyKey: TextureKey = "water.sceneCopy"
     static let grid = 128
 
+    /// Whether the waves may move the grid's vertices: only when a grid cell is
+    /// at most half the dominant wavelength. A cell of the 150 km ocean is
+    /// 1.2 km wide; displacing it by a 40 m wave sampled that sparsely
+    /// crumpled the plane into overlapping slivers that cost about 10 ms per
+    /// frame on an M2 (in this pass and in ForwardReflectionsPass's pre-pass).
+    /// Such a plane is drawn flat; its waves stay in the pixel shader's normals.
+    /// (Drawing it with fewer, larger cells instead changed the pool's
+    /// refraction in the terrace view, so the cell count stays.)
+    static func displacesVertices(_ surface: WaterSurface) -> Bool {
+        guard case .plane(_, let size) = surface.geometry else { return false }
+        let cell = max(size.x, size.y) / Float(grid)
+        return cell <= 0.5 * max(surface.waves.wavelength, 0.05)
+    }
+
     private let pipeline: MTLRenderPipelineState
     private let meshPipeline: MTLRenderPipelineState
     private let depthState: MTLDepthStencilState
@@ -154,10 +168,13 @@ public final class WaterPass: RenderPass {
         let scene = frame.scene
         // Plane surfaces: the grid (the vertex shader culls mesh surfaces).
         let surfaces = frame.sceneModel.waterSurfaces
-        if surfaces.contains(where: { if case .plane = $0.geometry { return true } else { return false } }) {
-            enc.setRenderPipelineState(grid)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Self.grid * Self.grid * 6,
-                               instanceCount: scene.waterSurfaceCount)
+        var gridSet = false
+        for (i, surface) in surfaces.enumerated() {
+            guard case .plane = surface.geometry else { continue }
+            if !gridSet { enc.setRenderPipelineState(grid); gridSet = true }
+            // x: cells per side; y: 1 = displace vertices by the waves.
+            enc.setVertexValue(SIMD2<UInt32>(UInt32(Self.grid), Self.displacesVertices(surface) ? 1 : 0), index: NFBufferIndex.pass + 1)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Self.grid * Self.grid * 6, instanceCount: 1, baseInstance: i)
         }
         // Mesh surfaces: their LOD 0 submeshes; baseInstance carries the surface index.
         enc.setRenderPipelineState(meshPipeline)

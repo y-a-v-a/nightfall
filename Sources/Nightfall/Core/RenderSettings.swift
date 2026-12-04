@@ -53,6 +53,13 @@ public struct RenderSettings: Equatable, Sendable {
         /// World-space irradiance cache (camera-centred SH clipmap) for further bounces.
         public var irradianceCache = true
         public var denoise = true
+        /// Light changes under 35 % (a flickering fire) do not count as a
+        /// lighting change. A change puts the irradiance cache into fast
+        /// update (about 16x the probe rays) and caps the GI history at 6
+        /// frames for 10 frames. Off: any 2 % change frame to frame counts,
+        /// which with a flickering light is nearly every frame (the `film`
+        /// look was rendered that way and keeps it).
+        public var ignoreLightFlicker = true
     }
 
     public struct Reflections: Equatable, Sendable {
@@ -434,6 +441,7 @@ public struct RenderSettings: Equatable, Sendable {
             s.gi.traceFraction = .full
             s.gi.raysPerPixel = 2
             s.gi.maxHistory = 128
+            s.gi.ignoreLightFlicker = false
             s.upscaling.renderScale = 1
         }
         return s

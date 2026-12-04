@@ -37,7 +37,6 @@
 
 #include "ForwardShading.h"
 
-#define WATER_GRID 128u
 #define WATER_WAVES 6u
 #define WATER_RIPPLES 8u
 
@@ -138,8 +137,11 @@ struct WaterVaryings {
     uint surface [[flat]];
 };
 
+// The grid: `grid.x` cells per side, `grid.y` = 1 to displace vertices by the
+// waves (0 when the cells are much larger than the waves, see WaterPass.swift).
 vertex WaterVaryings water_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                                   constant WaterParams& p [[buffer(NFBufferIndexPass)]],
+                                  constant uint2& grid [[buffer(NFBufferIndexPass + 1)]],
                                   constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                                   constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
     NFWaterSurface s = scene.waterSurfaces[iid];
@@ -152,12 +154,14 @@ vertex WaterVaryings water_vertex(uint vid [[vertex_id]], uint iid [[instance_id
     }
     const uint2 corner[6] = { uint2(0, 0), uint2(1, 0), uint2(0, 1), uint2(1, 0), uint2(1, 1), uint2(0, 1) };
     uint cell = vid / 6u;
-    uint2 c = uint2(cell % WATER_GRID, cell / WATER_GRID) + corner[vid % 6u];
-    float2 local = (float2(c) / float(WATER_GRID) * 2.0f - 1.0f) * s.extent.xy;
+    uint n = max(grid.x, 1u);
+    uint2 c = uint2(cell % n, cell / n) + corner[vid % 6u];
+    float2 local = (float2(c) / float(n) * 2.0f - 1.0f) * s.extent.xy;
     float4 world = s.transform * float4(local.x, 0.0f, local.y, 1.0f);
     // Keep the rim fixed so the surface meets the walls.
-    float rim = (c.x == 0u || c.y == 0u || c.x == WATER_GRID || c.y == WATER_GRID) ? 0.0f : 1.0f;
-    float3 P = world.xyz + water_displace(s, world.xz, p.misc.x) * float3(rim, 1.0f, rim);
+    float rim = (c.x == 0u || c.y == 0u || c.x == n || c.y == n) ? 0.0f : 1.0f;
+    float3 P = world.xyz;
+    if (grid.y != 0u) P += water_displace(s, world.xz, p.misc.x) * float3(rim, 1.0f, rim);
     o.world = P;
     o.restXZ = world.xz;
     o.position = frame.viewProj * float4(P, 1.0f);

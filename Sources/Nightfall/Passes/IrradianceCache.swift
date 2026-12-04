@@ -43,6 +43,8 @@ final class IrradianceCache {
     private let updateKernel: ComputeKernel?
     private var framesUpdated = 0
     private var lightSignature: [Float] = []
+    /// Signature when the last change was detected (`settings.gi.ignoreLightFlicker`).
+    private var referenceSignature: [Float] = []
     private var boostLeft = 0
     /// True for `boostFrames` frames after a light changed (the GI temporal
     /// filter shortens its history over the same frames).
@@ -118,7 +120,21 @@ final class IrradianceCache {
                        (hasSky ? 1 : 0) | (frame.scene.hasGlass ? 2 : 0) | (lighting != nil ? 4 : 0))
         let coldStart = framesUpdated < Self.coldStartFrames
         let signature = Self.lightSignature(frame.sceneModel)
-        if !coldStart && Self.differs(signature, lightSignature) { boostLeft = Self.boostFrames }
+        if frame.settings.gi.ignoreLightFlicker {
+            // Compare with the lights as they were at the last detected change,
+            // with a wide tolerance on brightness: a fire that flickers by
+            // +-20 % around a steady mean is not a lighting change, and treating
+            // it as one kept the cache in its expensive fast-update mode (and the
+            // GI history at 6 frames) on every frame.
+            if coldStart || referenceSignature.isEmpty {
+                referenceSignature = signature
+            } else if Self.differs(signature, referenceSignature, relative: Self.flickerTolerance) {
+                boostLeft = Self.boostFrames
+                referenceSignature = signature
+            }
+        } else if !coldStart && Self.differs(signature, lightSignature) {
+            boostLeft = Self.boostFrames
+        }
         lightSignature = signature
         let boost = !coldStart && boostLeft > 0
         if boostLeft > 0 { boostLeft -= 1 }
@@ -169,9 +185,13 @@ final class IrradianceCache {
 
     /// True when the light count changed or any value moved by more than 2 %
     /// (or by more than 1 cm for small values such as positions near 0).
-    static func differs(_ a: [Float], _ b: [Float]) -> Bool {
+    static func differs(_ a: [Float], _ b: [Float], relative: Float = 0.02) -> Bool {
         guard a.count == b.count else { return !b.isEmpty }
-        for (x, y) in zip(a, b) where abs(x - y) > max(0.02 * max(abs(x), abs(y)), 0.01) { return true }
+        for (x, y) in zip(a, b) where abs(x - y) > max(relative * max(abs(x), abs(y)), 0.01) { return true }
         return false
     }
+
+    /// Relative change of a light value that counts as a lighting change when
+    /// `settings.gi.ignoreLightFlicker` is on (positions still move by 1 cm).
+    static let flickerTolerance: Float = 0.35
 }
