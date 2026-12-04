@@ -9,18 +9,44 @@ diffuse GI, hybrid reflections, volumetric fog, water and a temporal resolve.
 `docs/ARCHITECTURE.md` is the contract between modules. Read it before you
 change a shared file.
 
+![Shulman's viewpoint: the fireplace, the living room and Los Angeles at night](docs/gallery/shulman.png)
+
+| | |
+|---|---|
+| ![The living room from beside the fireplace](docs/gallery/interior.png) | ![Downtown on the hazy night, under a cloud deck lit by the city](docs/gallery/skyline-hazy.png) |
+| ![The terrace and pool at dusk](docs/gallery/dusk-terrace.png) | ![The same view as the top picture, rendered by the real-time high preset at render scale 0.44](docs/gallery/realtime-high-shulman.png) |
+
+Top: the `film` preset from the `shulman` camera. Then the living room, Downtown
+on the hazy night, and the terrace at dusk. Bottom right is the top view again,
+as the real-time `high` preset draws it in the window. All the pictures, and
+the commands that made them, are in [`docs/gallery/`](docs/gallery/README.md).
+
 ## Status
 
 Every pass in the contract is implemented and wired into one frame (see the
 pass order in `docs/ARCHITECTURE.md`). `--scene stahl` is the real content:
-the Stahl House, its hillside and Los Angeles at night. The other scenes
+the Stahl House, its hillside and Los Angeles at night. `--scene stahl-dusk`
+is the same place with the sun low in the west. The other scenes
 (`lighting`, `rt`, `atmosphere`, `post`, `forward`, `demo`) are small test
 scenes for single pass groups.
 
+Two environment variables change the night in the `stahl` scenes:
+
+- `STAHL_NIGHT=clear|hazy`: a clear night with a moon, or a hazy one with no
+  moon and a low cloud deck lit from below by the city
+- `STAHL_ERA=led|sodium|1960`: how the city is lit (white LED street lights,
+  orange sodium lamps, or the city as it was in 1960)
+
+Real time means the `high` preset in a 2560×1440 window on an M2. Dynamic
+resolution keeps each frame under 28 ms by drawing fewer pixels and scaling
+up. On the cameras around the house it draws between 0.42 and 0.54 of the
+width and height (`docs/PERFORMANCE.md`).
+
 ## Requirements
 
-- macOS 15 or later, an Apple-silicon Mac (ray tracing is used for the debug
-  views and later for GI and reflections)
+- macOS 15 or later, an Apple-silicon Mac (the bounced light, the reflections
+  and two debug views use Metal ray tracing; it runs without ray-tracing
+  hardware, as on the M2)
 - Xcode 26 / Swift 6 toolchain. There is no Xcode project; everything builds
   with SwiftPM.
 - No third-party dependencies, no downloaded assets.
@@ -145,7 +171,13 @@ Extra flags:
 - `--preset low|medium|high|ultra|film`: quality preset (default `film` headless, `high` in the window). A headless still always renders at one fixed scale (dynamic resolution off unless `--set dynres=1`)
 - `--timings`: print GPU timings (add `--set passTiming=1` for a time per pass)
 - `--motion dx,dy,dz[,yawDegrees]`: move the camera this much every frame (to
-  check motion vectors)
+  check motion vectors); `--dolly metres[,yawDegrees]` moves it along its own
+  view direction instead, `--pan pixels` turns it by this many output pixels a frame
+- `--ev EV100`, `--focus metres`, `--aperture f-number`: override the camera
+- `--stability N`: measure flicker over the last N frames and write flicker
+  maps and numbers to `--stability-out dir`; `--crop name=x,y,w,h` adds a
+  named region to the numbers. `Scripts/stability.sh` runs every camera,
+  standing still and panning (see docs/PERFORMANCE.md)
 - `--list`: print the debug view and camera names
 - `--fly-at seconds`: follow the flythrough path, ending at this time
 - `--bench`: time the cameras off-screen; `Scripts/benchmark.sh` runs the
@@ -155,10 +187,17 @@ Extra flags:
   sun low in the west, same cameras) or a test scene: `lighting`, `rt`,
   `atmosphere`, `post`, `forward`, `demo`
 - `--set name=value`: switch a pass group off or tune it (see
-  `Sources/StahlHouse/PostOptions.swift`)
+  `Sources/StahlHouse/PostOptions.swift`). Examples: `--set bloom=0`,
+  `--set renderScale=0.44 --set dynres=0` (a fixed render scale),
+  `--set freeze=1` (stop the fire, aircraft and twinkling, so any flicker
+  left comes from the renderer), `--set fogHalfRate=0` (light every fog cell
+  every frame)
 
-Cameras in the `stahl` scene: `shulman` (default), `terrace`, `pool`,
-`interior`, `skyline`, `grid`, `aerial`, `house`, `overview`.
+Cameras in the `stahl` scenes: `shulman` (default), `terrace`, `pool`,
+`interior`, `skyline`, `grid`, `aerial`, `house`, `overview`, and three
+views for checking the model: `hills`, `cantilever`, `plan`.
+
+`Scripts/render-gallery.sh` renders all the pictures in `docs/gallery/`.
 
 ## Debug views
 
