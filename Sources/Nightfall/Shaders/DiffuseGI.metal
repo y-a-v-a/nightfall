@@ -373,7 +373,9 @@ kernel void gi_temporal(texture2d<float> raw [[texture(0)]],
     outTemporal.write(gi_finite4(slow), gid);
     outFast.write(float4(fastNew, 0.0f), gid);
     outMoments.write(float4(m1, m2, len, fastM2), gid);
-    outVariance.write(float4(variance, 0.0f, 0.0f, 0.0f), gid);
+    // r16Float: keep it finite (luminance² of 4000-nit samples overflows half),
+    // or the a-trous weights below turn Inf · 0 into NaN.
+    outVariance.write(float4(min(variance, 65504.0f), 0.0f, 0.0f, 0.0f), gid);
 }
 
 // MARK: - A-trous filter
@@ -443,7 +445,7 @@ kernel void gi_atrous(texture2d<float> inColor [[texture(0)]],
         }
     }
     outColor.write(sum / wsum, gid);
-    outVariance.write(float4(vsum / (wsum * wsum)), gid);
+    outVariance.write(float4(min(vsum / (wsum * wsum), 65504.0f)), gid);
 }
 
 // MARK: - Upsample to render size

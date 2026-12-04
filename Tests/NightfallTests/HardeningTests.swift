@@ -29,6 +29,53 @@ final class HistoryValidityTests: XCTestCase {
     }
 }
 
+/// The sanitisers that keep NaN and Inf out of temporal histories must work
+/// with the compile options every shader uses (fast math).
+final class SanitizerTests: XCTestCase {
+    func testSanitizersRemoveNaNAndInfUnderTheRealCompileOptions() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let real = try ShaderLibrary(device: device)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nf-sanitize-\(UUID().uuidString)")
+        try FileManager.default.copyItem(at: real.directory, to: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let probe = """
+        #include "ColorScience.h"
+        #include "RTSampling.h"
+        kernel void probe(device const float* input [[buffer(0)]], device float* output [[buffer(1)]],
+                          uint i [[thread_position_in_grid]]) {
+            float x = input[i];
+            // Arithmetic first: fast math may assume its result is finite.
+            output[i * 3 + 0] = nf_sanitize(float3(x) * input[7] + input[8]).x;
+            output[i * 3 + 1] = rt_sanitize(float3(x)).x;
+            output[i * 3 + 2] = rt_sanitize4(float4(x)).x;
+        }
+        """
+        try probe.write(to: dir.appendingPathComponent("SanitizeProbe.metal"), atomically: true, encoding: .utf8)
+        let library = try ShaderLibrary(device: device, directory: dir)
+        let pipeline = try library.computePipeline(file: "SanitizeProbe.metal", function: "probe")
+        let inputs: [Float] = [.nan, -.nan, .infinity, -.infinity, 1e6, 2, -3]
+        let input = try XCTUnwrap(device.makeBuffer(bytes: inputs + [1, 0], length: (inputs.count + 2) * 4))
+        let output = try XCTUnwrap(device.makeBuffer(length: inputs.count * 12))
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        let cb = try XCTUnwrap(queue.makeCommandBuffer())
+        let enc = try XCTUnwrap(cb.makeComputeCommandEncoder())
+        enc.setBuffer(input, offset: 0, index: 0)
+        enc.setBuffer(output, offset: 0, index: 1)
+        enc.dispatch(pipeline, width: inputs.count)
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        let out = output.contents().bindMemory(to: Float.self, capacity: inputs.count * 3)
+        for (i, x) in inputs.enumerated() {
+            for k in 0..<3 {
+                let y = out[i * 3 + k]
+                XCTAssertTrue(y.isFinite && y >= 0, "sanitiser \(k) turned \(x) into \(y)")
+            }
+            XCTAssertLessThanOrEqual(out[i * 3], 65504, "nf_sanitize clamps to half max")
+        }
+    }
+}
+
 /// Caches of scene content (irradiance cache, city light pyramid, distant
 /// light panorama) are keyed on the upload, not on `Scene.revision`, which
 /// two different scenes can share.

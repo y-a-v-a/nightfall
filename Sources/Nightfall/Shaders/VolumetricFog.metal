@@ -180,7 +180,11 @@ kernel void fog_inject(texture3d<float, access::write> outInject [[texture(0)]],
             float3 tc = float3(puv, pw);
             if (all(tc >= 0.0f) && all(tc <= 1.0f) && prevDepth < range) {
                 float4 h = history.sample(fog_linear_clamp, tc, level(0));
-                result = mix(current, h, fp.jitter.w);
+                // A NaN/Inf that got into the history would stay there for
+                // good: drop such a history sample (bit test, as fast math
+                // may fold isfinite()).
+                bool4 finite = (as_type<uint4>(h) & 0x7f800000u) != 0x7f800000u;
+                if (all(finite)) result = mix(current, h, fp.jitter.w);
             }
         }
     }
