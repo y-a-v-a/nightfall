@@ -451,15 +451,15 @@ struct DLParams {
 }
 
 /// The energy and thinning maths of DistantLights.metal, on the CPU (for tests and tools).
-public enum DistantLightMath {
+enum DistantLightMath {
     /// Full width at half maximum of a Gaussian divided by its sigma: 2·sqrt(2·ln 2).
-    public static let fwhmPerSigma: Float = 2.354_82
+    static let fwhmPerSigma: Float = 2.354_82
 
     /// Share of the light a beam's haze scatters forward into a cone of half-angle `cone` (radians) around
     /// the light, per unit of light removed by the haze: albedo × the fog phase function's cumulative share of
     /// that cone. The fog phase is the user's Henyey-Greenstein lobe `g` mixed with a sharp lobe (`sharpG`,
     /// weight `sharpWeight`), as in Atmosphere.h `atmo_fog_phase`.
-    public static func aureoleFraction(g: Float, sharpG: Float, sharpWeight: Float, albedo: Float, cone: Float) -> Float {
+    static func aureoleFraction(g: Float, sharpG: Float, sharpWeight: Float, albedo: Float, cone: Float) -> Float {
         func share(_ g: Float) -> Float {
             let g = simd_clamp(g, -0.99, 0.99)
             if abs(g) < 1e-4 { return (1 - cos(cone)) * 0.5 }
@@ -472,12 +472,12 @@ public enum DistantLightMath {
     }
 
     /// Radians covered by one render pixel at the image centre.
-    public static func pixelAngle(tanHalfFovY: Float, renderHeight: Float) -> Float {
+    static func pixelAngle(tanHalfFovY: Float, renderHeight: Float) -> Float {
         2 * tanHalfFovY / renderHeight
     }
 
     /// Solid angle (sr) of the render pixel whose centre is at NDC `ndc`: pitch² · cos³θ.
-    public static func pixelSolidAngle(ndc: SIMD2<Float>, tanHalfFovY: Float, aspect: Float, renderHeight: Float) -> Float {
+    static func pixelSolidAngle(ndc: SIMD2<Float>, tanHalfFovY: Float, aspect: Float, renderHeight: Float) -> Float {
         let pitch = 2 * tanHalfFovY / renderHeight
         let t = ndc * SIMD2(tanHalfFovY * aspect, tanHalfFovY)
         let c = 1 / (1 + simd_dot(t, t)).squareRoot()
@@ -485,14 +485,14 @@ public enum DistantLightMath {
     }
 
     /// Illuminance (lux) that a light of `intensity` cd delivers at `distance` m through transmittance `t`.
-    public static func illuminance(intensity: Float, distance: Float, transmittance: Float = 1) -> Float {
+    static func illuminance(intensity: Float, distance: Float, transmittance: Float = 1) -> Float {
         intensity * transmittance / max(distance * distance, 1e-6)
     }
 
     /// Weights a light centred at pixel position `centre` deposits into each pixel of its point sprite
     /// (mirror of `dl_view_vertex` / `dl_point_fragment`): the Gaussian sampled at pixel centres,
     /// normalised by its continuous integral. They sum to ≈ 1 for any sub-pixel position.
-    public static func footprintWeights(centre: SIMD2<Float>, sigma: Float) -> [(pixel: SIMD2<Int>, weight: Float)] {
+    static func footprintWeights(centre: SIMD2<Float>, sigma: Float) -> [(pixel: SIMD2<Int>, weight: Float)] {
         let size = (6 * sigma).rounded(.up) + 1
         let half = size * 0.5
         let norm = 1 / (2 * Float.pi * sigma * sigma * 0.9946)
@@ -514,7 +514,7 @@ public enum DistantLightMath {
     /// How many of a tile's `count` lights to draw so that at most `maxPerUnit` land in each unit of
     /// solid angle `unitSolidAngle`, blended in between `startDistance` and `fullDistance`
     /// (mirror of `dl_tile_keep`). Draw floor(k) lights fully and one with weight frac(k), each × count/k.
-    public static func tileKeep(count: Int, boundsMin: SIMD3<Float>, boundsMax: SIMD3<Float>, camera: SIMD3<Float>,
+    static func tileKeep(count: Int, boundsMin: SIMD3<Float>, boundsMax: SIMD3<Float>, camera: SIMD3<Float>,
                                 distance: Float, unitSolidAngle: Float, maxPerUnit: Float,
                                 startDistance: Float, fullDistance: Float) -> Float {
         let n = Float(count)
@@ -531,7 +531,7 @@ public enum DistantLightMath {
     }
 
     /// Weight of the i-th drawn light of a tile (boost included) for a real `keep` (mirror of `dl_fetch`).
-    public static func drawnWeight(index: Int, count: Int, keep: Float) -> Float {
+    static func drawnWeight(index: Int, count: Int, keep: Float) -> Float {
         let drawn = Int(keep.rounded(.up))
         guard index < drawn else { return 0 }
         let boost = Float(count) / keep
@@ -540,7 +540,7 @@ public enum DistantLightMath {
 
     /// Whether a tile's bounds intersect the view frustum and lie within the drawn distance range
     /// (mirror of `dl_cull_tiles`).
-    public static func tileVisible(boundsMin: SIMD3<Float>, boundsMax: SIMD3<Float>, frustum: Frustum,
+    static func tileVisible(boundsMin: SIMD3<Float>, boundsMax: SIMD3<Float>, frustum: Frustum,
                                    camera: SIMD3<Float>, nearFadeStart: Float, maxDistance: Float) -> Bool {
         let lo = boundsMin - 1, hi = boundsMax + 1
         let nearest = simd_length(simd_clamp(camera, lo, hi) - camera)

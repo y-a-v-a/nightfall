@@ -4,72 +4,72 @@ import simd
 // ReflectionPass, the irradiance cache). Field order and sizes must match the
 // header; NightfallTests/RTTypesLayoutTests checks them against Metal.
 
-public enum RTConstants {
-    public static let cacheResolution = 32
-    public static let cacheCascades = 3
-    public static let probesPerCascade = cacheResolution * cacheResolution * cacheResolution
-    public static let cacheRays = 32
-    public static let cacheVisibilityTexels = 8 * 8
+internal enum RTConstants {
+    static let cacheResolution = 32
+    static let cacheCascades = 3
+    static let probesPerCascade = cacheResolution * cacheResolution * cacheResolution
+    static let cacheRays = 32
+    static let cacheVisibilityTexels = 8 * 8
 }
 
 /// RTPassParams.flags
-public struct RTPassFlags: OptionSet, Sendable {
-    public let rawValue: UInt32
-    public init(rawValue: UInt32) { self.rawValue = rawValue }
-    public static let screenTrace = RTPassFlags(rawValue: 1 << 0)
-    public static let rayTrace = RTPassFlags(rawValue: 1 << 1)
-    public static let cache = RTPassFlags(rawValue: 1 << 2)
-    public static let skyLUT = RTPassFlags(rawValue: 1 << 3)
-    public static let history = RTPassFlags(rawValue: 1 << 4)
-    public static let denoise = RTPassFlags(rawValue: 1 << 5)
-    public static let glass = RTPassFlags(rawValue: 1 << 6)
-    public static let shadowMaps = RTPassFlags(rawValue: 1 << 7)
-    public static let fog = RTPassFlags(rawValue: 1 << 8)
-    public static let prior = RTPassFlags(rawValue: 1 << 9)
-    public static let panorama = RTPassFlags(rawValue: 1 << 10)
+internal struct RTPassFlags: OptionSet, Sendable {
+    let rawValue: UInt32
+    init(rawValue: UInt32) { self.rawValue = rawValue }
+    static let screenTrace = RTPassFlags(rawValue: 1 << 0)
+    static let rayTrace = RTPassFlags(rawValue: 1 << 1)
+    static let cache = RTPassFlags(rawValue: 1 << 2)
+    static let skyLUT = RTPassFlags(rawValue: 1 << 3)
+    static let history = RTPassFlags(rawValue: 1 << 4)
+    static let denoise = RTPassFlags(rawValue: 1 << 5)
+    static let glass = RTPassFlags(rawValue: 1 << 6)
+    static let shadowMaps = RTPassFlags(rawValue: 1 << 7)
+    static let fog = RTPassFlags(rawValue: 1 << 8)
+    static let prior = RTPassFlags(rawValue: 1 << 9)
+    static let panorama = RTPassFlags(rawValue: 1 << 10)
 }
 
-public struct RTCacheProbe {
-    public var shR = SIMD4<Float>()
-    public var shG = SIMD4<Float>()
-    public var shB = SIMD4<Float>()
-    public var coord = SIMD4<Int32>()
-    public init() {}
+internal struct RTCacheProbe {
+    var shR = SIMD4<Float>()
+    var shG = SIMD4<Float>()
+    var shB = SIMD4<Float>()
+    var coord = SIMD4<Int32>()
+    init() {}
 }
 
-public struct RTCacheParams {
-    public var base0 = SIMD4<Int32>()
-    public var base1 = SIMD4<Int32>()
-    public var base2 = SIMD4<Int32>()
-    public var spacing = SIMD4<Float>()
-    public var info = SIMD4<UInt32>()
-    public var tuning = SIMD4<Float>()
-    public init() {}
+internal struct RTCacheParams {
+    var base0 = SIMD4<Int32>()
+    var base1 = SIMD4<Int32>()
+    var base2 = SIMD4<Int32>()
+    var spacing = SIMD4<Float>()
+    var info = SIMD4<UInt32>()
+    var tuning = SIMD4<Float>()
+    init() {}
 }
 
-public struct RTCacheUpdate {
-    public var period = SIMD4<UInt32>()
-    public var phase = SIMD4<UInt32>()
-    public var count = SIMD4<UInt32>()
-    public var firstGroup = SIMD4<UInt32>()
-    public init() {}
+internal struct RTCacheUpdate {
+    var period = SIMD4<UInt32>()
+    var phase = SIMD4<UInt32>()
+    var count = SIMD4<UInt32>()
+    var firstGroup = SIMD4<UInt32>()
+    init() {}
 }
 
-public struct RTPassParams {
-    public var traceSize = SIMD2<UInt32>()
-    public var scale = SIMD2<UInt32>(1, 1)
-    public var pixelOffset = SIMD2<UInt32>()
-    public var flags: UInt32 = 0
-    public var frame: UInt32 = 0
-    public var sampleCount: UInt32 = 0
-    public var maxDistance: Float = 100
-    public var aoRadius: Float = 1
-    public var emissiveClamp: Float = 2000
-    public var maxRadiance: Float = 10000
+internal struct RTPassParams {
+    var traceSize = SIMD2<UInt32>()
+    var scale = SIMD2<UInt32>(1, 1)
+    var pixelOffset = SIMD2<UInt32>()
+    var flags: UInt32 = 0
+    var frame: UInt32 = 0
+    var sampleCount: UInt32 = 0
+    var maxDistance: Float = 100
+    var aoRadius: Float = 1
+    var emissiveClamp: Float = 2000
+    var maxRadiance: Float = 10000
     var _pad0: UInt32 = 0, _pad1: UInt32 = 0, _pad2: UInt32 = 0
-    public var tuning = SIMD4<Float>()
-    public var tuning2 = SIMD4<Float>()
-    public init() {}
+    var tuning = SIMD4<Float>()
+    var tuning2 = SIMD4<Float>()
+    init() {}
 }
 
 /// Which render pixel of each block a reduced-resolution trace uses on a given

@@ -292,7 +292,8 @@ public final class FrameResources {
         return nil
     }
 
-    /// The pair registered with `registerHistory` or `registerPingPong`.
+    /// The pair registered with `registerHistory` or `registerPingPong`. A
+    /// missing key is a programming error and traps with the key name.
     public func pair(_ key: TextureKey) -> TexturePair {
         guard let entry = pairs[key] ?? pairAliases[key].flatMap({ pairs[$0] }) else {
             fatalError("Nightfall: '\(key)' is not a registered texture pair")
@@ -334,6 +335,9 @@ public final class FrameResources {
         return view
     }
 
+    /// The buffer for `key` (this frame's copy if it is per frame). A missing
+    /// key is a programming error and traps with the key name; use
+    /// `bufferIfPresent` for optional inputs.
     public func buffer(_ key: BufferKey) -> MTLBuffer {
         guard let entry = buffers[key] else {
             fatalError("Nightfall: frame buffer '\(key)' is not registered. Registered: \(buffers.keys.map(\.rawValue).sorted())")
