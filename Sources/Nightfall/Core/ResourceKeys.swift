@@ -29,7 +29,7 @@ public extension TextureKey {
     static let directDiffuse: TextureKey = "directDiffuse"
     /// rg11b10Float, render. Outgoing specular radiance from direct lights. DeferredLightingPass.
     static let directSpecular: TextureKey = "directSpecular"
-    /// rgba8Unorm, render. r = directional (moon) visibility, gba reserved. Cleared to 1. DeferredLightingPass (using Shadows.h).
+    /// rgba8Unorm, render. r = visibility of the directional light (sun or moon), gba reserved. Cleared to 1. DeferredLightingPass (using Shadows.h).
     static let shadowMask: TextureKey = "shadowMask"
     /// rgba16Float, render. rgb = indirect irradiance / pi, a = AO. DiffuseGIPass.
     static let giDiffuse: TextureKey = "giDiffuse"

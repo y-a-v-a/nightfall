@@ -103,14 +103,32 @@ public struct Environment: Sendable {
         public init() {}
     }
 
+    /// The one directional light that lights surfaces (deferred, forward and
+    /// ray-traced hits), casts the cascaded shadows and lights the fog with
+    /// those shadows: the sun when it is up, otherwise the moon. Worked out
+    /// each frame by `directionalLight(cameraPosition:)`.
+    public struct DirectionalLight: Equatable, Sendable {
+        public enum Source: Equatable, Sendable { case none, moon, sun }
+        public var source: Source
+        /// Unit vector pointing towards the light.
+        public var direction: SIMD3<Float>
+        /// Normalised colour; `color * illuminance` is the rgb illuminance.
+        public var color: SIMD3<Float>
+        /// Illuminance at the ground on a surface facing the light (lux).
+        public var illuminance: Float
+        /// Angular radius of the disc (radians): sets the shadow penumbra and highlight size.
+        public var angularRadius: Float
+    }
+
     public var moon = Moon()
-    /// Sun illuminance is 0 at night; kept for completeness.
-    ///
-    /// Limitation: the sun lights the sky, fog, clouds and ray-traced GI hits,
-    /// but not surfaces seen directly. Deferred and forward lighting evaluate
-    /// only the moon and the area lights, and no shadow map follows the sun.
-    /// Leave it at 0 until that exists.
+    /// Unit vector pointing towards the sun.
     public var sunDirection: SIMD3<Float> = SIMD3(0, -1, 0)
+    /// Illuminance of the sun at the top of the atmosphere (lux; the real sun
+    /// is about 128 000). 0 = no sun, as at night. The air dims and reddens it
+    /// on the way down (more so near the horizon), and it fades out as the
+    /// disc sets. Lights the sky, clouds and fog, and, while it is brighter
+    /// at the ground than the moon, surfaces and shadows too
+    /// (`directionalLight(cameraPosition:)`).
     public var sunIlluminance: Float = 0
     public var atmosphere = Atmosphere()
     public var stars = StarField()
@@ -166,7 +184,16 @@ public struct Environment: Sendable {
 
     public init() {}
 
-    func uniforms(time: Float, fogRange: Float) -> NFSceneUniforms {
+    /// The directional light seen from `cameraPosition` (the air between the
+    /// camera and the sun depends a little on the camera's altitude): the sun
+    /// while it is brighter at the ground than the moon, else the moon. Where
+    /// the two are close the light fades out and back in from the new
+    /// direction. With `sunIlluminance` 0 it is exactly the moon.
+    public func directionalLight(cameraPosition: SIMD3<Float>) -> DirectionalLight {
+        AtmosphereModel.directionalLight(environment: self, cameraPosition: cameraPosition)
+    }
+
+    func uniforms(time: Float, fogRange: Float, light: DirectionalLight) -> NFSceneUniforms {
         var u = NFSceneUniforms()
         u.moonDirection = SIMD4(simd_normalize(moon.direction), moon.illuminance)
         u.moonColor = SIMD4(moon.color, moon.phase)
@@ -180,6 +207,8 @@ public struct Environment: Sendable {
         u.wind = SIMD4(wind.direction.x, wind.direction.y, wind.speed, wind.gustiness)
         u.stars = SIMD4(stars.luminance, stars.density, stars.seed, stars.twinkle)
         u.cityEmissionBounds = SIMD4(cityEmissionBoundsMin.x, cityEmissionBoundsMin.y, cityEmissionBoundsMax.x, cityEmissionBoundsMax.y)
+        u.directionalLight = SIMD4(light.direction, light.illuminance)
+        u.directionalColor = SIMD4(light.color, light.angularRadius)
         u.cityEmissionScale = cityEmissionScale
         u.cityEmissionTexture = Int32(cityEmissionMap?.index ?? -1)
         u.moonAngularRadius = moon.angularRadius

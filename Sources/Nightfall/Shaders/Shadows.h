@@ -29,7 +29,9 @@
 // ---------------------------------------------------------------------------
 // What ShadowPass renders
 // ---------------------------------------------------------------------------
-// Moon: NFShadowData.cascadeCount cascades fitted to slices of the view
+// Moon: the directional light, i.e. the sun when it is up, else the moon
+// (Environment.directionalLight; "moon" in the names below means this light).
+// NFShadowData.cascadeCount cascades fitted to slices of the view
 // frustum, each a bounding sphere of its slice so its size does not change
 // as the camera turns, with the origin snapped to whole texels so edges do
 // not shimmer as the camera moves. Reverse-Z orthographic.

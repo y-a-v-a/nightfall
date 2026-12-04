@@ -1,7 +1,9 @@
 // DeferredLighting.metal — DeferredLightingPass. Stage 2 of the article.
 //
-// Per opaque pixel: the moon (a directional light with the moon's angular
-// size, cascaded PCSS shadows) plus every area light listed in the pixel's
+// Per opaque pixel: the directional light (the sun when it is up, else the
+// moon: Environment.directionalLight; "moon" in the names below means this
+// light), with its angular size and cascaded PCSS shadows, plus every area
+// light listed in the pixel's
 // cluster, each evaluated with linearly transformed cosines (AreaLights.h),
 // unshadowed, then multiplied by its own visibility (Shadows.h), which may be
 // tinted by coloured glass.
@@ -10,7 +12,7 @@
 //          environment, lightingResources (LTC tables, light textures,
 //          clusters, shadow maps)
 // Outputs: directDiffuse (diffuse radiance, albedo applied), directSpecular,
-//          shadowMask (r = moon visibility; for tinted light, its luminance)
+//          shadowMask (r = directional light visibility; for tinted light, its luminance)
 //
 // Also here: a Monte Carlo reference that integrates the same lights by
 // sampling their surfaces (for checking the LTC fits), and the kernels that

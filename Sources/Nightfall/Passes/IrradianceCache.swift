@@ -218,6 +218,8 @@ final class IrradianceCache {
         }
         let m = scene.environment.moon
         v += [m.illuminance, m.direction.x, m.direction.y, m.direction.z]
+        let sun = scene.environment.sunDirection
+        v += [scene.environment.sunIlluminance, sun.x, sun.y, sun.z]
         v += [scene.environment.ambient.x, scene.environment.ambient.y, scene.environment.ambient.z]
         return v
     }

@@ -271,8 +271,9 @@ public final class SceneGPU {
     /// Uploads per-frame data for `slot` and refits the TLAS. Called by SceneUpdatePass.
     /// `fogRange` is the froxel range (`settings.volumetrics.froxelRange`), stored in
     /// `NFSceneUniforms.fogAlbedo.w` for passes that apply the fog (Fog.h).
+    /// `cameraPosition` picks the directional light (`Environment.directionalLight`).
     public func update(scene: Scene, slot: Int, time: Float, fogRange: Float = 160,
-                       commandBuffer: MTLCommandBuffer) throws {
+                       cameraPosition: SIMD3<Float> = .zero, commandBuffer: MTLCommandBuffer) throws {
         frameSlot = slot
         guard scene.instances.count == instanceCount else {
             throw NightfallError.invalidScene("instance count changed from \(instanceCount) to \(scene.instances.count) without a re-upload")
@@ -339,7 +340,8 @@ public final class SceneGPU {
         for (i, l) in scene.areaLights.enumerated() { lights[i] = l.gpu }
 
         // Scene uniforms.
-        var u = scene.environment.uniforms(time: time, fogRange: fogRange)
+        let light = scene.environment.directionalLight(cameraPosition: cameraPosition)
+        var u = scene.environment.uniforms(time: time, fogRange: fogRange, light: light)
         u.areaLightCount = UInt32(areaLightCount)
         u.distantLightCount = UInt32(distantLightCount)
         u.distantLightTileCount = UInt32(distantLightTiles.count)
@@ -347,7 +349,8 @@ public final class SceneGPU {
         u.materialCount = UInt32(materials.count)
         u.waterSurfaceCount = UInt32(waterSurfaceCount)
         u.textureCount = UInt32(textures.count)
-        u.flags = hasRayTracing ? (hasCutouts ? 3 : 1) : 0   // NF_SCENE_FLAG_RAY_TRACING | NF_SCENE_FLAG_CUTOUTS
+        // NF_SCENE_FLAG_RAY_TRACING, NF_SCENE_FLAG_CUTOUTS, NF_SCENE_FLAG_SUN_KEY
+        u.flags = (hasRayTracing ? 1 : 0) | (hasRayTracing && hasCutouts ? 2 : 0) | (light.source == .sun ? 4 : 0)
         uniformBuffers[slot].contents().storeBytes(of: u, as: NFSceneUniforms.self)
 
         // Argument buffer.

@@ -191,6 +191,8 @@ public struct NFSceneUniforms {
     public var wind = SIMD4<Float>(repeating: 0)
     public var stars = SIMD4<Float>(repeating: 0)
     public var cityEmissionBounds = SIMD4<Float>(repeating: 0)
+    public var directionalLight = SIMD4<Float>(0, 1, 0, 0)
+    public var directionalColor = SIMD4<Float>(1, 1, 1, 0)
     public var cityEmissionScale: Float = 0
     public var cityEmissionTexture: Int32 = -1
     public var moonAngularRadius: Float = 0

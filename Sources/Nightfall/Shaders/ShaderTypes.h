@@ -82,6 +82,7 @@ enum NFBufferIndex {
 // NFSceneUniforms.flags
 #define NF_SCENE_FLAG_RAY_TRACING 1u   // the acceleration structure is bound
 #define NF_SCENE_FLAG_CUTOUTS     2u   // some ray-traced instance has NF_RT_MASK_CUTOUT
+#define NF_SCENE_FLAG_SUN_KEY     4u   // the directional light (directionalLight) is the sun, not the moon
 
 // Shading model ids, stored in gbufferAlbedo.a as id / 255.
 enum NFShadingModel {
@@ -294,7 +295,7 @@ typedef struct NFWaterSurface {
 typedef struct NFSceneUniforms {
     simd_float4 moonDirection;      // xyz unit vector towards the moon, w = illuminance at ground (lux)
     simd_float4 moonColor;          // rgb normalised colour, w = phase [0 new, 1 full]
-    simd_float4 sunDirection;       // xyz towards the sun, w = illuminance (lux), 0 at night
+    simd_float4 sunDirection;       // xyz towards the sun, w = illuminance at the top of the atmosphere (lux), 0 = no sun
     simd_float4 skyGlow;            // rgb horizon luminance of urban sky glow (nits), w = falloff exponent
     simd_float4 ambient;            // rgb = ambient irradiance / pi (what a white Lambertian reflects), w = 0. Fallback for GI misses, glass and water.
     simd_float4 fogParams;          // x density at base height (1/m), y height falloff (1/m), z base height (m), w phase g
@@ -304,6 +305,11 @@ typedef struct NFSceneUniforms {
     simd_float4 wind;               // xy direction in world XZ, z speed (m/s), w gustiness
     simd_float4 stars;              // x luminance scale (nits), y density, z seed, w twinkle amount
     simd_float4 cityEmissionBounds; // xy = world XZ min, zw = world XZ max of the city emission map
+    // The one directional light that lights surfaces and casts the cascaded
+    // shadows: the sun when it is up, else the moon (Environment.directionalLight).
+    // At night it equals the moon fields above exactly.
+    simd_float4 directionalLight;   // xyz unit vector towards it, w = illuminance at the ground (lux), 0 = none
+    simd_float4 directionalColor;   // rgb normalised colour, w = angular radius (radians)
     float cityEmissionScale;        // nits per unit of the emission map
     int32_t cityEmissionTexture;    // scene texture table index, -1 = none
     float moonAngularRadius;        // radians

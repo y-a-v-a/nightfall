@@ -468,27 +468,30 @@ inline NFLightSample nf_eval_area_light_ltc(constant NFLightingResources& R, NFL
     return out;
 }
 
-// MARK: - Moon (directional light with an angular size)
+// MARK: - The directional light (sun or moon, with an angular size)
 
-// Moon light reflected towards V, before visibility. The moon is a disc of
-// angular radius su.moonAngularRadius and illuminance su.moonDirection.w (lux).
-// Specular uses the closest direction inside the disc to the mirror
-// direction, with the GGX lobe widened by the disc and renormalised, so
-// highlights on glossy floors have the moon's real size.
+// The directional light reflected towards V, before visibility. It is the sun
+// when it is up, else the moon (su.directionalLight, Environment.directionalLight);
+// the "moon" in this function's name and in the Shadows.h cascade helpers
+// means that light. It is a disc of angular radius su.directionalColor.w and
+// illuminance su.directionalLight.w (lux). Specular uses the closest
+// direction inside the disc to the mirror direction, with the GGX lobe
+// widened by the disc and renormalised, so highlights on glossy floors have
+// the light's real size.
 inline NFLightSample nf_eval_moon(constant NFSceneUniforms& su, float3 N, float3 V,
                                   float3 diffuseColor, float3 f0, float roughness) {
     NFLightSample out;
     out.diffuse = 0.0f;
     out.specular = 0.0f;
-    float E = su.moonDirection.w;
+    float E = su.directionalLight.w;
     if (E <= 0.0f) return out;
-    float3 L = su.moonDirection.xyz;
-    float sinR = sin(su.moonAngularRadius), cosR = cos(su.moonAngularRadius);
+    float3 L = su.directionalLight.xyz;
+    float sinR = sin(su.directionalColor.w), cosR = cos(su.directionalColor.w);
     // Disc partly below the horizon: smooth cosine over the disc's extent.
     float NdotL = dot(N, L);
     float NdotLs = NdotL > sinR ? NdotL : (NdotL > -sinR ? (NdotL + sinR) * (NdotL + sinR) / (4.0f * sinR) : 0.0f);
     if (NdotLs <= 0.0f) return out;
-    float3 Ec = su.moonColor.rgb * E;
+    float3 Ec = su.directionalColor.rgb * E;
     out.diffuse = nf_diffuse_brdf(diffuseColor) * Ec * NdotLs;
 
     float3 Rr = reflect(-V, N);
