@@ -43,7 +43,7 @@ public final class TemporalResolvePass: RenderPass {
         var minBlend: Float
         var antiFlicker: Float
         var historyValid: Float
-        var sharpness: Float
+        var litBase: Float
     }
 
     private let resolve: ComputeKernel
@@ -143,10 +143,11 @@ public final class TemporalResolvePass: RenderPass {
                       sizes: SIMD4(Float(r.x), Float(r.y), Float(o.x), Float(o.y)),
                       minBlend: u.taaMinBlend, antiFlicker: u.taaAntiFlicker,
                       historyValid: frame.historyInvalid || !frame.resources.isHistoryValid(.resolved) ? 0 : 1,
-                      sharpness: u.sharpness)
+                      litBase: 0)
     }
 
     public func execute(frame: FrameContext) throws {
+        frame.resources.setExternal(DistantLightsPass.litBaseMarker, nil)
         try applyFarExposure(frame: frame)
         let mode = frame.settings.upscaling.mode
         if mode == .native {
@@ -185,13 +186,17 @@ public final class TemporalResolvePass: RenderPass {
     private func encodeTAA(frame: FrameContext) throws {
         let r = frame.resources
         let out = r.texture(.resolved)
-        let p = params(frame)
+        var p = params(frame)
+        // The city lights will be drawn onto a copy of the result: write it here, in the same pass.
+        let litBase = DistantLightsPass.litBaseTarget(frame)
+        p.litBase = litBase != nil ? 1 : 0
         try resolve.dispatch(frame, width: out.width, height: out.height) { enc in
             enc.setTextures([r.texture(.sceneColor), r.texture(.velocity), r.texture(.depth), r.texture(.sceneColorHistory),
-                             r.texture(Self.prevDepthKey), out], startingAt: 0)
+                             r.texture(Self.prevDepthKey), out, litBase ?? out], startingAt: 0)
             enc.setBuffer(r.buffer(.exposure), offset: 0, index: NFBufferIndex.pass)
             enc.setValue(p, index: NFBufferIndex.pass + 1)
         }
+        if let litBase { r.setExternal(DistantLightsPass.litBaseMarker, litBase) }
         // Keep this frame's linear depth (its valid region) for next frame's disocclusion test.
         let valid = frame.renderSize
         let blit = try frame.makeBlitEncoder("prevDepth")
@@ -240,6 +245,7 @@ public final class TemporalResolvePass: RenderPass {
 
     /// Bilinear upscale of sceneColor into resolved (also the `.native` path); postColor aliases it.
     public func writeNeutral(frame: FrameContext) throws {
+        frame.resources.setExternal(DistantLightsPass.litBaseMarker, nil)
         try applyFarExposure(frame: frame)
         let r = frame.resources
         let target = r.texture(.resolved)

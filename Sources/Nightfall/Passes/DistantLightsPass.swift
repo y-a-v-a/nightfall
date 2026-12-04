@@ -33,12 +33,14 @@ import simd
 ///      brighter by count/N, and the last one fades with the fractional part,
 ///      so the total energy is exact and nothing pops.
 ///   2. Draw one point sprite per kept light (vertex pulling, instanced 32-light
-///      chunks, indirect draw) into an output-size target, dimmed by the haze
-///      between the camera and the light's tile, from the fog's own medium in
-///      closed form (Atmosphere.h `atmo_view_transmittance`, once per tile).
-///      A light brighter than one 16-bit float pixel can hold (`peakRadiance`)
-///      gets a wider footprint, so its energy never depends on where it sits
-///      inside a pixel.
+///      chunks, indirect draw) onto `lit`, a copy of `resolved` that the
+///      temporal resolve writes in its own pass (alpha 0). The point shader adds
+///      to the pixel itself (it reads it from tile memory) and keeps the sum under
+///      what a 16-bit float holds. Each light is dimmed by the haze between the
+///      camera and the light's tile, from the fog's own medium in closed form
+///      (Atmosphere.h `atmo_view_transmittance`, once per tile). A light brighter
+///      than one 16-bit float pixel can hold (`peakRadiance`) gets a wider
+///      footprint, so its energy never depends on where it sits inside a pixel.
 ///   2b. Diffraction stars (`GlareModel`): the vertex stage of step 2 lists
 ///      every light whose spikes would be visible at this exposure (longer than
 ///      `post.starMinimumLength`), and one thin quad per spike line is drawn for
@@ -49,12 +51,15 @@ import simd
 ///   3. The haze aureole: the light each beam scatters forward into a small cone
 ///      around the light (fog albedo × the fog phase function's share of that
 ///      cone; the fog owns everything scattered at larger angles), plus the
-///      optional artistic `haloStrength`, drawn as a soft glow at quarter size.
-///   4. lit = resolved + lights, in the pass's own texture, and `resolved` (and
-///      `postColor` when it aliases it) point to `lit` for the rest of the frame.
-///      The temporal history keeps the clean `resolved`, so the lights are never
-///      fed back into TAA. `DistantLightsPanoramaPass` clears the override early
-///      in the next frame, before the temporal resolve.
+///      optional artistic `haloStrength`. The points add its luminance into
+///      `lit`'s alpha; it is downsampled to quarter size, blurred, and added by
+///      OutputPass (`aureoleForOutput`) as it reads the picture.
+///   4. `resolved` (and `postColor` when it aliases it) point to `lit` for the
+///      rest of the frame. The temporal history keeps the clean `resolved`, so
+///      the lights are never fed back into TAA. `DistantLightsPanoramaPass` clears
+///      the override early in the next frame, before the temporal resolve.
+///      There is no separate pass to combine the layers: one cost about 1 ms of
+///      the frame at any render scale.
 ///   5. The same lights, thinned for a 2048×1024 panorama around the camera
 ///      (`distantLightsPanorama`), for reflections that leave the screen. It is
 ///      rebuilt only when the camera has moved more than `panoramaRebuildDistance`,
@@ -66,9 +71,10 @@ import simd
 /// never drops below about one output pixel, twinkle is slow (about 0.4–3 Hz)
 /// and thinning changes smoothly with distance.
 ///
-/// Inputs:  scene distantLights + distantLightTiles, depth, resolved, environment.
+/// Inputs:  scene distantLights + distantLightTiles, depth, resolved, `lit` (from the
+///          temporal resolve), environment.
 /// Outputs: resolved (overridden by `distantLights.lit` for the rest of the
-///          frame), distantLightsPanorama.
+///          frame), the aureole for OutputPass, distantLightsPanorama.
 public final class DistantLightsPass: RenderPass {
     public let name = "DistantLights"
     public var isEnabled = true
@@ -115,7 +121,8 @@ public final class DistantLightsPass: RenderPass {
     private let starBuffer: MTLBuffer
     private let haloDownsample: ComputeKernel
     private let panoramaPipeline: MTLRenderPipelineState
-    private let composite: FullscreenPass
+    private let copyBase: ComputeKernel
+    private let copyBack: ComputeKernel
     private let args: MTLBuffer
 
     private var tileCapacity = 0
@@ -133,10 +140,22 @@ public final class DistantLightsPass: RenderPass {
     /// This frame's mirror planes (`DLMirrors`), set by `prepare`; count 0 = no mirrored draw.
     private var mirrors = DLMirrors()
 
-    static let directKey: TextureKey = "distantLights.direct"
     static let haloKey: TextureKey = "distantLights.halo"
     static let haloTempKey: TextureKey = "distantLights.haloTemp"
     static let litKey: TextureKey = "distantLights.lit"
+    /// Set (to `lit`) by the temporal resolve in a frame where it wrote `lit` = resolved itself.
+    /// Never registered: a per-frame flag that the temporal resolve clears at the start of each frame.
+    static let litBaseMarker: TextureKey = "distantLights.litBaseWritten"
+    /// Set (to the blurred aureole) in a frame whose aureole OutputPass should add; cleared before
+    /// the next frame's temporal resolve. Never registered.
+    static let aureoleForOutput: TextureKey = "distantLights.aureoleForOutput"
+
+    /// The texture the temporal resolve should also write its result into (alpha 0), so the lights
+    /// can be drawn straight onto it; nil when the lights will not run this frame.
+    static func litBaseTarget(_ frame: FrameContext) -> MTLTexture? {
+        guard frame.settings.distantLights.enabled, frame.scene.distantLightTiles.count > 0 else { return nil }
+        return frame.resources.textureIfPresent(litKey)
+    }
     static let panoramaBuildKey: TextureKey = "distantLights.panoramaBuild"
 
     /// Panorama schedule.
@@ -158,22 +177,24 @@ public final class DistantLightsPass: RenderPass {
         reset = try ComputeKernel(context, file: file, function: "dl_reset")
         cull = try ComputeKernel(context, file: file, function: "dl_cull_tiles")
         haloBlur = try ComputeKernel(context, file: file, function: "dl_halo_blur")
-        func points(_ vertex: String, _ fragment: String) throws -> MTLRenderPipelineState {
+        // The view, mirror and star fragments add to the pixel themselves (they read it from tile
+        // memory and clamp the sum), so their pipelines do not blend.
+        func points(_ vertex: String, _ fragment: String, _ blending: BlendMode) throws -> MTLRenderPipelineState {
             try context.shaders.renderPipeline(RenderPipelineDescription(
-                file: file, vertex: vertex, fragment: fragment, colorFormats: [.rgba16Float], blending: [.additive],
+                file: file, vertex: vertex, fragment: fragment, colorFormats: [.rgba16Float], blending: [blending],
                 topology: .point, label: "DistantLights.\(vertex)"))
         }
-        viewPipeline = try points("dl_view_vertex", "dl_point_fragment")
-        mirrorPipeline = try points("dl_mirror_vertex", "dl_point_fragment")
+        viewPipeline = try points("dl_view_vertex", "dl_point_fragment", .opaque)
+        mirrorPipeline = try points("dl_mirror_vertex", "dl_point_fragment", .opaque)
         starPipeline = try context.shaders.renderPipeline(RenderPipelineDescription(
             file: file, vertex: "dl_star_vertex", fragment: "dl_star_fragment", colorFormats: [.rgba16Float],
-            blending: [.additive], topology: .triangle, label: "DistantLights.stars"))
+            blending: [.opaque], topology: .triangle, label: "DistantLights.stars"))
         starBuffer = try context.makeBuffer(length: Self.starCapacity * 32, label: "DistantLights.stars",
                                             options: .storageModePrivate)
         haloDownsample = try ComputeKernel(context, file: file, function: "dl_halo_downsample")
-        panoramaPipeline = try points("dl_panorama_vertex", "dl_panorama_fragment")
-        composite = try FullscreenPass(context, file: file, fragment: "dl_composite", blending: [.opaque],
-                                       prewarm: [.rgba16Float])
+        panoramaPipeline = try points("dl_panorama_vertex", "dl_panorama_fragment", .additive)
+        copyBase = try ComputeKernel(context, file: file, function: "dl_copy_base")
+        copyBack = try ComputeKernel(context, file: file, function: "dl_copy_back")
         // Shared so `statistics` can read a recent frame's counts on the CPU. Layout: DL_ARG_* in DistantLights.metal.
         args = try context.makeBuffer(length: 24 * 4, label: "DistantLights.args", options: .storageModeShared)
     }
@@ -182,7 +203,6 @@ public final class DistantLightsPass: RenderPass {
         let p = Self.panoramaSize
         try resources.register(.distantLightsPanorama, TextureSpec(.rgba16Float, .fixed(width: p.x, height: p.y)))
         try resources.register(Self.panoramaBuildKey, TextureSpec(.rgba16Float, .fixed(width: p.x, height: p.y)))
-        try resources.register(Self.directKey, TextureSpec(.rgba16Float, .output()))
         try resources.register(Self.litKey, TextureSpec(.rgba16Float, .output()))
         try resources.register(Self.haloKey, TextureSpec(.rgba16Float, .output(Self.haloScale)))
         try resources.register(Self.haloTempKey, TextureSpec(.rgba16Float, .output(Self.haloScale)))
@@ -224,6 +244,7 @@ public final class DistantLightsPass: RenderPass {
 
     /// Points `resolved` back at the temporal pass's own texture. Must run before the temporal resolve.
     func clearOverride(frame: FrameContext) {
+        frame.resources.setExternal(Self.aureoleForOutput, nil)
         guard resolvedOverridden else { return }
         frame.resources.setExternal(.resolved, nil)
         resolvedOverridden = false
@@ -356,33 +377,29 @@ public final class DistantLightsPass: RenderPass {
         let halo = r.texture(Self.haloKey), haloTemp = r.texture(Self.haloTempKey)
         let p = preparedParams
 
-        // 2. Points into the pass's own target (rgb = radiance, a = aureole luminance). The vertex stage
-        //    also lists the lights bright enough for a diffraction star, which are drawn next.
-        //    The lights seen in flat glass are drawn in the same render pass (one load and store of `direct`).
-        let direct = r.texture(Self.directKey)
+        // 2. Points onto `lit`, a copy of resolved (rgb = radiance added, a = aureole luminance, starting
+        //    at 0). The temporal resolve normally wrote that copy in its own pass; otherwise copy it here.
+        //    The vertex stage also lists the lights bright enough for a diffraction star, which are drawn
+        //    in step 4. The lights seen in flat glass are drawn in the same render pass.
+        let resolved = r.texture(.resolved)
+        let lit = r.texture(Self.litKey)
+        if r.textureIfPresent(Self.litBaseMarker) !== lit {
+            try copyBase.dispatch(frame, width: lit.width, height: lit.height, label: "litBase") { e in
+                e.setTextures([resolved, lit], startingAt: 0)
+            }
+        }
+        r.setExternal(Self.litBaseMarker, nil)
         var draws = [PointDraw(pipeline: viewPipeline, work: viewWork, tileInfo: viewTileInfo, argsOffset: 0)]
         if mirrors.count.x > 0, let mirrorWork, let mirrorTileInfo {
             draws.append(PointDraw(pipeline: mirrorPipeline, work: mirrorWork, tileInfo: mirrorTileInfo, argsOffset: 16 * 4))
         }
-        try drawPoints(frame, draws: draws, target: direct, load: .clear, params: p, label: "view")
-        if p.star.w > 0 {
-            let rp = MTLRenderPassDescriptor()
-            rp.colorAttachments[0].texture = direct
-            rp.colorAttachments[0].loadAction = .load
-            rp.colorAttachments[0].storeAction = .store
-            let enc = try frame.makeRenderEncoder(rp, "stars")
-            enc.setRenderPipelineState(starPipeline)
-            frame.bindCommon(enc)
-            enc.setVertexValue(p, index: NFBufferIndex.pass)
-            enc.setVertexBuffer(starBuffer, offset: 0, index: NFBufferIndex.pass + 1)
-            enc.drawPrimitives(type: .triangle, indirectBuffer: args, indirectBufferOffset: 12 * 4)
-            enc.endEncoding()
-        }
+        try drawPoints(frame, draws: draws, target: lit, load: .load, params: p, label: "view")
 
         // 3. Aureole: the light the haze scatters forward around each light, downsampled and blurred.
-        if p.misc.w + p.halo.w > 0 {
+        let aureole = p.misc.w + p.halo.w > 0
+        if aureole {
             try haloDownsample.dispatch(frame, width: halo.width, height: halo.height, label: "haloDownsample") { e in
-                e.setTextures([direct, halo], startingAt: 0)
+                e.setTextures([lit, halo, resolved], startingAt: 0)
             }
             for (axis, src, dst) in [(SIMD2<UInt32>(1, 0), halo, haloTemp), (SIMD2<UInt32>(0, 1), haloTemp, halo)] {
                 try haloBlur.dispatch(frame, width: halo.width, height: halo.height, label: "haloBlur") { e in
@@ -393,13 +410,22 @@ public final class DistantLightsPass: RenderPass {
             }
         }
 
-        // 4. lit = resolved + direct + aureole; downstream passes read lit as `resolved`.
-        let resolved = r.texture(.resolved)
-        let lit = r.texture(Self.litKey)
-        try composite.draw(frame, to: [lit], load: .dontCare, label: "composite") { e in
-            e.setFragmentTextures([direct, halo, resolved], startingAt: 0)
-            e.setFragmentValue(p, index: NFBufferIndex.pass)
+        // 4. Diffraction stars, onto lit. Downstream passes read lit as `resolved`. OutputPass adds the
+        //    blurred aureole as it reads the picture: a full-size pass of its own here cost 0.75 ms.
+        if p.star.w > 0 {
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = lit
+            rp.colorAttachments[0].loadAction = .load
+            rp.colorAttachments[0].storeAction = .store
+            let enc = try frame.makeRenderEncoder(rp, "stars")
+            enc.setRenderPipelineState(starPipeline)
+            frame.bindCommon(enc)
+            enc.setVertexValue(p, index: NFBufferIndex.pass)
+            enc.setVertexBuffer(starBuffer, offset: 0, index: NFBufferIndex.pass + 1)
+            enc.drawPrimitives(type: .triangle, indirectBuffer: args, indirectBufferOffset: 12 * 4)
+            enc.endEncoding()
         }
+        r.setExternal(Self.aureoleForOutput, aureole ? halo : nil)
         if preparedEarly {
             let postAliasesResolved = r.textureIfPresent(.postColor) === resolved
             r.setExternal(.resolved, lit)
@@ -408,10 +434,11 @@ public final class DistantLightsPass: RenderPass {
         } else {
             // No DistantLightsPanoramaPass in the pass list to undo an override before the next
             // temporal resolve: copy the lit image into `resolved` (the lights then also enter
-            // the TAA history, which the default pass list avoids).
-            let blit = try frame.makeBlitEncoder("litCopy")
-            blit.copy(from: lit, to: resolved)
-            blit.endEncoding()
+            // the TAA history, which the default pass list avoids). Colour only: resolved's alpha is
+            // the history's sample weight, lit's is the aureole.
+            try copyBack.dispatch(frame, width: lit.width, height: lit.height, label: "litCopy") { e in
+                e.setTextures([lit, resolved], startingAt: 0)
+            }
         }
     }
 
@@ -470,6 +497,7 @@ public final class DistantLightsPass: RenderPass {
     }
 
     public func writeNeutral(frame: FrameContext) throws {
+        frame.resources.setExternal(Self.aureoleForOutput, nil)
         guard preparedFrame != frame.frameIndex else { return }
         preparedFrame = frame.frameIndex
         pano = PanoramaState()

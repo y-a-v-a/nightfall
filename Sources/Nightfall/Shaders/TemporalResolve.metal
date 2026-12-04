@@ -9,7 +9,8 @@
 //          frame.prevRenderSize), exposure buffer (last frame's value).
 //          Render-size inputs are read only inside renderSize.
 // Outputs: resolved (output size; rgb colour, a = sample weight). Sharpening
-//          is done by OutputPass on the display path.
+//          is done by OutputPass on the display path. When the city lights
+//          run, the same colour (alpha 0) also goes to distantLights.lit.
 //
 // How a pixel of the output is made:
 //   1. Find the render pixel closest to the output pixel centre, taking the
@@ -40,7 +41,7 @@ struct TAAParams {
     float minBlend;       // smallest current-frame weight fraction
     float antiFlicker;    // clip-box widening for trusted pixels
     float historyValid;   // 0 on the first frame / after a cut
-    float sharpness;      // unused here (OutputPass sharpens)
+    float litBase;        // 1: also write the result, alpha 0, into litBase (DistantLightsPass draws onto it)
 };
 
 constant float2 kOffsets[9] = {
@@ -59,6 +60,7 @@ kernel void taa_resolve(texture2d<float> sceneColor [[texture(0)]],
                         texture2d<float> history [[texture(3)]],
                         texture2d<float> prevLinearDepth [[texture(4)]],
                         texture2d<float, access::write> resolved [[texture(5)]],
+                        texture2d<float, access::write> litBase [[texture(6)]],
                         constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                         constant NFExposure& exposureData [[buffer(NFBufferIndexPass)]],
                         constant TAAParams& p [[buffer(NFBufferIndexPass + 1)]],
@@ -205,7 +207,11 @@ kernel void taa_resolve(texture2d<float> sceneColor [[texture(0)]],
         outC = (currentC * a + keptC * b) / max(a + b, 1e-6f);
         outWeight = min(histWeight + curWeight, maxWeight);
     }
-    resolved.write(float4(nf_sanitize(outC), outWeight), gid);
+    float3 result = nf_sanitize(outC);
+    resolved.write(float4(result, outWeight), gid);
+    // A second copy for the city lights to be drawn onto, so the history above stays without them.
+    // Alpha 0: the lights add their aureole luminance there.
+    if (p.litBase > 0.5f) litBase.write(float4(result, 0.0f), gid);
 }
 
 // Double exposure, before the temporal resolve: each render pixel of sceneColor gets the gain of

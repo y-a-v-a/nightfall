@@ -44,8 +44,8 @@ final class DistantLightStabilityTests: XCTestCase {
             try renderer.render(scene: scene, camera: camera, to: target)
             guard frame >= settle else { continue }
             renderer.waitUntilIdle()
-            let direct = renderer.resources.texture(DistantLightsPass.directKey)
-            totals.append(try luminanceSum(direct, context: context))
+            let image = try distantLightsImage(renderer, context: context)
+            totals.append(image.pixels.reduce(0.0) { $0 + Double(0.2126 * $1.x + 0.7152 * $1.y + 0.0722 * $1.z) })
         }
         return totals
     }
@@ -59,23 +59,5 @@ final class DistantLightStabilityTests: XCTestCase {
         for i in 1..<totals.count { worst = max(worst, abs(totals[i] - totals[i - 1]) / mean) }
         print("distant lights on the ground: worst frame-to-frame change \(worst * 100) %")
         XCTAssertLessThan(worst, 0.01, "the lights' total brightness changes from frame to frame")
-    }
-
-    private func luminanceSum(_ texture: MTLTexture, context: RenderContext) throws -> Double {
-        let w = texture.width, h = texture.height, rowBytes = w * 8
-        let buffer = try context.makeBuffer(length: rowBytes * h, label: "readback")
-        let cb = try context.makeCommandBuffer(label: "readback")
-        let blit = try XCTUnwrap(cb.makeBlitCommandEncoder())
-        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(), sourceSize: MTLSize(width: w, height: h, depth: 1),
-                  to: buffer, destinationOffset: 0, destinationBytesPerRow: rowBytes, destinationBytesPerImage: rowBytes * h)
-        blit.endEncoding()
-        cb.commit()
-        cb.waitUntilCompleted()
-        let p = buffer.contents().bindMemory(to: Float16.self, capacity: w * h * 4)
-        var sum = 0.0
-        for i in 0..<(w * h) {
-            sum += Double(0.2126 * Float(p[4 * i]) + 0.7152 * Float(p[4 * i + 1]) + 0.0722 * Float(p[4 * i + 2]))
-        }
-        return sum
     }
 }

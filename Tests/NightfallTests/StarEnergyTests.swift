@@ -31,20 +31,20 @@ final class StarEnergyTests: XCTestCase {
         let target = try ImageExport.makeTarget(context: context, width: Self.size.x, height: Self.size.y)
         for _ in 0..<4 { try renderer.render(scene: scene, camera: camera, to: target) }
         renderer.waitUntilIdle()
-        let direct = renderer.resources.texture(DistantLightsPass.directKey)
-        let values = try readRGBA16(direct, context: context)
-        let centre = SIMD2<Float>(Float(direct.width), Float(direct.height)) * 0.5
+        let image = try distantLightsImage(renderer, context: context)
+        let centre = SIMD2<Float>(Float(image.width), Float(image.height)) * 0.5
         var total = 0.0, outside = 0.0, peak = 0.0
-        var lum = [Double](repeating: 0, count: values.count)
-        for (i, v) in values.enumerated() {
-            lum[i] = Double(0.2126 * v.x + 0.7152 * v.y + 0.0722 * v.z)
+        var lum = [Double](repeating: 0, count: image.pixels.count)
+        for (i, v) in image.pixels.enumerated() {
+            let y = 0.2126 * v.x + 0.7152 * v.y + 0.0722 * v.z
+            lum[i] = Double(y)
             total += lum[i]
             peak = max(peak, lum[i])
         }
         var far = 0
-        for y in 0..<direct.height {
-            for x in 0..<direct.width {
-                let l = lum[y * direct.width + x]
+        for y in 0..<image.height {
+            for x in 0..<image.width {
+                let l = lum[y * image.width + x]
                 let d = simd_distance(SIMD2(Float(x) + 0.5, Float(y) + 0.5), centre)
                 if d > 4 { outside += l }
                 if d > 12 && l > 1e-6 * peak { far += 1 }
@@ -71,19 +71,5 @@ final class StarEnergyTests: XCTestCase {
             // 200 times the physical strength: the spikes take at most about half the light.
             XCTAssertLessThan(capped.outside / capped.total, 0.55)
         }
-    }
-
-    private func readRGBA16(_ texture: MTLTexture, context: RenderContext) throws -> [SIMD4<Float>] {
-        let w = texture.width, h = texture.height, rowBytes = w * 8
-        let buffer = try context.makeBuffer(length: rowBytes * h, label: "readback")
-        let cb = try context.makeCommandBuffer(label: "readback")
-        let blit = try XCTUnwrap(cb.makeBlitCommandEncoder())
-        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(), sourceSize: MTLSize(width: w, height: h, depth: 1),
-                  to: buffer, destinationOffset: 0, destinationBytesPerRow: rowBytes, destinationBytesPerImage: rowBytes * h)
-        blit.endEncoding()
-        cb.commit()
-        cb.waitUntilCompleted()
-        let p = buffer.contents().bindMemory(to: Float16.self, capacity: w * h * 4)
-        return (0..<(w * h)).map { SIMD4(Float(p[$0 * 4]), Float(p[$0 * 4 + 1]), Float(p[$0 * 4 + 2]), Float(p[$0 * 4 + 3])) }
     }
 }

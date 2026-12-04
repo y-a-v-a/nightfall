@@ -144,6 +144,8 @@ public final class OutputPass: RenderPass {
         if edr { flags |= 16 }
         if post.gradeIntensity > 0 { flags |= 32 }
         if post.chromaticAberration != 0 || post.distortion != 0 { flags |= 64 }
+        let aureole = frame.resources.textureIfPresent(DistantLightsPass.aureoleForOutput)
+        if aureole != nil { flags |= 128 }
         let headroom = edr ? max(post.edrHeadroom, 1) : 1
         let curve = toneCurve(post, headroom: post.toneMapper == .aces ? 1 : headroom)
         let wb = ColorGrading.whiteBalanceMatrix(kelvin: post.whiteBalance, tint: post.whiteBalanceTint).transpose
@@ -180,7 +182,7 @@ public final class OutputPass: RenderPass {
                 r.texture(.gbufferAlbedo), r.texture(.gbufferNormal), r.texture(.gbufferMaterial), r.texture(.gbufferEmissive),
                 r.texture(.velocity), r.texture(.linearDepthPyramid), r.texture(.directDiffuse), r.texture(.directSpecular),
                 r.texture(.giDiffuse), r.texture(.reflections), r.texture(.shadowMask), r.texture(.debug), r.texture(.sceneColor),
-                bakedTexture,
+                bakedTexture, aureole ?? r.texture(.debug),
             ], startingAt: 0)
         }
     }

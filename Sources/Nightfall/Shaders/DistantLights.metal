@@ -23,8 +23,8 @@
 //                       twinkle/flicker, 2x2 depth test, fog
 //   dl_point_fragment   the light's Gaussian integrated over each pixel's
 //                       square (weights sum to exactly 1 at any sub-pixel
-//                       position and width) / pixel solid angle, added into
-//                       the pass's `direct` target; alpha carries the
+//                       position and width) / pixel solid angle, added onto
+//                       `lit` (a copy of resolved); alpha carries the
 //                       luminance of the haze aureole around each light
 //   dl_star_*           the diffraction star of each light bright enough to
 //                       show one (GlareModel.swift): dl_view_vertex appends
@@ -33,7 +33,7 @@
 //                       fall like 1/r^2, are stronger in red than in blue,
 //                       and take their light from the light's core
 //   dl_halo_*           the aureole: 4x4 downsample, separable blur
-//   dl_composite        lit = resolved + direct + aureole
+//   (the blurred aureole is added by OutputPass, see DistantLightsPass)
 //   dl_panorama_vertex  the same lights, thinned for a 2048x1024
 //                       equirectangular map around the camera, read by water
 //                       and glass when a reflection leaves the screen. Built
@@ -484,8 +484,8 @@ inline float dl_visibility_history(device uint* history, uint index, float3 v, c
     return result;
 }
 
-// One point per light, vertex-pulled from the chunk list. Writes into the pass's own
-// `direct` target: rgb = radiance, a = luminance of the haze-scattered (halo) light.
+// One point per light, vertex-pulled from the chunk list. Added onto `lit` (a copy of resolved
+// whose alpha starts at 0): rgb = radiance, a = luminance of the haze-scattered (halo) light.
 vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                               constant DLParams& p [[buffer(NFBufferIndexPass)]],
                               device const uint2* work [[buffer(NFBufferIndexPass + 1)]],
@@ -684,7 +684,10 @@ static float dl_erf(float x) {
     return copysign(y, x);
 }
 
-fragment float4 dl_point_fragment(DLPoint in [[stage_in]], constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]]) {
+// Blended by hand: it reads the pixel under it from tile memory ([[color(0)]]) and adds to it, so the
+// sum can be kept inside what a 16-bit float holds (fixed-function blending would overflow to inf).
+fragment float4 dl_point_fragment(DLPoint in [[stage_in]], float4 dst [[color(0)]],
+                                  constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]]) {
     // The share of the light's Gaussian that falls inside this pixel's square.
     // The shares add up to exactly 1 at any sub-pixel position and any width,
     // so a light narrower than a pixel stays one sharp pixel with all its energy.
@@ -694,7 +697,7 @@ fragment float4 dl_point_fragment(DLPoint in [[stage_in]], constant NFFrameUnifo
     float w = share.x * share.y;
     float omega = dl_pixel_solid_angle(in.position.xy, frame);
     float3 radiance = min(in.energy * (w / omega), float3(60000.0f));
-    return float4(radiance, nf_luminance(radiance) * in.haloRatio);
+    return float4(min(dst.rgb + radiance, float3(60000.0f)), dst.a + nf_luminance(radiance) * in.haloRatio);
 }
 
 // MARK: - Diffraction stars
@@ -738,28 +741,35 @@ vertex DLStarVarying dl_star_vertex(uint vid [[vertex_id]], uint iid [[instance_
 
 // A spike pixel: amplitude x Gaussian cross-section / r^2, starting outside the light's core and
 // fading out over the last 40 % of its drawn length.
-fragment float4 dl_star_fragment(DLStarVarying in [[stage_in]]) {
+fragment float4 dl_star_fragment(DLStarVarying in [[stage_in]], float4 dst [[color(0)]]) {
     float2 offset = in.position.xy - in.centre;
     float along = abs(dot(offset, in.direction));
     float across = dot(offset, float2(-in.direction.y, in.direction.x));
     float cross = exp(-0.5f * across * across / (DL_SPIKE_SIGMA * DL_SPIKE_SIGMA)) * (0.39894228f / DL_SPIKE_SIGMA);
-    return float4(min(in.amplitude * (cross * dl_spike_radial(along, in.length)), float3(60000.0f)), 0.0f);
+    float3 spike = min(in.amplitude * (cross * dl_spike_radial(along, in.length)), float3(60000.0f));
+    return float4(min(dst.rgb + spike, float3(60000.0f)), dst.a);   // added by hand, as dl_point_fragment
 }
 
-// Halo, step 1: 4x4 box downsample of the halo light. Its colour is taken from the direct
-// light in the same pixels (rgb * a / luminance), since nearby lights share their haze.
-kernel void dl_halo_downsample(texture2d<float, access::read> direct [[texture(0)]],
+// Halo, step 1: 4x4 box downsample of the halo light. `lit` is the picture with the lights drawn on
+// it, alpha = their aureole luminance. The aureole's colour is taken from the lights in the same
+// pixels (lit - resolved, rgb * a / luminance), since nearby lights share their haze. Where the
+// lights are too faint to tell their colour from the picture under them, the pixel's own colour is used.
+kernel void dl_halo_downsample(texture2d<float, access::read> lit [[texture(0)]],
                                texture2d<float, access::write> halo [[texture(1)]],
+                               texture2d<float, access::read> resolved [[texture(2)]],
                                uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= halo.get_width() || gid.y >= halo.get_height()) return;
-    uint2 size = uint2(direct.get_width(), direct.get_height());
+    uint2 size = uint2(lit.get_width(), lit.get_height());
     float3 sum = 0.0f;
     for (uint y = 0; y < 4; ++y) {
         for (uint x = 0; x < 4; ++x) {
             uint2 c = min(gid * 4u + uint2(x, y), size - 1u);
-            float4 v = direct.read(c);
-            float lum = nf_luminance(v.rgb);
-            if (lum > 1e-8f) sum += v.rgb * (v.a / lum);
+            float4 v = lit.read(c);
+            if (v.a <= 0.0f) continue;
+            float3 lights = max(v.rgb - resolved.read(c).rgb, 0.0f);
+            float3 colour = nf_luminance(lights) > 0.01f * nf_luminance(v.rgb) ? lights : v.rgb;
+            float lum = nf_luminance(colour);
+            if (lum > 1e-8f) sum += colour * (v.a / lum);
         }
     }
     halo.write(float4(sum * (1.0f / 16.0f), 0.0f), gid);
@@ -786,18 +796,22 @@ kernel void dl_halo_blur(constant DLParams& p [[buffer(NFBufferIndexPass)]],
     dst.write(float4(sum / wsum, 0.0f), gid);
 }
 
-// Step 3: lit = resolved + direct lights + blurred aureole (all radiance). Written to a
-// separate texture so the temporal history (resolved) never holds the lights.
-fragment float4 dl_composite(NFFullscreenVaryings in [[stage_in]],
-                             texture2d<float> direct [[texture(0)]],
-                             texture2d<float> halo [[texture(1)]],
-                             texture2d<float> resolved [[texture(2)]],
-                             constant DLParams& p [[buffer(NFBufferIndexPass)]]) {
-    uint2 c = uint2(in.position.xy);
-    float4 base = resolved.read(c);
-    float3 add = direct.read(c).rgb;
-    if (p.misc.w + p.halo.w > 0.0f) add += halo.sample(nf_linear_clamp, in.uv, level(0)).rgb;
-    return float4(min(base.rgb + add, float3(60000.0f)), base.a);
+// `lit` = resolved with alpha 0, when the temporal resolve did not write it this frame
+// (MetalFX or native upscaling).
+kernel void dl_copy_base(texture2d<float, access::read> resolved [[texture(0)]],
+                         texture2d<float, access::write> lit [[texture(1)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= lit.get_width() || gid.y >= lit.get_height()) return;
+    lit.write(float4(resolved.read(gid).rgb, 0.0f), gid);
+}
+
+// lit's colour into resolved, keeping resolved's alpha (the history's sample weight). Only when no
+// DistantLightsPanoramaPass can point `resolved` at lit for the rest of the frame.
+kernel void dl_copy_back(texture2d<float, access::read> lit [[texture(0)]],
+                         texture2d<float, access::read_write> resolved [[texture(1)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= resolved.get_width() || gid.y >= resolved.get_height()) return;
+    resolved.write(float4(lit.read(gid).rgb, resolved.read(gid).a), gid);
 }
 
 // MARK: - Panorama

@@ -348,6 +348,14 @@ Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
     are drawn a second time at their mirrored positions, weighted by
     `mirrorMask`. The haze along the reflected path (eye → pane → light) is
     the transmittance seen from the mirrored camera.
+    Where the sprites go: the temporal resolve (pass 19) writes its result
+    twice, into `resolved` (the history) and into `distantLights.lit`. The
+    sprites are drawn straight onto `lit`, and `resolved` points at `lit`
+    for the rest of the frame, so the history never holds the lights. The
+    point and star shaders add to the pixel themselves (they read it from
+    tile memory and keep the sum under the 16-bit float limit). The blurred
+    haze aureole around the lights is added by OutputPass. A separate
+    full-size pass to combine the layers cost about 1 ms.
 16. `ForwardReflectionsPass` — reflections for water and glass, once per
     frame: a raster pre-pass finds the front-most water or glass surface at
     each pixel, then one hybrid ray (screen, then BVH) per 2×2 block where the
@@ -373,6 +381,8 @@ Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
 19. `TemporalResolvePass` — in-house TAA with variance clipping, or MetalFX
     temporal upscaling when available (the PSSR role). (Presentation)
     It first applies the double exposure's far-field gain to `sceneColor`.
+    When the city lights run, it also writes its result into
+    `distantLights.lit` (alpha 0) for pass 15 to draw onto.
 20. `ExposurePass` — histogram auto exposure with adaptation. Writes `exposure`.
 21. `DepthOfFieldPass` — physically parameterised CoC, gather bokeh.
     `resolved` → `postColor`. Off by default; when off it does nothing and
@@ -385,7 +395,8 @@ Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
 23. `LensPass` — anamorphic streaks, ghosts, veiling glare from bright lights.
     (Diffraction stars are drawn per light by `DistantLightsPass`.)
 24. `OutputPass` — film-style tone mapping (AgX-like with a filmic shoulder),
-    colour grade LUT, vignette, grain, dithering, optional EDR output.
+    colour grade LUT, vignette, grain, dithering, optional EDR output. It
+    also adds the city lights' blurred aureole (pass 15), after the glare.
 
 Hair (strand rendering) is the one article stage not in v1; the pass list
 leaves room for it after 13.

@@ -55,6 +55,7 @@ enum OutputFlag : uint {
     OutputFlagEDR        = 1u << 4,
     OutputFlagLUT        = 1u << 5,
     OutputFlagLens       = 1u << 6,
+    OutputFlagAureole    = 1u << 7,   // add DistantLightsPass's blurred aureole (texture 17)
 };
 
 // MARK: - Tone curve
@@ -237,7 +238,8 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
                                 texture2d<float> shadowMask [[texture(13)]],
                                 texture2d<float> debugTexture [[texture(14)]],
                                 texture2d<float> sceneColor [[texture(15)]],
-                                texture3d<float> bakedLUT [[texture(16)]]) {
+                                texture3d<float> bakedLUT [[texture(16)]],
+                                texture2d<float> aureole [[texture(17)]]) {
     float2 uv = in.uv;
     float2 ruv = nf_render_uv(uv, frame);   // for the render-size debug textures
     float exposureValue = exposure.exposure > 0.0f ? exposure.exposure : frame.exposure;
@@ -270,6 +272,10 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
             c = c * params.bloomKeep.rgb + nf_sanitize(bloom.sample(nf_linear_clamp, suv, level(0)).rgb);
         }
         c += nf_sanitize(lensFlare.sample(nf_linear_clamp, suv).rgb);
+        // The haze aureole around the city lights (a smooth glow, quarter size). Added here rather than
+        // into postColor: a separate full-size pass for it cost about 0.75 ms. It skips the glare,
+        // which would barely change a glow this soft.
+        if ((params.flags & OutputFlagAureole) != 0u) c += nf_sanitize(aureole.sample(nf_linear_clamp, suv).rgb);
         c *= exposureValue;
         // The double exposure (extra stops for the far field) is already in postColor: the temporal
         // resolve pass applies it before it resolves (taa_far_exposure).
