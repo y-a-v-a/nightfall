@@ -31,9 +31,11 @@ final class CityTests: XCTestCase {
     }
 
     func testLightCounts() {
+        // Round 2 art direction cut the residential fill (house windows and side-street lamps hidden by
+        // trees) about 3–5×, so the LED city is now ~0.45 M points rather than 1 M.
         let n = Self.led.list.count
-        XCTAssertGreaterThanOrEqual(n, 1_000_000, "LED-era city should have 1–3 M distant lights")
-        XCTAssertLessThanOrEqual(n, 3_000_000)
+        XCTAssertGreaterThanOrEqual(n, 300_000, "LED-era city should have 0.3–1.5 M distant lights")
+        XCTAssertLessThanOrEqual(n, 1_500_000)
         // 1960 had far fewer lights than today.
         XCTAssertLessThan(Self.y1960.list.count, n)
         XCTAssertGreaterThan(Self.y1960.list.count, n / 4)
@@ -84,13 +86,68 @@ final class CityTests: XCTestCase {
     func testLightsFollowBoulevards() {
         let l = Self.led.list
         var wilshire: Float = 0, residential: Float = 0, midBlock: Float = 0
-        for (i, d) in l.lights.enumerated() where l.categories[i] == .streetLight && d.position.x > 600 && d.position.x < 2300 {
+        // Between Fairfax (806, a bright leading line whose lamps cross every Z band) and Gardner St (1562).
+        for (i, d) in l.lights.enumerated() where l.categories[i] == .streetLight && d.position.x > 850 && d.position.x < 1520 {
             if abs(d.position.z - 4059) < 20 { wilshire += d.intensity }
             if abs(d.position.z - 4256) < 20 { residential += d.intensity }
             if abs(d.position.z - 4208) < 20 { midBlock += d.intensity }
         }
         XCTAssertGreaterThan(wilshire, 2 * residential)
         XCTAssertGreaterThan(residential, 3 * midBlock)
+    }
+
+    /// Intensity hierarchy: a named boulevard lamp is at least 10× a residential lamp, the generated
+    /// secondary avenues sit between them, and the leading line (La Cienega) is the brightest arterial.
+    func testRoadClassHierarchy() {
+        let p = SIMD2<Float>(1000, 6000)   // City of LA, 4000 K
+        func cd(_ c: RoadClass) -> Float {
+            CityPhotometry.streetLamp(c, era: .led, at: p, pick: 0.5, jitter: 0.5).1
+        }
+        XCTAssertGreaterThan(cd(.boulevard), 10 * cd(.residential))
+        XCTAssertGreaterThan(cd(.boulevard), 1.5 * cd(.avenue))
+        XCTAssertGreaterThan(cd(.avenue), 4 * cd(.residential))
+        // Lamps on La Cienega (x ≈ −600, south of Wilshire) out-shine the generated boulevards' lamps.
+        let l = Self.led.list
+        var lead: [Float] = [], other: [Float] = []
+        for (i, d) in l.lights.enumerated() where l.categories[i] == .streetLight && d.position.z > 4500 && d.position.z < 7000 {
+            if abs(d.position.x + 600) < 30 { lead.append(d.intensity) } else { other.append(d.intensity) }
+        }
+        XCTAssertGreaterThan(lead.count, 50)
+        let leadMean = lead.reduce(0, +) / Float(lead.count), otherMax = other.sorted()[Int(Float(other.count) * 0.9)]
+        XCTAssertGreaterThan(leadMean, otherMax, "the leading line should be brighter than 90 % of the other lamps")
+    }
+
+    /// Residential lights thin out with distance (canopy hides them at grazing angles).
+    func testResidentialThinsWithDistance() {
+        let l = Self.led.list
+        var near = 0, far = 0
+        for (i, d) in l.lights.enumerated() where l.categories[i] == .residential {
+            let r = simd_length(SIMD2(d.position.x, d.position.z))
+            if r > 3_000 && r < 5_000 { near += 1 }
+            if r > 13_000 && r < 15_000 { far += 1 }
+        }
+        // The far ring has ~5× the area; with ~2.5× lower visibility it should still hold fewer than 3× the near count.
+        XCTAssertGreaterThan(near, 0)
+        XCTAssertLessThan(Float(far) / Float(near), 3)
+    }
+
+    /// Lit city windows stay at believable luminance and most windows are dark.
+    func testWindowLuminance() {
+        for era in [LightingEra.led, .shulman1960] {
+            let scene = Scene()
+            _ = CityMaterials(scene: scene, era: era)
+            var count = 0
+            for m in scene.materials where m.name.hasPrefix("city.") {
+                guard let w = m.proceduralWindows else { continue }
+                count += 1
+                XCTAssertLessThanOrEqual(w.luminance, 200, m.name)
+                XCTAssertGreaterThanOrEqual(w.luminance, 5, m.name)
+                XCTAssertLessThanOrEqual(w.litFraction, 0.5, m.name)
+                XCTAssertGreaterThanOrEqual(w.frameFraction, 0.25, "\(m.name): windows should be small within their cells")
+                XCTAssertLessThanOrEqual(m.emissiveLuminance, 3, m.name)
+            }
+            XCTAssertGreaterThanOrEqual(count, 15)
+        }
     }
 
     func testAllLightsInsideEmissionMap() {
@@ -121,7 +178,9 @@ final class CityTests: XCTestCase {
             return s / max(1, n)
         }
         let led = mean(Self.led.list), sodium = mean(Self.sodium.list), old = mean(Self.y1960.list)
-        XCTAssertGreaterThan(sodium.x / sodium.z, 2 * led.x / led.z, "sodium should be much more amber than LED")
+        // The LED era keeps ~9 % of arterial stretches on old sodium and has 2700–3000 K jurisdictions, so
+        // its mean is warmer than pure 4000 K; sodium is still far more amber.
+        XCTAssertGreaterThan(sodium.x / sodium.z, 1.7 * led.x / led.z, "sodium should be much more amber than LED")
         XCTAssertGreaterThan(simd_length(old - led), 0.05)
         XCTAssertGreaterThan(simd_length(old - sodium), 0.05)
     }

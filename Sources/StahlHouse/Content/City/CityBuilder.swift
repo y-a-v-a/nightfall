@@ -94,6 +94,13 @@ enum CityBuilder {
                           lights.network.roads.count, lights.network.blocks.count, lights.list.count, t1.timeIntervalSince(t0),
                           buildings.triangles, t2.timeIntervalSince(t1), summary))
 
+        // Debug: STAHL_CITY_ONLY=streetLight,traffic keeps only the named categories (for judging one class at a time).
+        if let only = ProcessInfo.processInfo.environment["STAHL_CITY_ONLY"] {
+            let keep = Set(only.split(separator: ",").map(String.init))
+            let kept = zip(lights.list.lights, lights.list.categories).filter { keep.contains("\($0.1)") }.map(\.0)
+            contentLog("city: STAHL_CITY_ONLY=\(only) keeps \(kept.count) lights")
+            return CityResult(distantLights: kept, emissionOnlyLights: buildings.emissionOnly, runtime: aircraft)
+        }
         return CityResult(distantLights: lights.list.lights, emissionOnlyLights: buildings.emissionOnly, runtime: aircraft)
     }
 }
