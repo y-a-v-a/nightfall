@@ -132,7 +132,7 @@ enum AtmosphereModel {
         p.cloudShape = SIMD4(simd_clamp(c.type, 0, 1), max(c.featureSize, 100), cloudWind.x, cloudWind.y)
 
         p.misc = SIMD4(time, Float(frameIndex % 65536), 1, 0)
-        p.citySide = SIMD4(max(env.cityHorizontalEmission, 0), 0, 0, 0)
+        p.citySide = SIMD4(max(env.cityHorizontalEmission, 0), simd_clamp(env.cityUnshieldedFraction, 0, 1), 0, 0)
         return p
     }
 

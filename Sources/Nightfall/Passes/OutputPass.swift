@@ -53,6 +53,7 @@ public final class OutputPass: RenderPass {
         var film: SIMD4<Float>
         var lens: SIMD4<Float>
         var sharpen: SIMD4<Float>
+        var farExposure: SIMD4<Float>
         var flags: UInt32
         var pad0: UInt32 = 0, pad1: UInt32 = 0, pad2: UInt32 = 0
     }
@@ -142,6 +143,8 @@ public final class OutputPass: RenderPass {
             lens: SIMD4(post.chromaticAberration, post.distortion, aspect, simd_clamp(post.toneInset, 0, 1)),
             sharpen: SIMD4(frame.settings.upscaling.mode == .native ? 0 : simd_clamp(frame.settings.upscaling.sharpness, 0, 1),
                            -15, 5 + log2(headroom), Float(bakedSize)),
+            farExposure: SIMD4(post.farExposureOffset, max(post.farExposureStart, 0),
+                               max(post.farExposureEnd, post.farExposureStart + 1), 0),
             flags: flags)
         // Re-bake the display LUT when anything it depends on changed.
         let key: [Float] = [params.curveA.x, params.curveA.y, params.curveA.z, params.curveA.w, params.curveB.x, params.curveB.y,

@@ -56,8 +56,16 @@ struct CameraLook {
     var bloomStrength: Float?
     /// Exposure compensation in stops, on top of the camera's own settings.
     var exposureCompensation: Float?
+    /// Double exposure: extra stops for everything farther than about `farExposureStart` m
+    /// (`RenderSettings.Post.farExposureOffset`).
+    var farExposure: Float?
+    var farExposureStart: Float?
+    var farExposureEnd: Float?
 
     func apply(to settings: inout RenderSettings) {
+        if let v = farExposure { settings.post.farExposureOffset = v }
+        if let v = farExposureStart { settings.post.farExposureStart = v }
+        if let v = farExposureEnd { settings.post.farExposureEnd = v }
         if let v = whiteBalance { settings.post.whiteBalance = v }
         if let v = tint { settings.post.whiteBalanceTint = v }
         if let v = vignette { settings.post.vignette = v }

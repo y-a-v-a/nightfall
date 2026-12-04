@@ -152,6 +152,12 @@ public struct Environment: Sendable {
     /// the stahl map uses k = 5, so 0.63. 0 turns the effect off.
     /// (Added by the atmosphere group.)
     public var cityHorizontalEmission: Float = 0.63
+    /// Fraction of that sideways light with no upward cutoff, 0…1. Street lamps
+    /// are shielded (nothing above ~15° over the horizontal), but lit windows,
+    /// signs, floodlit façades and headlights shine out at every elevation, so
+    /// they light the haze high above them too. 0 treats the whole city as
+    /// shielded street lamps.
+    public var cityUnshieldedFraction: Float = 0.4
 
     public init() {}
 

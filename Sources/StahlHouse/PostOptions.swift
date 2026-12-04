@@ -13,7 +13,8 @@ import Nightfall
 // autoExposure, exposureCompensation, dof, blades, bladeRotation, roundness, catsEye, maxBokeh,
 // bloom, bloomStrength, bloomTail, bloomThreshold, firefly, lens, lensThreshold, star, starLength,
 // ghosts, halo, anamorphic, ca, distortion, tonemap (agx|aces|clamp), contrast, shoulder, hueRestore,
-// inset, whiteBalance, tint, grade (neutral|nightFilm|none), gradeIntensity, vignette, grain, dither,
+// inset, whiteBalance, tint, farExposure (extra stops for the far field: Shulman's double exposure),
+// farExposureStart, farExposureEnd (metres), grade (neutral|nightFilm|none), gradeIntensity, vignette, grain, dither,
 // edr, headroom, passTiming (0 = one command buffer per frame, for honest totals).
 // Feature switches of the other groups (1/0): shadows, pcss, contactShadows, halfResShadows, gi, reflections, fog, farFog, fogRTShadows,
 // clouds, distantLights, dlHalo (distant-light halo strength, a number), dlDensity (lights per output pixel),
@@ -93,6 +94,9 @@ private func applySetting(_ name: String, _ v: String, _ s: inout RenderSettings
     case "inset": s.post.toneInset = f()
     case "whiteBalance": s.post.whiteBalance = f()
     case "tint": s.post.whiteBalanceTint = f()
+    case "farExposure": s.post.farExposureOffset = f()
+    case "farExposureStart": s.post.farExposureStart = f()
+    case "farExposureEnd": s.post.farExposureEnd = f()
     case "grade":
         if v == "none" { s.post.gradeIntensity = 0; break }
         guard let g = RenderSettings.Post.ColorGrade(rawValue: v) else { fail("grade: neutral|nightFilm|none") }

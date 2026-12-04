@@ -93,12 +93,18 @@ enum StahlEnvironment {
         switch preset {
         case .clear:
             // σ(75 m) = 1.6e-4·e^(-75/180) + 0.9e-4 ≈ 1.95e-4 /m  →  V ≈ 20 km.
+            // Layer top at 550 m (fading out by ~700 m): LA's night inversion usually sits at
+            // 400-800 m, and reference 4.9 puts the haze in "the lowest ~500 m". With the top at
+            // 380 m (only 140 m above the house) a line of sight 2° up left the lit haze within
+            // 4 km, so the horizon band was a thin line; at 550 m it is several degrees tall and
+            // fades into the clear air above it. The band's peak is unchanged (it is the
+            // saturated glow of the lit haze), and so is the visibility over the basin floor.
             e.fog.density = 1.6e-4
             e.fog.heightFalloff = 1.0 / 180
             e.fog.baseHeight = 0
             e.fog.marineLayerDensity = 0.9e-4
-            e.fog.marineLayerTop = 380
-            e.fog.marineLayerFade = 220
+            e.fog.marineLayerTop = 550
+            e.fog.marineLayerFade = 300
         case .hazy:
             // σ(75 m) = 3.0e-4·e^(-75/250) + 2.2e-4 ≈ 4.4e-4 /m  →  V ≈ 9 km. Layer top under the 650 m deck.
             e.fog.density = 3.0e-4

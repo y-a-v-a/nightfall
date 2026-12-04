@@ -46,7 +46,8 @@ struct AtmosphereParams {
     float4 cloudShape;      // x type (0 stratus .. 1 cumulus), y feature size (m), zw = wind offset (m, world XZ)
     float4 camera;          // xyz camera world position, w = camera altitude above sea level (km)
     float4 misc;            // x time (s), y frame index, z = 1 when a sky-view LUT is valid, w = 0
-    float4 citySide;        // x sideways lamp intensity per m² / map luminance (Environment.cityHorizontalEmission), yzw = 0
+    float4 citySide;        // x sideways lamp intensity per m² / map luminance (Environment.cityHorizontalEmission),
+                            // y fraction of it with no upward cutoff (Environment.cityUnshieldedFraction), zw = 0
 };
 
 #define ATMO_TRANSMITTANCE_W 256
@@ -379,16 +380,26 @@ inline AtmoCityLight atmo_city_light(texture2d<float> pyramid, constant Atmosphe
     float3 Lup = atmo_city_upwelling(pyramid, a, p.xz, h);
     o.up = Lup * exp(-tauFogCol * 1.5f * (1.0f - 0.5f * a.fog.w) - tauAirCol * 1.5f);
     if (a.citySide.x > 0.0f) {
-        float tau = max(tauFogCol + dot(tauAirCol, float3(0.2126f, 0.7152f, 0.0722f)), 1e-3f);
+        // Forward scattering keeps most of what the haze scatters out of a
+        // near-horizontal beam travelling on in nearly the same direction, so
+        // only part of the haze's optical depth removes sideways light: the
+        // same (1 - g/2) the upward term above uses. The air (Rayleigh, nearly
+        // isotropic) removes it fully.
+        float tauAir = dot(tauAirCol, float3(0.2126f, 0.7152f, 0.0722f));
+        float tau = max(tauFogCol * (1.0f - 0.5f * a.fog.w) + tauAir, 1e-3f);
         // The lamps that matter lie within about h/tau (where the slant
         // optical depth reaches 1); average the map over that radius.
         float radius = clamp(max(h, 30.0f) / tau, 500.0f, 15000.0f);
         float3 Lwide = atmo_city_ground(pyramid, a, p.xz, 2.0f * radius) * a.cityGlow.rgb;
-        // Lamps are shielded: they send their light out sideways, up to about
-        // 15° above the horizontal. A point at height h is reached only by
-        // lamps beyond h·cot(15°) = 3.73·h, which turns the ln(1 + 0.56/tau)
-        // of an unshielded field into ln(1 + 0.15/tau).
-        o.side = Lwide * (2.0f * NF_PI * a.citySide.x * log(1.0f + 0.15f / tau));
+        // Street lamps are shielded: they send their light out sideways, up to
+        // about 15° above the horizontal. A point at height h is reached only
+        // by lamps beyond h·cot(15°) = 3.73·h, which turns the ln(1 + 0.56/tau)
+        // of an unshielded field into ln(1 + 0.15/tau). The rest of what a
+        // city shows sideways (lit windows, signs, floodlit façades, headlights;
+        // fraction citySide.y) has no cutoff and keeps ln(1 + 0.56/tau).
+        float unshielded = saturate(a.citySide.y);
+        float field = mix(log(1.0f + 0.15f / tau), log(1.0f + 0.56f / tau), unshielded);
+        o.side = Lwide * (2.0f * NF_PI * a.citySide.x * field);
     }
     return o;
 }

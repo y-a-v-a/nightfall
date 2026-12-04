@@ -41,6 +41,7 @@ struct OutputParams {
     float4 film;       // x bloom strength, y vignette, z grain amplitude, w EDR headroom (0 = SDR)
     float4 lens;       // x chromatic aberration (output px at the corner), y distortion, z aspect, w AgX inset strength
     float4 sharpen;    // x RCAS sharpness (0 = off), y/z log2 range of the baked LUT, w its size
+    float4 farExposure; // x extra stops for the far field (0 = off), y/z view depth (m) where the blend starts / ends
     uint flags;        // see OutputFlag
     uint _pad0, _pad1, _pad2;
 };
@@ -266,6 +267,24 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
         c = c * (1.0f - s) + nf_sanitize(bloom.sample(nf_linear_clamp, suv, level(0)).rgb) * s;
         c += nf_sanitize(lensFlare.sample(nf_linear_clamp, suv).rgb);
         c *= exposureValue;
+        // Double exposure (Shulman's method): extra stops for the far field. The far-field weight is
+        // found for each of the four nearest depth texels and then blended, so a silhouette gets a
+        // one-pixel transition instead of the halo that blending the depths themselves would give.
+        if (params.farExposure.x != 0.0f) {
+            float2 dsize = float2(linearDepth.get_width(), linearDepth.get_height());
+            float2 p = suv * dsize - 0.5f;
+            int2 i0 = int2(floor(p));
+            float2 f = p - floor(p);
+            int2 mx = int2(dsize) - 1;
+            float w = 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                int2 o = int2(k & 1, k >> 1);
+                float z = linearDepth.read(uint2(clamp(i0 + o, int2(0), mx)), 0).r;
+                float bw = (o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y);
+                w += bw * smoothstep(params.farExposure.y, params.farExposure.z, z);
+            }
+            c *= exp2(params.farExposure.x * w);
+        }
         // White balance (von Kries in CAT02 space, built on the CPU), scene-linear.
         c = float3(dot(params.wbRow0.xyz, c), dot(params.wbRow1.xyz, c), dot(params.wbRow2.xyz, c));
         // Vignette (cos^4-like natural falloff), scene-linear.

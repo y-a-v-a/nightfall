@@ -21,6 +21,15 @@ enum StahlCameras {
     static func look(for name: String) -> CameraLook {
         var look = CameraLook()
         look.whiteBalance = whiteBalance[name]
+        if name == "shulman" {
+            // Shulman's frame is a double exposure (reference 3): the city exposed for minutes with
+            // the room dark, then the room lit by flash. One extra stop on everything beyond ~40 m
+            // gives the print's balance: the room in the mid-tones, the city bright, and the haze
+            // band over the horizon luminous instead of three stops under middle grey.
+            look.farExposure = 1.0
+            look.farExposureStart = 40
+            look.farExposureEnd = 400
+        }
         return look
     }
 

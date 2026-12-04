@@ -190,6 +190,14 @@ public struct RenderSettings: Equatable, Sendable {
         /// White balance: colour temperature (K) rendered as neutral, and green–magenta tint.
         public var whiteBalance: Float = 6500
         public var whiteBalanceTint: Float = 0
+        /// Double exposure, the way Julius Shulman shot Case Study House #22: the
+        /// far field (city, haze, sky) gets this many extra stops over the near
+        /// field (the lit room). 0 = one ordinary exposure. The blend runs with
+        /// view depth from `farExposureStart` to `farExposureEnd` (metres), so
+        /// it is smooth in depth and follows silhouettes exactly.
+        public var farExposureOffset: Float = 0
+        public var farExposureStart: Float = 40
+        public var farExposureEnd: Float = 400
         public var colorGrade: ColorGrade = .nightFilm
         /// Blend of the grade LUT over the ungraded image.
         public var gradeIntensity: Float = 1
