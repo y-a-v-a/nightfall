@@ -158,7 +158,7 @@ enum TerrainBuilder {
         let n2 = Noise.fbm(p.x / 7, p.z / 7, octaves: 2, seed: 32) * 0.5 + 0.5
         let chaparral = SIMD3<Float>(0.055, 0.062, 0.040) * (0.75 + 0.5 * n2)
         let dryGrass = SIMD3<Float>(0.20, 0.17, 0.11)
-        let rock = SIMD3<Float>(0.24, 0.21, 0.17)
+        let rock = SIMD3<Float>(0.12, 0.105, 0.085)   // weathered shale under scrub, dark at night
         let urban = SIMD3<Float>(0.10, 0.10, 0.095) * (0.85 + 0.3 * n1)
         var hillColor = chaparral + (dryGrass - chaparral) * smoothstep(0.6, 0.9, n1) * 0.35
         hillColor = hillColor + (rock - hillColor) * smoothstep(0.35, 0.7, slope)

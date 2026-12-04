@@ -518,7 +518,7 @@ enum Neighbourhood {
                     if let road = index.nearest(p.x, p.y), road.edgeDistance < 1.2 { continue }
                     if nearHouse(p) { continue }
                     let nrm = terrain.normal(p.x, p.y, step: 2)
-                    guard nrm.y > 0.55 else { continue }          // bare rock on the steepest faces
+                    guard nrm.y > 0.4 else { continue }           // bare rock only on the steepest faces
                     let y = ground(p.x, p.y) - 0.15
                     let pos = SIMD3(p.x, y, p.y)
                     var b = MeshBatch()
@@ -557,6 +557,21 @@ enum Neighbourhood {
             var b = MeshBatch()
             Vegetation.tree(kind, at: SIMD3(p.x, ground(p.x, p.y) - 0.2, p.y), height: h, rng: &rng, into: &b, materials: veg, detail: true)
             for mat in b.order { out.add(b.parts[mat]!, mat, at: p) }
+        }
+        // The narrow terraced gardens stepping down the south and west slopes below the pad
+        // (reference 2.6): rows of shrubs 3, 7 and 12 m out from the pad edge.
+        let lo = TerrainModel.padMin, hi = TerrainModel.padMax
+        for offset: Float in [3, 7, 12] {
+            var rowPoints: [SIMD2<Float>] = []
+            for x in stride(from: lo.x - offset, through: hi.x + offset * 0.5, by: 2.6) { rowPoints.append(SIMD2(x, hi.y + offset)) }
+            for z in stride(from: lo.y + 2, through: hi.y + offset, by: 2.6) { rowPoints.append(SIMD2(lo.x - offset, z)) }
+            for p in rowPoints where rng.chance(0.8) {
+                let q = p + SIMD2(rng.range(-0.8, 0.8), rng.range(-0.8, 0.8))
+                var b = MeshBatch()
+                Vegetation.shrub(at: SIMD3(q.x, ground(q.x, q.y) - 0.2, q.y), size: rng.range(1.3, 2.4), rng: &rng, into: &b,
+                                 materials: veg, detail: true)
+                for mat in b.order { out.add(b.parts[mat]!, mat, at: q) }
+            }
         }
     }
 }

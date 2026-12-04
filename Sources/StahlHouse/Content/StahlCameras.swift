@@ -88,6 +88,23 @@ enum StahlCameras {
         cams["hills"] = aimed(eye: SIMD3(7.5, 1.7, 12), bearing: 112, pitch: -9, focal: 35,
                               aperture: 2.8, shutter: 1.0 / 4, iso: 1600, focus: 200)
 
+        // Debug: under the cantilevered living room, looking up at its concrete beams.
+        cams["cantilever"] = looking(eye: SIMD3(-6, -4, 40), at: SIMD3(2, -0.5, 18), focal: 24,
+                                     aperture: 2.8, shutter: 1.0 / 4, iso: 1600)
+        // Debug: straight down on the house plan (50 mm from 120 m).
+        cams["plan"] = looking(eye: SIMD3(-6, 120, 10), at: SIMD3(-6, 0, 10.01), focal: 50,
+                               aperture: 4, shutter: 1.0 / 4, iso: 1600)
+        // Debug: any viewpoint from DBG_EYE / DBG_AT ("x,y,z" in the house frame) and DBG_F (mm).
+        let env = ProcessInfo.processInfo.environment
+        func vec(_ s: String?) -> SIMD3<Float>? {
+            guard let p = s?.split(separator: ",").compactMap({ Float($0) }), p.count == 3 else { return nil }
+            return SIMD3(p[0], p[1], p[2])
+        }
+        if let eye = vec(env["DBG_EYE"]), let at = vec(env["DBG_AT"]) {
+            cams["debug"] = looking(eye: eye, at: at, focal: Float(env["DBG_F"] ?? "") ?? 24,
+                                    aperture: 2.8, shutter: 1.0 / 4, iso: 1600)
+        }
+
         // High and far, for checking the layout of the city and terrain. 24 mm, f/2.8, 1 s, ISO 800:
         // EV100 = log2(7.84 / 8) ≈ −0.03.
         cams["overview"] = looking(eye: SIMD3(6000, 22000, -9000), at: SIMD3(0, -240, 14000), focal: 24,
