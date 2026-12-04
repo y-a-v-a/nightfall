@@ -1,18 +1,331 @@
 // Water.metal — WaterPass. Stage 7 of the article.
 //
-// STUB. Target: pool and ocean surfaces (scene waterSurfaces) with wave
-// normals (FFT or Gerstner from NFWaterSurface.waves), Fresnel, refraction of
-// the lit scene with depth-based absorption, SSR + ray-traced reflection,
-// caustics; fogged with Fog.h.
+// Plane water surfaces (scene waterSurfaces) drawn as a displaced grid into
+// sceneColor, velocity and depth, after the opaque scene has been lit and fogged.
 //
-// Inputs:  waterSurfaces, sceneColor, depth, linearDepthPyramid, scene BVH,
-//          skyViewLUT, fogVolume
-// Outputs: sceneColor (water pixels), depth (optional, for transparents)
+// Waves: 6 Gerstner waves around the surface's dominant wavelength and
+// direction (they move the grid), plus 8 small ripples of 1.5–12 cm and
+// 0.3–1.5 mm height (shading only). Each wave fades out once it gets smaller
+// than about 4 pixels, so far water does not shimmer.
 //
-// The stub draws nothing, so water surfaces are invisible.
+// Per pixel:
+//   refraction  bend the view ray at the surface, step it to the opaque depth
+//               below and look up the copied scene there. If the bent lookup
+//               lands on something in front of the water, use the straight one.
+//   absorption  Beer–Lambert exp(-(absorption + scattering) * path length),
+//               plus light scattered towards the eye by the water itself:
+//               ambient, and an analytic glow around each underwater lamp.
+//   caustics    waves focus light on the floor. Light refracted at a surface
+//               of height h(x, z) lands on the floor at depth D displaced by
+//               about D * (1 - 1/n) * grad h. The local brightness is
+//               1 / det(I + D * (1 - 1/n) * Hessian(h)), the change of area
+//               of a small patch of light. Applied to the floor's light.
+//   reflection  Fresnel (exact dielectric). Lookup order: screen-space march,
+//               BVH ray with cheap lighting, sky + distant-city panorama.
+//   specular    moon and clustered area lights with the BRDF.h GGX.
+//   shoreline   the surface fades in over the first few cm of water depth.
+//   from below  the surface reflects the pool (total internal reflection past
+//               the critical angle) and transmits the sky above it (coarse).
+//
+// Inputs:  waterSurfaces, sceneColor copy, linearDepthPyramid, scene BVH,
+//          skyViewLUT, distantLightsPanorama, fogVolume, light clusters
+// Outputs: sceneColor, velocity, depth (water pixels)
 
-#include "Common.h"
+#include "ForwardShading.h"
 
-kernel void water_reserved(texture2d<float, access::read_write> sceneColor [[texture(0)]],
-                           uint2 gid [[thread_position_in_grid]]) {
+#define WATER_GRID 128u
+#define WATER_WAVES 6u
+#define WATER_RIPPLES 8u
+
+// Keep in sync with WaterPass.swift (WaterParams).
+struct WaterParams {
+    float4 settings;   // x reflection steps, y ray traced (1/0), z caustics (1/0), w shoreline softness (m)
+    float4 misc;       // x time (s), y frame index, z pixel angle (rad), w 0
+};
+
+struct Wave {
+    float2 dir;
+    float k;           // 2 pi / wavelength
+    float amplitude;
+    float omega;
+    float phase;
+};
+
+// Wave i of the surface. Main waves first, then ripples.
+inline Wave water_wave(NFWaterSurface s, uint i) {
+    Wave w;
+    float baseLength = max(s.waves.y, 0.05f);
+    float spread = s.waveDirection.z;
+    float h = nf_random(i * 7919u + 13u);
+    float angle;
+    float wavelength;
+    if (i < WATER_WAVES) {
+        // 0.5x .. 1.6x the dominant wavelength; amplitude follows the wavelength.
+        float f = 0.5f + 1.1f * float(i) / float(WATER_WAVES - 1u);
+        wavelength = baseLength * f;
+        w.amplitude = s.waves.x * f * 0.55f;
+        angle = (h - 0.5f) * NF_PI * (0.25f + 1.5f * spread);
+    } else {
+        // Ripples: 1.5 cm .. 12 cm, about 1% steepness, all directions.
+        uint j = i - WATER_WAVES;
+        wavelength = 0.015f * pow(8.0f, float(j) / float(WATER_RIPPLES - 1u));
+        w.amplitude = min(wavelength * 0.0125f, 0.0015f) * saturate(s.waves.x / 0.002f);
+        angle = h * 2.0f * NF_PI;
+    }
+    float2 d = s.waveDirection.xy;
+    float c = cos(angle), sn = sin(angle);
+    w.dir = float2(d.x * c - d.y * sn, d.x * sn + d.y * c);
+    w.k = 2.0f * NF_PI / wavelength;
+    // Gravity and capillary dispersion: omega^2 = g k + (sigma / rho) k^3.
+    w.omega = sqrt(9.81f * w.k + 7.4e-5f * w.k * w.k * w.k) * s.waves.w;
+    w.phase = nf_random(i * 104729u + 7u) * 2.0f * NF_PI;
+    return w;
+}
+
+// Height derivatives at world xz: gradient (x, z) and Hessian (xx, xz, zz).
+// `footprint` (m) fades out waves that are too small for the pixel.
+struct WaveSlope {
+    float2 gradient;
+    float3 hessian;
+    float slopeVariance;         // mean squared slope of the waves faded out (adds roughness)
+};
+
+inline WaveSlope water_slope(NFWaterSurface s, float2 xz, float time, float footprint) {
+    WaveSlope r;
+    r.gradient = 0.0f;
+    r.hessian = 0.0f;
+    r.slopeVariance = 0.0f;
+    for (uint i = 0; i < WATER_WAVES + WATER_RIPPLES; ++i) {
+        Wave w = water_wave(s, i);
+        float wavelength = 2.0f * NF_PI / w.k;
+        float fade = saturate(wavelength / (8.0f * footprint) - 1.0f);
+        // A sine of slope amplitude a k has mean squared slope (a k)^2 / 2. The part of the
+        // wave that is too small to draw still scatters light, so it becomes roughness.
+        float ak = w.amplitude * w.k;
+        r.slopeVariance += 0.5f * ak * ak * (1.0f - fade * fade);
+        if (fade <= 0.0f) continue;
+        float theta = w.k * dot(w.dir, xz) - w.omega * time + w.phase;
+        float a = w.amplitude * fade;
+        r.gradient += a * w.k * cos(theta) * w.dir;
+        float hk = -a * w.k * w.k * sin(theta);
+        r.hessian += hk * float3(w.dir.x * w.dir.x, w.dir.x * w.dir.y, w.dir.y * w.dir.y);
+    }
+    return r;
+}
+
+// Gerstner displacement of the main waves (vertices).
+inline float3 water_displace(NFWaterSurface s, float2 xz, float time) {
+    float3 o = 0.0f;
+    float q = s.waves.z;
+    for (uint i = 0; i < WATER_WAVES; ++i) {
+        Wave w = water_wave(s, i);
+        float theta = w.k * dot(w.dir, xz) - w.omega * time + w.phase;
+        o.y += w.amplitude * sin(theta);
+        o.xz -= q * w.amplitude * cos(theta) * w.dir;
+    }
+    return o;
+}
+
+struct WaterVaryings {
+    float4 position [[position]];
+    float3 world;
+    float2 restXZ;               // undisplaced position (waves are evaluated here)
+    uint surface [[flat]];
+};
+
+vertex WaterVaryings water_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                  constant WaterParams& p [[buffer(NFBufferIndexPass)]],
+                                  constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
+                                  constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
+    NFWaterSurface s = scene.waterSurfaces[iid];
+    WaterVaryings o;
+    o.surface = iid;
+    if (s.extent.z != 0.0f) {          // mesh water is not supported yet
+        o.position = float4(2.0f, 2.0f, -1.0f, 1.0f);
+        o.world = 0.0f; o.restXZ = 0.0f;
+        return o;
+    }
+    const uint2 corner[6] = { uint2(0, 0), uint2(1, 0), uint2(0, 1), uint2(1, 0), uint2(1, 1), uint2(0, 1) };
+    uint cell = vid / 6u;
+    uint2 c = uint2(cell % WATER_GRID, cell / WATER_GRID) + corner[vid % 6u];
+    float2 local = (float2(c) / float(WATER_GRID) * 2.0f - 1.0f) * s.extent.xy;
+    float4 world = s.transform * float4(local.x, 0.0f, local.y, 1.0f);
+    // Keep the rim fixed so the surface meets the walls.
+    float rim = (c.x == 0u || c.y == 0u || c.x == WATER_GRID || c.y == WATER_GRID) ? 0.0f : 1.0f;
+    float3 P = world.xyz + water_displace(s, world.xz, p.misc.x) * float3(rim, 1.0f, rim);
+    o.world = P;
+    o.restXZ = world.xz;
+    o.position = frame.viewProj * float4(P, 1.0f);
+    return o;
+}
+
+struct WaterOut {
+    float4 color [[color(0)]];
+    float2 velocity [[color(1)]];
+};
+
+// Single scattering of a point light (intensity I, cd) along the segment
+// P + T * t, t in [0, L], inside water: integral of I / r^2 over the segment
+// (closed form with atan), times the scattering coefficient and an isotropic phase.
+inline float3 water_lamp_glow(float3 I, float3 c, float3 P, float3 T, float L, float3 sigmaS, float3 sigmaT) {
+    float tc = clamp(dot(c - P, T), 0.0f, L);
+    float3 closest = P + T * tc;
+    float h = max(length(c - closest), 0.05f);
+    float t0 = (0.0f - dot(c - P, T)), t1 = (L - dot(c - P, T));
+    float angle = atan(t1 / h) - atan(t0 / h);
+    float3 attenuation = exp(-sigmaT * (tc + h));
+    return sigmaS * I * (angle / h) * (1.0f / (4.0f * NF_PI)) * attenuation;
+}
+
+fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
+                                 bool frontFacing [[front_facing]],
+                                 constant WaterParams& p [[buffer(NFBufferIndexPass)]],
+                                 device const NFClusterEntry* clusterGrid [[buffer(NFBufferIndexPass + 1)]],
+                                 device const uint* clusterIndices [[buffer(NFBufferIndexPass + 2)]],
+                                 texture2d<float> sceneCopy [[texture(0)]],
+                                 texture2d<float> linearDepth [[texture(1)]],
+                                 texture2d<float> skyViewLUT [[texture(2)]],
+                                 texture2d<float> panorama [[texture(3)]],
+                                 texture3d<float> fogVolume [[texture(4)]],
+                                 constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
+                                 constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
+    constant NFSceneUniforms& su = *scene.uniforms;
+    NFWaterSurface s = scene.waterSurfaces[in.surface];
+    float3 cam = frame.cameraPosition.xyz;
+    float3 P = in.world;
+    float3 toCam = cam - P;
+    float distance = length(toCam);
+    float3 V = toCam / distance;
+    float2 uv = in.position.xy * frame.invRenderSize;
+    float waterDepth = in.position.w;                       // linear view depth of the surface
+    float surfaceY = s.transform[3].y;
+    bool fromAbove = cam.y >= surfaceY;
+    float time = p.misc.x;
+    float n = max(s.scattering.w, 1.0f);
+    float3 sigmaS = s.scattering.rgb;
+    float3 sigmaT = s.absorption.rgb + sigmaS;
+    float roughness = max(s.absorption.w, 0.02f);
+
+    // Normal from the wave slopes, filtered to the pixel footprint.
+    // Length of the pixel along the view direction on the water (the long axis at grazing angles).
+    float footprint = max(waterDepth * p.misc.z / max(abs(V.y), 0.02f), 1e-4f);
+    WaveSlope slope = water_slope(s, in.restXZ, time, footprint);
+    // GGX alpha^2 grows by about twice the slope variance (perceptual roughness = sqrt(alpha)).
+    float alpha = sqrt(roughness * roughness * roughness * roughness + 2.0f * slope.slopeVariance);
+    roughness = sqrt(alpha);
+    float3 N = normalize(float3(-slope.gradient.x, 1.0f, -slope.gradient.y));
+    if (!fromAbove) N = -N;
+    float NdotV = max(dot(N, V), 1e-3f);
+    float eta = fromAbove ? 1.0f / n : n;
+    float F = fw_fresnel_dielectric(NdotV, eta);
+    float3 T = refract(-V, N, eta);
+    bool tir = all(T == 0.0f);
+
+    // Opaque scene straight behind the surface (for the shoreline and as a fallback).
+    float opaqueDepth = linearDepth.read(uint2(in.position.xy)).r;
+    float3 opaqueP = cam - V * distance * (opaqueDepth / waterDepth);
+    float straightPath = max(length(opaqueP - P), 0.0f);
+    float verticalDepth = fromAbove ? max(surfaceY - opaqueP.y, 0.0f) : 1.0f;
+    float3 background = sceneCopy.sample(nf_linear_clamp, uv, level(0)).rgb;
+
+    FWReflectionInputs env = { sceneCopy, linearDepth, skyViewLUT, panorama };
+    float jitter = nf_ign(in.position.xy, uint(p.misc.y));
+    float3 color;
+    float3 Rdir = reflect(-V, N);
+    float3 refracted = 0.0f;
+
+    if (fromAbove) {
+        // Refraction validated against depth.
+        float2 uvR = uv;
+        float pathLength = straightPath;
+        float3 floorP = opaqueP;
+        if (!tir) {
+            float3 bent = P + T * min(straightPath, 30.0f);
+            float3 proj = fw_project(bent, frame);
+            float2 uvB = clamp(proj.xy, float2(0.001f), float2(0.999f));
+            float depthB = linearDepth.sample(nf_point_clamp, uvB, level(0)).r;
+            float3 surfaceAtB = fw_project(P, frame);       // the water lies at about this depth
+            if (proj.z > 0.0f && depthB > surfaceAtB.z - 0.02f) {
+                uvR = uvB;
+                floorP = fw_world_from_linear(uvB, depthB, frame);
+                pathLength = length(floorP - P);
+            }
+        }
+        float floorDepth = linearDepth.sample(nf_point_clamp, uvR, level(0)).r;
+        float3 floorColor = sceneCopy.sample(nf_linear_clamp, uvR, level(0)).rgb;
+        // Undo the fog the fog pass put on the floor; the water's own fog is applied below.
+        float4 floorFog = fw_fog_sample(fogVolume, uvR, floorDepth, floorP, cam, su);
+        floorColor = max((floorColor - floorFog.rgb) / max(floorFog.a, 1e-3f), 0.0f);
+
+        // Caustics on the floor (see the header).
+        if (p.settings.z > 0.0f) {
+            float D = max(surfaceY - floorP.y, 0.0f);
+            float floorFootprint = max(length(floorP - cam) * p.misc.z, 1e-4f);
+            WaveSlope fs = water_slope(s, floorP.xz, time, floorFootprint);
+            float k = D * (1.0f - 1.0f / n);
+            float a = 1.0f + k * fs.hessian.x, b = k * fs.hessian.y, d = 1.0f + k * fs.hessian.z;
+            float focus = 1.0f / max(abs(a * d - b * b), 0.2f);
+            // About 40% of the floor's light reaches it through the surface (moon, lamp light
+            // bounced off the underside of the surface); only that part is focused.
+            floorColor *= mix(1.0f, min(focus, 5.0f), 0.4f * saturate(D / 0.3f));
+        }
+
+        float3 transmittance = exp(-sigmaT * pathLength);
+        // Light scattered by the water towards the eye: ambient plus lamp glow.
+        float3 albedo = sigmaS / max(sigmaT, float3(1e-5f));
+        float3 inScatter = albedo * (1.0f - transmittance) * su.ambient.rgb;
+        float3 Tdir = tir ? -V : T;
+        uint count = min(su.areaLightCount, 64u);
+        for (uint i = 0; i < count; ++i) {
+            NFAreaLight light = scene.areaLights[i];
+            float3 c = light.position.xyz;
+            if (c.y > surfaceY) continue;
+            float2 centre = s.transform[3].xz;
+            if (any(abs(c.xz - centre) > s.extent.xy + 1.0f)) continue;   // a lamp in some other pool
+            float3 I = nf_area_light_intensity(light, normalize(P + Tdir * min(pathLength, 2.0f) - c));
+            inScatter += water_lamp_glow(I, c, P, Tdir, pathLength, sigmaS, sigmaT);
+        }
+        refracted = floorColor * transmittance + inScatter;
+
+        // Reflection and specular.
+        Rdir.y = max(Rdir.y, 0.01f);
+        Rdir = normalize(Rdir);
+        // Blur the screen-space reflection by the roughness cone: lod = log2(cone width / pixel size at the hit).
+        float coneLod = log2(max(1.0f, alpha * 4.0f / max(p.misc.z, 1e-6f) / max(distance, 1.0f)));
+        FWReflection refl = fw_reflection(scene, env, P + N * 0.01f, Rdir, uint(p.settings.x), min(coneLod, 5.0f), p.settings.y > 0.0f,
+                                          jitter, frame);
+        float3 f0 = float3((n - 1.0f) * (n - 1.0f) / ((n + 1.0f) * (n + 1.0f)));
+        float3 diffuse = 0.0f, specular = 0.0f;
+        FWLightLists lists = { clusterGrid, clusterIndices };
+        fw_eval_local_lights(scene, lists, uv, waterDepth, P, N, V, float3(0.0f), f0, roughness, diffuse, specular);
+        color = F * refl.radiance + (1.0f - F) * refracted;
+        specular += fw_moon_specular(scene, P, N, V, f0, roughness, 0.05f * nf_luminance(color) + 0.01f);
+        color += specular;
+
+        // Shoreline: fade the surface in over the first few cm of depth.
+        float shore = saturate(verticalDepth / max(p.settings.w, 1e-3f));
+        float4 fog = fw_fog_sample(fogVolume, uv, waterDepth, P, cam, su);
+        color = nf_apply_fog(color, fog);
+        color = mix(background, color, shore);
+
+        WaterOut o;
+        o.color = float4(min(color, float3(60000.0f)), 1.0f);
+        float2 surfaceVelocity = fw_static_velocity(P, frame);
+        o.velocity = fw_reflection_velocity(P, V, refl.distance, F, surfaceVelocity, frame);
+        return o;
+    }
+
+    // From below: reflect the pool, transmit the world above (coarse: sky + panorama, and
+    // the screen where the bent ray lands on something).
+    FWReflection refl = fw_reflection(scene, env, P + N * 0.01f, Rdir, uint(p.settings.x), 0.0f, p.settings.y > 0.0f,
+                                      jitter, frame);
+    float3 above = tir ? 0.0f : fw_sky_radiance(skyViewLUT, panorama, T);
+    color = F * refl.radiance + (1.0f - F) * above;
+    // Water between the camera and the surface.
+    float3 transmittance = exp(-sigmaT * distance);
+    color = color * transmittance + (sigmaS / max(sigmaT, float3(1e-5f))) * (1.0f - transmittance) * su.ambient.rgb;
+    WaterOut o;
+    o.color = float4(min(color, float3(60000.0f)), 1.0f);
+    o.velocity = fw_static_velocity(P, frame);
+    return o;
 }
