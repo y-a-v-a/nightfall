@@ -83,19 +83,20 @@ enum StahlCameras {
                                  aperture: 2.8, shutter: 1.0 / 4, iso: 400, focus: 5)
 
         // Downtown from the pool terrace's south edge: Wilshire Grand at bearing 118.9°, 11.6 km,
-        // its top 0.9° above level. 200 mm, f/5.6, 1 s, ISO 800: EV100 = log2(31.4 / 1 / 8) ≈ 1.97.
+        // its top 0.9° above level. 200 mm, f/5.6, 1 s, ISO 400: EV100 = log2(31.4 / 4) ≈ 2.97.
         cams["skyline"] = aimed(eye: SIMD3(-1.0, 1.6, 17.2), bearing: 117.5, pitch: -0.6, focal: 200,
-                                aperture: 5.6, shutter: 1, iso: 800, focus: 11_000)
+                                aperture: 5.6, shutter: 1, iso: 400, focus: 11_000)
 
         // Straight down N. Sweetzer Ave (X ≈ +15, due south): the avenue's lights converge at the horizon.
-        // 135 mm from the east edge of the living wing's roof line. f/4, 1 s, ISO 800: EV100 = 1.0.
+        // 135 mm from the east edge of the living wing's roof line. f/4, 1/2 s, ISO 400: EV100 = 3.0,
+        // so the blocks between the boulevards stay dark.
         cams["grid"] = aimed(eye: SIMD3(12.0, 1.7, 22.0), bearing: 180.2, pitch: -2.4, focal: 135,
-                             aperture: 4, shutter: 1, iso: 800, focus: 3000)
+                             aperture: 4, shutter: 1.0 / 2, iso: 400, focus: 3000)
 
-        // Above and behind the house, looking over the roof to the basin. 28 mm, f/2.8, 1/2 s, ISO 1600:
-        // EV100 = log2(7.84 · 2 / 16) ≈ −0.03.
+        // Above and behind the house, looking over the roof to the basin. 28 mm, f/2.8, 1/3 s, ISO 400:
+        // EV100 = log2(7.84 · 3 / 4) ≈ 2.56.
         cams["aerial"] = looking(eye: SIMD3(-14, 38, -42), at: SIMD3(-2, -60, 300), focal: 28,
-                                 aperture: 2.8, shutter: 1.0 / 2, iso: 1600, focus: 60)
+                                 aperture: 2.8, shutter: 1.0 / 3, iso: 400, focus: 60)
 
         // Three-quarter exterior of the whole house from the pool side (south-west, a little above the terrace).
         // 24 mm, f/4, 1/3 s, ISO 1600: EV100 = log2(16 · 3 / 16) ≈ 1.6 (outside; the house glows).

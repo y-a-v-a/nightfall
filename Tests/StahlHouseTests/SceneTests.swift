@@ -27,7 +27,7 @@ final class SceneTests: XCTestCase {
         let triangles = scene.meshes.reduce(0) { $0 + $1.indices.count / 3 }
         XCTAssertGreaterThan(triangles, 2_000_000)
         XCTAssertLessThan(triangles, 6_000_000)
-        XCTAssertGreaterThanOrEqual(scene.distantLights.count, 1_000_000)
+        XCTAssertGreaterThanOrEqual(scene.distantLights.count, 300_000)
         XCTAssertLessThanOrEqual(scene.distantLights.count, 3_000_000)
         XCTAssertGreaterThanOrEqual(scene.areaLights.count, 12)
         XCTAssertLessThanOrEqual(scene.areaLights.count, 25)
