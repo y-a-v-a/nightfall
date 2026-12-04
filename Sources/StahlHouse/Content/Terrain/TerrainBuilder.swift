@@ -11,8 +11,9 @@ struct TerrainResult {
 /// The ground from the house to the horizon, as one polar mesh centred on the
 /// house: rings spaced geometrically, so every triangle covers about the same
 /// angle seen from the terrace (0.15 m cells at the pad edge, ~18 m at 1.5 km,
-/// ~1 km on the horizon). Split into sectors and distance bands so culling works
-/// and only the near zone (< 1.5 km) is in the ray-tracing scene.
+/// ~1 km on the horizon). Split into sectors and distance bands so culling works.
+/// None of it is in the ray-tracing scene: rays see a coarse proxy of the near
+/// zone (< 1.5 km, about 36 k triangles) instead, see `buildRayTracingProxy`.
 enum TerrainBuilder {
     /// Centre of the polar mesh (world XZ), the middle of the house pad.
     static let center = SIMD2<Float>(-6, 9)
@@ -26,6 +27,7 @@ enum TerrainBuilder {
         let roads = timed("  hill streets") { HillRoads.generate(terrain: terrain, seed: config.seed) }
         let index = RoadIndex(roads: roads)
         timed("  ground mesh") { buildGround(scene: scene, terrain: terrain, roads: index, materials: materials) }
+        timed("  ray-tracing ground") { buildRayTracingProxy(scene: scene, terrain: terrain, roads: index, materials: materials) }
         let result = timed("  neighbourhood") {
             Neighbourhood.build(scene: scene, config: config, terrain: terrain, roads: roads, index: index, rng: rng.fork("hills"))
         }
@@ -78,8 +80,9 @@ enum TerrainBuilder {
         // Bands: ring index range, segments around, material, flags, and whether the band's inner
         // edge needs a skirt (the segment count changes there, leaving hairline T-junction gaps).
         let bands: [(Range<Int>, Int, MaterialID, InstanceFlags, Bool, String)] = [
-            (0..<innerEnd, segments, materials.groundNear, .default, false, "inner"),
-            (innerEnd..<nearEnd, segments, materials.groundNear, .default, false, "near"),
+            // Rasterised only: the ray-tracing scene uses the coarse proxy (buildRayTracingProxy).
+            (0..<innerEnd, segments, materials.groundNear, .rasterOnly, false, "inner"),
+            (innerEnd..<nearEnd, segments, materials.groundNear, .rasterOnly, false, "near"),
             (nearEnd..<midEnd, segments * 3, materials.groundFar, .rasterOnly, true, "mid"),
             (midEnd..<(radii.count - 1), segments * 3, materials.groundFar, [.isStatic, .visible], false, "far"),
         ]
@@ -145,6 +148,51 @@ enum TerrainBuilder {
                 scene.addInstance(of: id, flags: flags, name: "terrain.\(bandName).\(sector)")
             }
         }
+    }
+
+    /// The ground rays see, instead of the render mesh (1.6 M triangles of hillside
+    /// and terrain cost GI and reflections about a third of their time): one polar
+    /// mesh to `nearRadius`, 1 m rings near the house growing 6 % per ring, 192
+    /// segments around (about 36 k triangles; 0.3 m cells at 10 m, 50 m at 1 km).
+    /// Each vertex takes the lowest ground height around it, minus a small margin,
+    /// so the coarse surface stays under the render surface instead of poking
+    /// through it. Same albedo (vertex colours) as the render ground.
+    private static func buildRayTracingProxy(scene: Scene, terrain: TerrainModel, roads: RoadIndex, materials: TerrainMaterials) {
+        var radii: [Float] = [0]
+        while radii.last! < nearRadius { radii.append(min(nearRadius, radii.last! + max(1, radii.last! * 0.06))) }
+        let segments = 192
+        func ground(_ x: Float, _ z: Float) -> Float { roads.adjust(x, z, terrain.height(x, z)) }
+        var g = MeshGeometry()
+        for (j, r) in radii.enumerated() {
+            let dr = 0.5 * (radii[min(j + 1, radii.count - 1)] - radii[max(j - 1, 0)])
+            let arc = 2 * .pi * max(r, 1) / Float(segments)
+            for s in 0..<segments {
+                let a = Float(s) / Float(segments) * 2 * .pi
+                let radial = SIMD2(cos(a), sin(a)), tangent = SIMD2(-sin(a), cos(a))
+                let p = center + radial * r
+                var h = ground(p.x, p.y)
+                for (u, v) in [(Float(0.5), Float(0)), (-0.5, 0), (0, 0.5), (0, -0.5), (0.5, 0.5), (-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5)] {
+                    let q = p + radial * (u * dr) + tangent * (v * arc)
+                    h = min(h, ground(q.x, q.y))
+                }
+                h -= 0.05 + 0.02 * max(dr, arc)
+                let n = terrain.normal(p.x, p.y, step: max(0.5, 0.5 * dr))
+                let pos = SIMD3(p.x, h, p.y)
+                let color = groundColor(pos, normal: n, terrain: terrain)
+                g.vertices.append(Vertex(position: pos, normal: n, tangent: SIMD4(1, 0, 0, 1), uv0: .zero,
+                                         color: ColorMath.packRGBA8(SIMD4(color, 1))))
+            }
+        }
+        for j in 0..<(radii.count - 1) {
+            for s in 0..<segments {
+                let a = UInt32(j * segments + s), b = UInt32(j * segments + (s + 1) % segments)
+                let c = a + UInt32(segments), d = b + UInt32(segments)
+                g.indices += [a, c, d, a, d, b]
+            }
+        }
+        Shapes.fixWindingUp(&g)
+        let id = scene.add(g.mesh(name: "terrain.rayTracing", material: materials.groundFar))
+        scene.addInstance(of: id, flags: .rayTracingOnly, name: "terrain.rayTracing")
     }
 
     /// Linear ground albedo: chaparral on the hills, bare rock on steep faces,

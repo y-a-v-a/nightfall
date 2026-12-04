@@ -20,6 +20,10 @@ public struct InstanceFlags: OptionSet, Sendable {
     public static let `default`: InstanceFlags = [.castsShadow, .rayTraced, .isStatic, .visible]
     /// A moving object: like `default` without `isStatic`.
     public static let dynamic: InstanceFlags = [.castsShadow, .rayTraced, .visible]
+    /// A stand-in that only rays see: in the TLAS, never rasterised (culling needs
+    /// `visible`) and never in shadow maps (ShadowPass needs `castsShadow`). Used for
+    /// coarse proxies of detailed render geometry.
+    public static let rayTracingOnly: InstanceFlags = [.rayTraced, .isStatic]
 }
 
 /// A placed mesh. Change `transform` freely each frame on non-static

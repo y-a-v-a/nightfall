@@ -130,9 +130,11 @@ enum Neighbourhood {
         scatterVegetation(terrain: terrain, index: index, ground: ground, houses: houses, veg: veg, rng: &vegRNG, out: &out)
         addForegroundTrees(ground: ground, veg: veg, rng: &vegRNG, out: &out)
 
-        out.inner.addInstance(to: scene, name: "hills.inner", flags: .default)
-        out.west.addInstance(to: scene, name: "hills.west", flags: .default)
-        out.east.addInstance(to: scene, name: "hills.east", flags: .default)
+        // Rasterised only (2.5 M triangles): rays see the coarse ground proxy
+        // (TerrainBuilder.buildRayTracingProxy) where the hillside is.
+        out.inner.addInstance(to: scene, name: "hills.inner", flags: .rasterOnly)
+        out.west.addInstance(to: scene, name: "hills.west", flags: .rasterOnly)
+        out.east.addInstance(to: scene, name: "hills.east", flags: .rasterOnly)
         contentLog("hills: \(roads.count) streets (\(Int(roads.reduce(0) { $0 + $1.length })) m), \(houses.count) houses, \(result.distantLights.count) lights, \((out.inner.triangleCount + out.west.triangleCount + out.east.triangleCount) / 1000)k triangles")
         return result
     }
