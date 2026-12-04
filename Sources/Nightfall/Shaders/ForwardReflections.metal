@@ -69,8 +69,8 @@ kernel void fwr_trace(texture2d<float> front [[texture(0)]],
                       constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                       constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
                       uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= outRaw.get_width() || gid.y >= outRaw.get_height()) return;
-    uint2 size = uint2(front.get_width(), front.get_height());
+    uint2 size = uint2(frame.renderSize);   // valid region of the render-size textures
+    if (any(float2(gid) >= nf_render_valid(1.0f / float(p.block), frame))) return;
     uint2 pixel = min(gid * p.block + p.offset, size - 1u);
     float4 f = front.read(pixel);
     if (f.w <= 0.0f) {                                  // no water or glass here
@@ -99,7 +99,7 @@ kernel void fwr_trace(texture2d<float> front [[texture(0)]],
         if (c.w <= 0.0f) continue;
         float2 q = nf_ndc_to_uv(c.xy / c.w);
         if (any(q < 0.0f) || any(q > 1.0f)) continue;
-        guess = max(guess, nf_luminance(sceneColor.sample(nf_linear_clamp, q, level(0)).rgb));
+        guess = max(guess, nf_luminance(sceneColor.sample(nf_linear_clamp, nf_render_uv(q, frame), level(0)).rgb));
     }
     bool trace = reflectance * exposure.exposure * guess >= p.threshold && roughness < 0.6f && (p.flags & 3u) != 0u;
 
@@ -177,7 +177,7 @@ kernel void fwr_temporal(texture2d<float> raw [[texture(0)]],
                          constant FWRParams& p [[buffer(NFBufferIndexPass)]],
                          constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                          uint2 gid [[thread_position_in_grid]]) {
-    uint2 size = uint2(raw.get_width(), raw.get_height());
+    uint2 size = uint2(nf_render_valid(1.0f / float(p.block), frame));   // valid region
     if (gid.x >= size.x || gid.y >= size.y) return;
     float4 cur = raw.read(gid);
     float2 g = guide.read(gid).rg;
@@ -234,7 +234,7 @@ kernel void fwr_temporal(texture2d<float> raw [[texture(0)]],
     cur.rgb = sum / wsum;
     // Reproject with the motion of the reflected image: a mirror shows a virtual point
     // `distance` behind the surface along the view ray.
-    uint2 fullSize = uint2(frontDepth.get_width(), frontDepth.get_height());
+    uint2 fullSize = uint2(frame.renderSize);
     uint2 pixel = min(gid * p.block + p.offset, fullSize - 1u);
     float2 uv = (float2(pixel) + 0.5f) * frame.invRenderSize;
     float3 P = nf_world_position(uv, frontDepth.read(pixel), frame);
@@ -247,9 +247,11 @@ kernel void fwr_temporal(texture2d<float> raw [[texture(0)]],
         outCount.write(float4(1.0f), gid);
         return;
     }
-    float4 hist = prevAccum.sample(nf_linear_clamp, prevUV, level(0));
+    // The histories cover last frame's reduced region.
+    float2 huv = nf_region_uv(prevUV, nf_prev_render_valid(1.0f / float(p.block), frame), prevAccum);
+    float4 hist = prevAccum.sample(nf_linear_clamp, huv, level(0));
     float3 clamped = clamp(hist.rgb, lo, hi);
-    float n = min(prevCount.sample(nf_point_clamp, prevUV, level(0)).r + 1.0f, 1.0f / max(p.historyWeight, 1e-3f));
+    float n = min(prevCount.sample(nf_point_clamp, huv, level(0)).r + 1.0f, 1.0f / max(p.historyWeight, 1e-3f));
     if (nf_luminance(abs(clamped - hist.rgb)) > 0.1f * max(nf_luminance(hi), 1e-4f)) n = min(n, 4.0f);
     outAccum.write(float4(mix(clamped, cur.rgb, 1.0f / n), cur.a), gid);
     outCount.write(float4(n), gid);

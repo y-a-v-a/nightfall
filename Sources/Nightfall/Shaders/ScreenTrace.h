@@ -90,7 +90,7 @@ inline RTScreenTraceResult rt_screen_trace(texture2d<float> hiz, constant NFFram
         }
         float2 s = s0 + ds * t;
         float cellSize = float(1 << level);
-        int2 levelSize = int2(max(1u, hiz.get_width(level)), max(1u, hiz.get_height(level)));
+        int2 levelSize = nf_mip_valid(frame.renderSize, uint(level));   // valid region of this level
         int2 cell = clamp(int2(floor(s / cellSize)), int2(0), levelSize - 1);
         float zmin = hiz.read(uint2(cell), uint(level)).r;
 

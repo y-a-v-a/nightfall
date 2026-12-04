@@ -12,7 +12,9 @@
 //         reflectance (both faces) x the share of the reflection ray that left the
 //         house (ForwardReflections' miss fraction). The haze is not in here: the
 //         lights take it from the mirrored camera, over the whole path eye -> pane -> light;
-//     g = id of the plane (PlanarMirrors.Selection.id), 0 = no mirror here.
+//     g = slot of the plane in this frame's list (1..NF_MAX_MIRROR_PLANES), 0 = no mirror
+//         here. Small integers, so rg16Float holds them exactly; the resolve maps last
+//         frame's slots to this frame's (MirrorMaskParams.previousSlot).
 //
 // Glass on a chosen plane leaves the city out of its own reflection (the panorama), so
 // each light is counted once.
@@ -27,7 +29,7 @@
 // Keep in sync with PlanarMirrorGPU in ForwardReflectionsPass.swift.
 struct NFMirrorPlane {
     float4 plane;       // xyz unit normal facing the camera, w offset: dot(n, p) + w = 0 on the plane
-    float4 boundsMin;   // xyz world bounds of the reflecting surface, w = plane id (as float)
+    float4 boundsMin;   // xyz world bounds of the reflecting surface, w = slot id 1..4 (as float)
     float4 boundsMax;   // xyz, w = 0
 };
 

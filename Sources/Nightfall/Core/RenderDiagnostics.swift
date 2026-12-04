@@ -89,6 +89,22 @@ public struct RenderDiagnostics: Equatable, Sendable {
     /// timestamps; read `Renderer.encoderTimings`. `NIGHTFALL_ENCODER_TIMING=1`.
     public var encoderTiming = false
 
+    /// What the unused part of every render-size texture is filled with.
+    public enum UnusedRegionFill: String, Equatable, Sendable {
+        /// Very bright magenta (60000 in float formats, 1 in unorm ones,
+        /// the nearest depth): a leak is easy to see.
+        case loud
+        /// The opposite extreme: zero (and the farthest depth). A test renders
+        /// with both fills and checks the pictures are the same.
+        case alternate
+    }
+
+    /// Render-size textures are allocated at the largest scale and only their
+    /// top-left `renderSize` part is used (docs/ARCHITECTURE.md). When set,
+    /// every frame starts by filling the rest of each of them, so a pass that
+    /// reads outside the valid region shows up. `NIGHTFALL_FILL_UNUSED=loud|alternate`.
+    public var unusedRegionFill: UnusedRegionFill?
+
     /// Read shaders from this folder instead of the bundle, for editing them
     /// without rebuilding. Only `RenderContext(shaderDirectory:)` uses it:
     /// pass it there. `NIGHTFALL_SHADER_DIR`.
@@ -131,6 +147,7 @@ public struct RenderDiagnostics: Equatable, Sendable {
         d.forwardReflectionDisabledFlags = UInt32(env["NIGHTFALL_FWR_OFF"] ?? "") ?? 0
         d.logShadowStats = env["NIGHTFALL_SHADOW_STATS"] != nil
         d.encoderTiming = env["NIGHTFALL_ENCODER_TIMING"] == "1"
+        d.unusedRegionFill = env["NIGHTFALL_FILL_UNUSED"].flatMap(UnusedRegionFill.init(rawValue:))
         if let dir = env["NIGHTFALL_SHADER_DIR"], !dir.isEmpty {
             d.shaderDirectory = URL(fileURLWithPath: dir, isDirectory: true)
         }

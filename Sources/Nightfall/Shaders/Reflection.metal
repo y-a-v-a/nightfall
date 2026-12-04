@@ -308,7 +308,7 @@ kernel void refl_temporal(texture2d<float> raw [[texture(0)]],
             float expected = refl_prev_plane_depth(prevUV, P, N, frame);
             if (expected > 0.0f) {
                 float tol = rt_depth_tolerance(expected, NdotV, pa, 2.0f * float(max(params.scale.x, params.scale.y)), 0.02f);
-                rp = rt_reproject(prevGuide, prevUV, frame.renderSize, params.traceSize, params.scale,
+                rp = rt_reproject(prevGuide, prevUV, frame.prevRenderSize, rt_prev_trace_size(params.scale, frame), params.scale,
                                   uint2(offsetPrev), expected, tol, N, 0.9f);
             }
         }
@@ -316,7 +316,7 @@ kernel void refl_temporal(texture2d<float> raw [[texture(0)]],
             float2 prevUV = uv - velocity.read(p).xy - rt_jitter_uv_delta(frame);
             float expected = -(frame.prevView * float4(P, 1.0f)).z;
             float tol = rt_depth_tolerance(expected, NdotV, pa, 2.0f * float(max(params.scale.x, params.scale.y)), 0.03f);
-            rp = rt_reproject(prevGuide, prevUV, frame.renderSize, params.traceSize, params.scale,
+            rp = rt_reproject(prevGuide, prevUV, frame.prevRenderSize, rt_prev_trace_size(params.scale, frame), params.scale,
                               uint2(offsetPrev), expected, tol, N, 0.9f);
         }
         if (rp.valid) {

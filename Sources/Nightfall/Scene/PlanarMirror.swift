@@ -145,8 +145,9 @@ public enum PlanarMirrors {
 
     /// A mirror plane chosen for this frame.
     public struct Selection: Equatable, Sendable {
-        /// Index into the scene's mirror list + 1. Stays the same while the plane stays chosen, so the mask
-        /// history survives other planes coming and going. 0 means "no mirror".
+        /// Index into the scene's mirror list + 1: the plane's identity from frame to frame. The mirror mask
+        /// stores the plane's slot in the chosen list instead (a half float holds 1...4 exactly, not ids above
+        /// 2048); ForwardReflectionsPass maps last frame's slots to this frame's by this id.
         public var id: UInt32
         /// The plane, flipped so the camera is on its positive side.
         public var plane: SIMD4<Float>

@@ -19,6 +19,8 @@ final class ShaderTypesLayoutTests: XCTestCase {
             Probe(name: "NFFrameUniforms.time", metal: "__builtin_offsetof(NFFrameUniforms, time)", swift: MemoryLayout<NFFrameUniforms>.offset(of: \.time)!),
             Probe(name: "NFFrameUniforms.frameIndex", metal: "__builtin_offsetof(NFFrameUniforms, frameIndex)", swift: MemoryLayout<NFFrameUniforms>.offset(of: \.frameIndex)!),
             Probe(name: "NFFrameUniforms.jitter", metal: "__builtin_offsetof(NFFrameUniforms, jitter)", swift: MemoryLayout<NFFrameUniforms>.offset(of: \.jitter)!),
+            Probe(name: "NFFrameUniforms.renderCapacity", metal: "__builtin_offsetof(NFFrameUniforms, renderCapacity)", swift: MemoryLayout<NFFrameUniforms>.offset(of: \.renderCapacity)!),
+            Probe(name: "NFFrameUniforms.prevRenderSize", metal: "__builtin_offsetof(NFFrameUniforms, prevRenderSize)", swift: MemoryLayout<NFFrameUniforms>.offset(of: \.prevRenderSize)!),
             Probe(name: "NFVertex", metal: "sizeof(NFVertex)", swift: MemoryLayout<NFVertex>.stride),
             Probe(name: "NFVertex.uv0", metal: "__builtin_offsetof(NFVertex, uv0)", swift: MemoryLayout<NFVertex>.offset(of: \.uv0)!),
             Probe(name: "NFVertex.color", metal: "__builtin_offsetof(NFVertex, color)", swift: MemoryLayout<NFVertex>.offset(of: \.color)!),
@@ -49,7 +51,7 @@ final class ShaderTypesLayoutTests: XCTestCase {
     }
 
     func testExpectedSizes() {
-        XCTAssertEqual(MemoryLayout<NFFrameUniforms>.stride, 848)
+        XCTAssertEqual(MemoryLayout<NFFrameUniforms>.stride, 864)
         XCTAssertEqual(MemoryLayout<NFVertex>.stride, 64)
         XCTAssertEqual(MemoryLayout<NFSubmesh>.stride, 16)
         XCTAssertEqual(MemoryLayout<NFInstance>.stride, 240)

@@ -5,7 +5,9 @@
 //          current - previous, un-jittered), depth (render, reverse-Z),
 //          linearDepthPyramid mip 0, sceneColorHistory (output size, rgb =
 //          colour, a = accumulated sample weight), taa.prevDepth (last
-//          frame's linear depth), exposure buffer (last frame's value).
+//          frame's linear depth, valid in last frame's render region,
+//          frame.prevRenderSize), exposure buffer (last frame's value).
+//          Render-size inputs are read only inside renderSize.
 // Outputs: resolved (output size; rgb colour, a = sample weight). Sharpening
 //          is done by OutputPass on the display path.
 //
@@ -120,11 +122,13 @@ kernel void taa_resolve(texture2d<float> sceneColor [[texture(0)]],
         float3 world = nf_world_position(sampleUV, closestDepth, frame);
         float expected = closestDepth > 0.0f ? -(frame.prevView * float4(world, 1.0f)).z : NF_SKY_LINEAR_DEPTH;
         // Nearest of the 2×2 previous depths (point sampling avoids mixing foreground and background).
-        float2 pp = prevUV * renderSize - 0.5f;
+        // Last frame's depth covers last frame's render size (it differs after a dynamic-resolution step).
+        float2 pp = prevUV * frame.prevRenderSize - 0.5f;
         int2 b = int2(floor(pp));
+        int2 maxPrevPixel = int2(frame.prevRenderSize) - 1;
         float best = 1e30f;
         for (int j = 0; j < 4; ++j) {
-            int2 q = clamp(b + int2(j & 1, j >> 1), int2(0), maxPixel);
+            int2 q = clamp(b + int2(j & 1, j >> 1), int2(0), maxPrevPixel);
             float zp = prevLinearDepth.read(uint2(q)).r;
             // Only "something was in front of this point last frame" is a disocclusion (history shows the
             // occluder). A farther previous depth means new geometry appeared in front (or a sub-pixel lamp
@@ -208,10 +212,11 @@ kernel void taa_resolve(texture2d<float> sceneColor [[texture(0)]],
 // (disabled pass, or the `.native` mode where the sizes match).
 kernel void taa_passthrough(texture2d<float> sceneColor [[texture(0)]],
                             texture2d<float, access::write> resolved [[texture(1)]],
+                            constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                             uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= resolved.get_width() || gid.y >= resolved.get_height()) return;
     float2 uv = (float2(gid) + 0.5f) / float2(resolved.get_width(), resolved.get_height());
-    float3 c = nf_sanitize(sceneColor.sample(nf_linear_clamp, uv, level(0)).rgb);
+    float3 c = nf_sanitize(sceneColor.sample(nf_linear_clamp, nf_render_uv(uv, frame), level(0)).rgb);
     resolved.write(float4(c, 1.0f), gid);
 }
 
@@ -227,7 +232,8 @@ kernel void taa_exposure_texture(texture2d<float, access::write> dst [[texture(0
 // MetalFX input sanitiser: fp16 overflow (inf) and NaN would poison its history.
 kernel void taa_sanitize(texture2d<float> src [[texture(0)]],
                          texture2d<float, access::write> dst [[texture(1)]],
+                         constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                          uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+    if (gid.x >= uint(frame.renderSize.x) || gid.y >= uint(frame.renderSize.y)) return;
     dst.write(float4(nf_sanitize(src.read(gid).rgb), 1.0f), gid);
 }

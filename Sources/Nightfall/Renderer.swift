@@ -123,6 +123,9 @@ public final class Renderer {
     /// The render scale dynamic resolution has chosen (nil when it is off).
     public var dynamicRenderScale: Float? { dynamicResolution?.scale }
 
+    /// The dynamic resolution controller (tests; nil until the first frame with it on).
+    var dynamicResolutionController: DynamicResolutionController? { dynamicResolution }
+
     /// Starts dynamic resolution again from its largest scale.
     public func resetDynamicResolution() {
         dynamicResolution?.reset()
@@ -197,31 +200,45 @@ public final class Renderer {
 
     // MARK: - Frame
 
+    /// Size render-size textures are allocated at: with dynamic resolution,
+    /// the render size at the top of its ladder, so a scale step never
+    /// reallocates; otherwise the render size itself.
+    private func renderCapacity(output: SIMD2<Int>, render: SIMD2<Int>) -> SIMD2<Int> {
+        guard let controller = dynamicResolution, let top = controller.levels.first else { return render }
+        let c = Self.renderSize(output: output, scale: top)
+        return SIMD2(max(c.x, render.x), max(c.y, render.y))
+    }
+
     /// Resizes and re-applies settings when needed. Returns true when the
-    /// temporal history must be discarded: the output size changed, or the
-    /// render size changed for any reason other than dynamic resolution.
-    /// (When only dynamic resolution moved the render size, the output-size
-    /// TAA history and the world-space caches stay; the render-size history
-    /// textures are recreated, which marks them invalid by themselves.)
+    /// temporal history must be discarded: the output size or the allocated
+    /// render size changed, or the render size changed for any reason other
+    /// than dynamic resolution. A dynamic-resolution step only moves the
+    /// valid region inside the allocated textures: nothing is recreated, no
+    /// pass is resized, the GPU is not waited for, and every history stays
+    /// (passes reproject from last frame's region, `prevRenderSize`).
     private func applySizesAndSettings(output: SIMD2<Int>, scale: Float) throws -> Bool {
         let render = Self.renderSize(output: output, scale: scale)
+        let capacity = renderCapacity(output: output, render: render)
         let renderChanged = render != resources.renderSize
+        let capacityChanged = capacity != resources.renderCapacity
         let outputChanged = output != resources.outputSize
-        let sizeChanged = renderChanged || outputChanged
         let settingsChanged = appliedSettings != settings || appliedDiagnostics != diagnostics
-        guard sizeChanged || settingsChanged else { return false }
+        guard capacityChanged || outputChanged || settingsChanged else {
+            if renderChanged { try resources.setSizes(render: render, capacity: capacity, output: output) }
+            return false
+        }
         // Resizing replaces textures and residency sets that frames still on
         // the GPU may read (some only through argument buffers, which do not
         // keep them alive). Let those frames finish first.
         waitUntilIdle()
         resources.settings = settings
         resources.diagnostics = diagnostics
-        try resources.setSizes(render: render, output: output)
+        try resources.setSizes(render: render, capacity: capacity, output: output)
         try resources.registerStandardTextures()
         for pass in passes { try pass.resize(context: context, resources: resources) }
         appliedSettings = settings
         appliedDiagnostics = diagnostics
-        return outputChanged || (renderChanged && dynamicResolution == nil)
+        return outputChanged || capacityChanged || (renderChanged && dynamicResolution == nil)
     }
 
     private func encodeFrame(scene: Scene, camera: Camera, target: MTLTexture, drawable: MTLDrawable?,
@@ -231,7 +248,10 @@ public final class Renderer {
         let output = SIMD2(target.width, target.height)
         let scale = updateRenderScale()
         if try applySizesAndSettings(output: output, scale: scale) { historyResetRequested = true }
-        let frameScale = currentRenderScale
+        // Frame times go back to the controller tagged with the rung it chose,
+        // not the measured ratio: rounding the size to whole pixels makes the
+        // two differ (0.67 of 160 px is 107 px, 0.66875).
+        let frameScale = scale
 
         let waitStart = CACurrentMediaTime()
         inFlight.wait()
@@ -280,6 +300,9 @@ public final class Renderer {
             var commandBuffer = try context.makeCommandBuffer(label: usePerPassBuffers ? (passes.first?.name ?? "Frame") : "Frame \(frameIndex)")
             encoding = commandBuffer
             resources.encodePendingClears(commandBuffer)
+            if let fill = diagnostics.unusedRegionFill {
+                resources.encodeUnusedRegionFill(commandBuffer, fill: fill, historyInvalid: historyInvalid)
+            }
             let frame = FrameContext(context: context, commandBuffer: commandBuffer, resources: resources, scene: gpu,
                                      sceneModel: scene, camera: camera, settings: settings, diagnostics: diagnostics, uniforms: uniforms,
                                      uniformsSlice: uniformsSlice, allocator: allocator, visibility: Visibility(),
@@ -340,12 +363,14 @@ public final class Renderer {
                 semaphore.signal()
             }
             resources.setExternal(.final, nil)
+            resources.endFrame()
             historyResetRequested = true
             frameIndex += 1
             throw error
         }
 
         resources.swapHistory()
+        resources.endFrame()
         resources.setExternal(.final, nil)
         frameIndex += 1
         let cpuSeconds = CACurrentMediaTime() - cpuStart - waitSeconds
@@ -401,6 +426,11 @@ public final class Renderer {
         u.jitterPixels = jitterPixels
         u.renderSize = SIMD2(Float(render.x), Float(render.y))
         u.invRenderSize = 1 / u.renderSize
+        let capacity = resources.renderCapacity
+        u.renderCapacity = SIMD2(Float(capacity.x), Float(capacity.y))
+        u.invRenderCapacity = 1 / u.renderCapacity
+        let prevRender = historyInvalid ? render : resources.previousRenderSize
+        u.prevRenderSize = SIMD2(Float(prevRender.x), Float(prevRender.y))
         u.outputSize = SIMD2(Float(output.x), Float(output.y))
         u.invOutputSize = 1 / u.outputSize
         u.time = time
@@ -416,6 +446,7 @@ public final class Renderer {
         var flags: NFFrameFlags = []
         if historyInvalid { flags.insert(.historyInvalid) }
         if hasRT { flags.insert(.rayTracing) }
+        if prevRender != render { flags.insert(.renderSizeChanged) }
         u.flags = flags.rawValue
         return u
     }

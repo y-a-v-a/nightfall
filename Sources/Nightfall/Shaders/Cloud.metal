@@ -31,7 +31,7 @@ constexpr sampler cloud_repeat(filter::linear, mip_filter::linear, address::repe
 #define CLOUD_CITY_GAIN 5.0f
 
 struct CloudTraceParams {
-    float4 sizes;      // xy trace size, zw render size
+    float4 sizes;      // xy trace size (valid region of the trace textures), zw render size
     uint maxSteps;
     uint lightSteps;
     float temporalBlend;
@@ -189,7 +189,7 @@ kernel void cloud_trace(depth2d<float, access::read> depth [[texture(0)]],
                         constant AtmosphereParams& a [[buffer(NFBufferIndexPass)]],
                         constant CloudTraceParams& cp [[buffer(NFBufferIndexPass + 1)]],
                         uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= outColor.get_width() || gid.y >= outColor.get_height()) return;
+    if (any(float2(gid) >= cp.sizes.xy)) return;   // valid region only
     CloudTextures tx = { noiseBase, noiseDetail, noiseWeather };
 
     // Farthest scene depth under this trace pixel.
@@ -358,9 +358,9 @@ kernel void cloud_temporal(texture2d<float> current [[texture(0)]],
                            constant CloudTraceParams& cp [[buffer(NFBufferIndexPass + 1)]],
                            constant uint& historyValid [[buffer(NFBufferIndexPass + 2)]],
                            uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= outColor.get_width() || gid.y >= outColor.get_height()) return;
+    if (any(float2(gid) >= cp.sizes.xy)) return;   // valid region only
     float4 c = current.read(gid);
-    int2 size = int2(current.get_width(), current.get_height());
+    int2 size = int2(cp.sizes.xy);
     float4 lo = c, hi = c;
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x) {
@@ -380,7 +380,8 @@ kernel void cloud_temporal(texture2d<float> current [[texture(0)]],
         float2 puv = nf_ndc_to_uv(prev.xy / prev.w);
         if (prev.w > 0.0f && all(puv >= 0.0f) && all(puv <= 1.0f)) {
             constexpr sampler s(filter::linear, address::clamp_to_edge);
-            float4 h = history.sample(s, puv);
+            // The history covers last frame's trace region (it moves with dynamic resolution).
+            float4 h = history.sample(s, nf_region_uv(puv, nf_prev_render_valid(1.0f / float(cp.traceScale), frame), history));
             h = clamp(h, lo, hi);
             result = mix(c, h, cp.temporalBlend);
         }

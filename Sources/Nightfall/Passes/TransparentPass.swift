@@ -38,8 +38,10 @@ public final class TransparentPass: RenderPass {
     private let glassPipeline: MTLRenderPipelineState
     private let velocityPipeline: MTLRenderPipelineState
     private let depthState: MTLDepthStencilState
+    private let mips: RegionMips
 
     public init(context: RenderContext) throws {
+        mips = try RegionMips(context: context)
         let file = "Transparent.metal"
         let d = MTLRenderPipelineDescriptor()
         d.label = "Transparent.glass"
@@ -84,11 +86,14 @@ public final class TransparentPass: RenderPass {
         let copy = r.texture(Self.copyKey)
 
         // Reflections and frosted glass read the scene before any glass: copy it with mips.
+        // Only the valid region (this frame's render size), and mips built over it.
+        let valid = frame.renderSize
         let blit = try frame.makeBlitEncoder("copy")
-        blit.copy(from: sceneColor, sourceSlice: 0, sourceLevel: 0, to: copy, destinationSlice: 0, destinationLevel: 0,
-                  sliceCount: 1, levelCount: 1)
-        if copy.mipmapLevelCount > 1 { blit.generateMipmaps(for: copy) }
+        blit.copy(from: sceneColor, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                  sourceSize: MTLSize(width: valid.x, height: valid.y, depth: 1),
+                  to: copy, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
         blit.endEncoding()
+        try mips.encode(frame: frame, texture: copy, valid: valid)
 
         let u = frame.uniforms
         var p = TransparentParams()

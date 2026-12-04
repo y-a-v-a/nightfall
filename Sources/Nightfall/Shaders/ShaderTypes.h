@@ -142,6 +142,7 @@ enum NFLightFlags {
 enum NFFrameFlags {
     NFFrameFlagHistoryInvalid = 1u << 0,   // first frame, resize or camera cut
     NFFrameFlagRayTracing     = 1u << 1,   // scene acceleration structure is valid
+    NFFrameFlagRenderSizeChanged = 1u << 2, // renderSize differs from prevRenderSize (dynamic resolution step)
 };
 
 // Debug views, NFFrameUniforms.debugView. Keep in sync with DebugView.swift.
@@ -184,11 +185,11 @@ typedef struct NFFrameUniforms {
     simd_float2 jitter;                  // this frame's projection offset in NDC
     simd_float2 prevJitter;
     simd_float2 jitterPixels;            // this frame's offset in render pixels (MetalFX convention: +x right, +y down)
-    simd_float2 renderSize;              // pixels
+    simd_float2 renderSize;              // pixels: the valid region of every render-size texture
     simd_float2 invRenderSize;
     simd_float2 outputSize;
     simd_float2 invOutputSize;
-    simd_float2 _pad0;
+    simd_float2 renderCapacity;          // pixels: allocated size of render-size textures (>= renderSize)
     float time;                          // seconds since renderer start
     float deltaTime;
     float exposure;                      // camera exposure multiplier: 1 / (1.2 * 2^EV100)
@@ -201,6 +202,8 @@ typedef struct NFFrameUniforms {
     uint32_t debugView;                  // NFDebugView
     uint32_t flags;                      // NFFrameFlags
     uint32_t _pad1;
+    simd_float2 invRenderCapacity;
+    simd_float2 prevRenderSize;          // last frame's renderSize: the valid region of render-size histories
 } NFFrameUniforms;
 
 // MARK: - Scene

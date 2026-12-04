@@ -136,7 +136,7 @@ public final class ReflectionPass: RenderPass {
 
         let target = r.texture(.reflections)
         if !denoise {
-            try debugRaw.dispatch(frame, width: target.width, height: target.height, label: "debugRaw") { enc in
+            try debugRaw.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y, label: "debugRaw") { enc in
                 enc.setTextures([raw, target], startingAt: 0)
                 enc.setValue(params, index: NFBufferIndex.pass)
             }
@@ -159,7 +159,7 @@ public final class ReflectionPass: RenderPass {
             result = filtered
         }
         let input = result
-        try upsample.dispatch(frame, width: target.width, height: target.height, label: "upsample") { enc in
+        try upsample.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y, label: "upsample") { enc in
             enc.setTextures([input, guide, r.texture(.depth), r.texture(.gbufferNormal), r.texture(.gbufferMaterial), target],
                             startingAt: 0)
             enc.setValue(params, index: NFBufferIndex.pass)
@@ -169,7 +169,7 @@ public final class ReflectionPass: RenderPass {
     public func writeNeutral(frame: FrameContext) throws {
         for key: TextureKey in ["refl.guide", "refl.accum", "refl.meta"] { frame.resources.discardHistory(key) }
         let target = frame.texture(.reflections)
-        try neutral.dispatch(frame, width: target.width, height: target.height) { enc in
+        try neutral.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y) { enc in
             enc.setTexture(target, index: 0)
         }
     }

@@ -186,8 +186,15 @@ public final class FrameContext {
     }
 
     public var device: MTLDevice { context.device }
+    /// This frame's render size: the valid region of render-size textures.
     public var renderSize: SIMD2<Int> { resources.renderSize }
+    /// Allocated size of render-size textures (docs/ARCHITECTURE.md).
+    public var renderCapacity: SIMD2<Int> { resources.renderCapacity }
     public var outputSize: SIMD2<Int> { resources.outputSize }
+
+    /// The valid region of a registered texture this frame (dispatch over this,
+    /// not over the texture's width and height).
+    public func validSize(_ key: TextureKey) -> SIMD2<Int> { resources.validSize(key) }
 
     /// Shortcut for `resources.texture(key)`.
     public func texture(_ key: TextureKey) -> MTLTexture { resources.texture(key) }
@@ -213,12 +220,32 @@ public final class FrameContext {
         return encoder
     }
 
+    /// A render encoder. When the attachments are render-size textures, the
+    /// render area, viewport and scissor are limited to their valid region,
+    /// so loads, clears, stores and draws never touch the unused part (and
+    /// the tiles there cost nothing).
     public func makeRenderEncoder(_ descriptor: MTLRenderPassDescriptor, _ label: String? = nil) throws -> MTLRenderCommandEncoder {
         profiler?.attach(descriptor, name: label.map { "\(passName).\($0)" } ?? passName)
+        let attachment = descriptor.colorAttachments[0].texture ?? descriptor.depthAttachment.texture
+        var area: SIMD2<Int>?
+        if let t = attachment, let valid = resources.validRenderRegion(of: t) {
+            let level = descriptor.colorAttachments[0].texture != nil ? descriptor.colorAttachments[0].level : descriptor.depthAttachment.level
+            let full = SIMD2(max(1, t.width >> level), max(1, t.height >> level))
+            let v = SIMD2(min(full.x, max(1, valid.x >> level)), min(full.y, max(1, valid.y >> level)))
+            if v != full {
+                descriptor.renderTargetWidth = v.x
+                descriptor.renderTargetHeight = v.y
+                area = v
+            }
+        }
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else {
             throw NightfallError.resourceCreationFailed("render encoder for \(passName)")
         }
         encoder.label = label.map { "\(passName).\($0)" } ?? passName
+        if let area {
+            encoder.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(area.x), height: Double(area.y), znear: 0, zfar: 1))
+            encoder.setScissorRect(MTLScissorRect(x: 0, y: 0, width: area.x, height: area.y))
+        }
         return encoder
     }
 

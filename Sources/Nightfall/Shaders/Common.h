@@ -80,6 +80,53 @@ inline float3 nf_view_ray(float2 uv, constant NFFrameUniforms& frame) {
 // Pixel centre uv for a thread position in a texture of `size`.
 inline float2 nf_pixel_uv(uint2 gid, float2 invSize) { return (float2(gid) + 0.5f) * invSize; }
 
+// MARK: - Sub-rectangle rendering (docs/ARCHITECTURE.md, "Render-size textures")
+//
+// Render-size textures are allocated once at `renderCapacity` (the largest
+// scale dynamic resolution may pick) and only the top-left `renderSize`
+// texels are valid this frame. A texture registered at `.render(s)` has
+// `ceil(renderSize * s)` valid texels. Never read outside the valid region:
+// clamp texel coordinates to it and turn screen uvs (0..1 over the image)
+// into texture uvs with these helpers, which also clamp to the centres of
+// the edge texels so bilinear taps never reach the unused texels.
+
+// Screen uv -> texture uv for a texture with `valid` valid texels out of `size`.
+inline float2 nf_region_uv(float2 uv, float2 valid, float2 size) {
+    return clamp(uv * valid, float2(0.5f), valid - 0.5f) / size;
+}
+// Same, for any 2D texture (size from the texture).
+inline float2 nf_region_uv(float2 uv, float2 valid, texture2d<float> t) {
+    return nf_region_uv(uv, valid, float2(t.get_width(), t.get_height()));
+}
+// Valid size of a `.render(s)` texture this frame and last frame.
+inline float2 nf_render_valid(float s, constant NFFrameUniforms& frame) { return ceil(frame.renderSize * s - 1e-3f); }
+inline float2 nf_prev_render_valid(float s, constant NFFrameUniforms& frame) { return ceil(frame.prevRenderSize * s - 1e-3f); }
+// Screen uv -> texture uv of a full render-size texture (this frame's region).
+inline float2 nf_render_uv(float2 uv, constant NFFrameUniforms& frame) {
+    return clamp(uv * frame.renderSize, float2(0.5f), frame.renderSize - 0.5f) * frame.invRenderCapacity;
+}
+// Screen uv -> texture uv of a full render-size history texture (last frame's region).
+inline float2 nf_prev_render_uv(float2 uv, constant NFFrameUniforms& frame) {
+    return clamp(uv * frame.prevRenderSize, float2(0.5f), frame.prevRenderSize - 0.5f) * frame.invRenderCapacity;
+}
+// Clamp a texel coordinate into a valid region of `valid` texels.
+inline uint2 nf_clamp_texel(int2 p, float2 valid) { return uint2(clamp(p, int2(0), int2(valid) - 1)); }
+inline uint2 nf_clamp_render_texel(int2 p, constant NFFrameUniforms& frame) { return nf_clamp_texel(p, frame.renderSize); }
+// Valid size of mip `level` of a render-size pyramid whose mip 0 has `valid0`
+// valid texels: each level halves, rounding down (DepthPyramid.metal).
+inline int2 nf_mip_valid(float2 valid0, uint level) { return max(int2(valid0) >> int(level), int2(1)); }
+// Screen uv -> texture uv for a trilinear lookup at `lod` in a render-size
+// mip chain built over the valid region (region_downsample_color): clamped to
+// the valid region of the coarser of the two levels the lookup blends.
+inline float2 nf_region_uv_lod(float2 uv, float2 valid0, texture2d<float> t, float lod) {
+    float2 size0 = float2(t.get_width(), t.get_height());
+    uint k = uint(ceil(max(lod, 0.0f)));
+    float2 sizeK = float2(max(int2(size0) >> int(k), int2(1)));
+    float2 validK = float2(nf_mip_valid(valid0, k));
+    float2 x = uv * valid0 / size0 * sizeK;          // texel position at level k
+    return clamp(x, float2(0.5f), validK - 0.5f) / sizeK;
+}
+
 // MARK: - Random numbers
 
 inline uint nf_hash(uint x) {

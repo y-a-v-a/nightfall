@@ -28,14 +28,19 @@ public final class DepthPyramidPass: RenderPass {
         enc.setTexture(r.texture(.depth), index: 0)
         let mip0 = try r.mipView(pyramid, level: 0)
         enc.setTexture(mip0, index: 1)
-        linearize.encode(enc, width: mip0.width, height: mip0.height)
+        // Only the valid region (this frame's render size); each level halves it, rounding down.
+        let valid = r.validSize(.linearDepthPyramid)
+        linearize.encode(enc, width: valid.x, height: valid.y)
         for level in 1..<pyramid.mipmapLevelCount {
             enc.memoryBarrier(scope: .textures)
             let src = try r.mipView(pyramid, level: level - 1)
             let dst = try r.mipView(pyramid, level: level)
+            let srcValid = SIMD2(max(1, valid.x >> (level - 1)), max(1, valid.y >> (level - 1)))
+            let dstValid = SIMD2(max(1, valid.x >> level), max(1, valid.y >> level))
             enc.setTexture(src, index: 0)
             enc.setTexture(dst, index: 1)
-            downsample.encode(enc, width: dst.width, height: dst.height)
+            enc.setValue(SIMD4<UInt32>(UInt32(srcValid.x), UInt32(srcValid.y), UInt32(dstValid.x), UInt32(dstValid.y)), index: NFBufferIndex.pass)
+            downsample.encode(enc, width: dstValid.x, height: dstValid.y)
         }
         enc.endEncoding()
     }

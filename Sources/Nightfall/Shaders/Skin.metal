@@ -88,15 +88,16 @@ kernel void skin_blur_x(constant SkinParams& p [[buffer(NFBufferIndexPass)]],
                         texture2d<float> linearDepth [[texture(4)]],
                         texture2d<float> widthTex [[texture(5)]],
                         texture2d<float, access::write> out [[texture(6)]],
+                        constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                         uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= out.get_width() || gid.y >= out.get_height()) return;
+    if (gid.x >= uint(frame.renderSize.x) || gid.y >= uint(frame.renderSize.y)) return;
     float width = widthTex.read(gid).r;
     if (width <= 0.0f) { out.write(float4(0.0f), gid); return; }
     float depth = linearDepth.read(gid).r;
     float scale = width * p.misc.x / depth;                   // pixels per unit of kernel offset
     float3 c = skin_irradiance(gid, directDiffuse, gi, albedo, material);
     float3 sum = c * taps[0].rgb;
-    int w = int(out.get_width());
+    int w = int(frame.renderSize.x);   // valid region only
     for (uint i = 1; i < uint(p.misc.y); ++i) {
         int x = int(floor(float(gid.x) + 0.5f + taps[i].w * scale));
         if (x < 0 || x >= w) { sum += c * taps[i].rgb; continue; }
@@ -116,7 +117,8 @@ fragment float4 skin_composite(NFFullscreenVaryings in [[stage_in]],
                                texture2d<float> material [[texture(3)]],
                                texture2d<float> linearDepth [[texture(4)]],
                                texture2d<float> widthTex [[texture(5)]],
-                               texture2d<float> blurredX [[texture(6)]]) {
+                               texture2d<float> blurredX [[texture(6)]],
+                               constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]]) {
     uint2 gid = uint2(in.position.xy);
     float width = widthTex.read(gid).r;
     if (width <= 0.0f) return float4(0.0f);
@@ -124,7 +126,7 @@ fragment float4 skin_composite(NFFullscreenVaryings in [[stage_in]],
     float scale = width * p.misc.x / depth;
     float3 c = blurredX.read(gid).rgb;
     float3 irradiance = c * taps[0].rgb;
-    int h = int(blurredX.get_height());
+    int h = int(frame.renderSize.y);   // valid region only
     for (uint i = 1; i < uint(p.misc.y); ++i) {
         int y = int(floor(float(gid.y) + 0.5f + taps[i].w * scale));
         if (y < 0 || y >= h) { irradiance += c * taps[i].rgb; continue; }

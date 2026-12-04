@@ -240,6 +240,7 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
                                 texture2d<float> sceneColor [[texture(15)]],
                                 texture3d<float> bakedLUT [[texture(16)]]) {
     float2 uv = in.uv;
+    float2 ruv = nf_render_uv(uv, frame);   // for the render-size debug textures
     float exposureValue = exposure.exposure > 0.0f ? exposure.exposure : frame.exposure;
     // `display` holds display-referred values in [0, 1] (sRGB-encoded meaning) for SDR.
     float3 display = float3(0.0f);
@@ -275,7 +276,7 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
         // found for each of the four nearest depth texels and then blended, so a silhouette gets a
         // one-pixel transition instead of the halo that blending the depths themselves would give.
         if (params.farExposure.x != 0.0f) {
-            float2 dsize = float2(linearDepth.get_width(), linearDepth.get_height());
+            float2 dsize = frame.renderSize;   // render-size texture: its valid region
             float2 p = suv * dsize - 0.5f;
             int2 i0 = int2(floor(p));
             float2 f = p - floor(p);
@@ -319,39 +320,39 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
             }
         }
     } else if (view == NFDebugViewAlbedo) {
-        display = nf_linear_to_srgb(gAlbedo.sample(nf_point_clamp, uv).rgb);
+        display = nf_linear_to_srgb(gAlbedo.sample(nf_point_clamp, ruv).rgb);
     } else if (view == NFDebugViewNormal) {
-        display = nf_oct_decode(gNormal.sample(nf_point_clamp, uv).xy) * 0.5f + 0.5f;
+        display = nf_oct_decode(gNormal.sample(nf_point_clamp, ruv).xy) * 0.5f + 0.5f;
     } else if (view == NFDebugViewRoughness) {
-        display = float3(gMaterial.sample(nf_point_clamp, uv).r);
+        display = float3(gMaterial.sample(nf_point_clamp, ruv).r);
     } else if (view == NFDebugViewMetallic) {
-        display = float3(gMaterial.sample(nf_point_clamp, uv).g);
+        display = float3(gMaterial.sample(nf_point_clamp, ruv).g);
     } else if (view == NFDebugViewDepth) {
-        float z = linearDepth.sample(nf_point_clamp, uv, level(0)).r;
+        float z = linearDepth.sample(nf_point_clamp, ruv, level(0)).r;
         // Log scale: 0.5 m white -> 1 km black; sky dark blue.
         float t = saturate(log2(max(z, 0.5f) / 0.5f) / log2(2000.0f));
         display = z >= NF_SKY_LINEAR_DEPTH * 0.5f ? float3(0.05f, 0.05f, 0.15f) : float3(1.0f - t);
     } else if (view == NFDebugViewVelocity) {
         // Grey = still. Red/green = motion along +x / +y (uv), scaled so 1% of the screen is fully saturated.
-        float2 v = velocity.sample(nf_point_clamp, uv).xy;
+        float2 v = velocity.sample(nf_point_clamp, ruv).xy;
         display = float3(saturate(0.5f + v * 50.0f), 0.5f);
     } else if (view == NFDebugViewEmissive) {
-        display = nf_linear_to_srgb(debug_tonemap(gEmissive.sample(nf_point_clamp, uv).rgb * exposureValue, params));
+        display = nf_linear_to_srgb(debug_tonemap(gEmissive.sample(nf_point_clamp, ruv).rgb * exposureValue, params));
     } else if (view == NFDebugViewDirect) {
-        float3 c = directDiffuse.sample(nf_point_clamp, uv).rgb + directSpecular.sample(nf_point_clamp, uv).rgb;
+        float3 c = directDiffuse.sample(nf_point_clamp, ruv).rgb + directSpecular.sample(nf_point_clamp, ruv).rgb;
         display = nf_linear_to_srgb(debug_tonemap(c * exposureValue, params));
     } else if (view == NFDebugViewGI) {
-        display = nf_linear_to_srgb(debug_tonemap(giDiffuse.sample(nf_point_clamp, uv).rgb * exposureValue, params));
+        display = nf_linear_to_srgb(debug_tonemap(giDiffuse.sample(nf_point_clamp, ruv).rgb * exposureValue, params));
     } else if (view == NFDebugViewReflections) {
-        float4 r = reflections.sample(nf_point_clamp, uv);
+        float4 r = reflections.sample(nf_point_clamp, ruv);
         display = nf_linear_to_srgb(debug_tonemap(r.rgb * exposureValue, params));
     } else if (view == NFDebugViewShadows) {
-        display = float3(shadowMask.sample(nf_point_clamp, uv).r);
+        display = float3(shadowMask.sample(nf_point_clamp, ruv).r);
     } else if (view == NFDebugViewSceneColor) {
-        display = nf_linear_to_srgb(debug_tonemap(nf_sanitize(sceneColor.sample(nf_linear_clamp, uv).rgb) * exposureValue, params));
+        display = nf_linear_to_srgb(debug_tonemap(nf_sanitize(sceneColor.sample(nf_linear_clamp, ruv).rgb) * exposureValue, params));
     } else {
         // Pass-written views (clusters, fog, ray-traced): `debug` holds display-referred linear colour.
-        display = nf_linear_to_srgb(saturate(debugTexture.sample(nf_point_clamp, uv).rgb));
+        display = nf_linear_to_srgb(saturate(debugTexture.sample(nf_point_clamp, ruv).rgb));
     }
     (void)heat;
 

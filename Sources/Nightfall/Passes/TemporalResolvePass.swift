@@ -54,10 +54,14 @@ public final class TemporalResolvePass: RenderPass {
 
     private var scaler: MTLFXTemporalScaler?
     private var scalerSizes: (SIMD2<Int>, SIMD2<Int>)?
+    private var scalerDynamic = false
     private var exposureTexture: MTLTexture?
     /// MetalFX needs a fresh start after the in-house path ran (its history is stale).
     private var metalFXNeedsReset = true
 
+    /// This frame's linear depth, kept for next frame's disocclusion test (a
+    /// history pair: `prevDepthKey` holds last frame's, valid in last frame's region).
+    static let depthKey: TextureKey = "taa.depth"
     static let prevDepthKey: TextureKey = "taa.prevDepth"
     static let sanitizedKey: TextureKey = "taa.metalFXInput"
 
@@ -75,13 +79,20 @@ public final class TemporalResolvePass: RenderPass {
     }
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
-        try resources.register(Self.prevDepthKey, TextureSpec(.r32Float, .render(), clear: .color(Double(NFConstants.skyLinearDepth), 0, 0, 0)))
+        try resources.registerHistory(Self.depthKey, history: Self.prevDepthKey,
+                                      TextureSpec(.r32Float, .render(), clear: .color(Double(NFConstants.skyLinearDepth), 0, 0, 0)))
         let wantsMetalFX = resources.settings.upscaling.mode == .metalFX && supportsMetalFX
         if wantsMetalFX {
             try resources.register(Self.sanitizedKey, TextureSpec(.rgba16Float, .render()))
-            let sizes = (resources.renderSize, resources.outputSize)
-            if scaler == nil || scalerSizes.map({ $0.0 != sizes.0 || $0.1 != sizes.1 }) ?? true {
-                scaler = try Self.makeScaler(device: context.device, render: sizes.0, output: sizes.1)
+            // Built for the allocated size; each frame says how much of it is used (inputContentWidth).
+            let sizes = (resources.renderCapacity, resources.outputSize)
+            // With dynamic resolution the valid region moves inside the input textures.
+            let dynamic = resources.settings.dynamicResolution.enabled
+            if scaler == nil || scalerSizes.map({ $0.0 != sizes.0 || $0.1 != sizes.1 }) ?? true || scalerDynamic != dynamic {
+                scaler = try Self.makeScaler(device: context.device, render: sizes.0, output: sizes.1,
+                                             minContentScale: dynamic ? resources.settings.dynamicResolution.minScale
+                                                 / max(resources.settings.dynamicResolution.maxScale, 0.01) : nil)
+                scalerDynamic = dynamic
                 scalerSizes = sizes
                 metalFXNeedsReset = true
             }
@@ -92,7 +103,10 @@ public final class TemporalResolvePass: RenderPass {
         }
     }
 
-    static func makeScaler(device: MTLDevice, render: SIMD2<Int>, output: SIMD2<Int>) throws -> MTLFXTemporalScaler {
+    /// - Parameter minContentScale: when set, the scaler accepts input content
+    ///   from this fraction of the input size up to all of it (dynamic resolution).
+    static func makeScaler(device: MTLDevice, render: SIMD2<Int>, output: SIMD2<Int>,
+                           minContentScale: Float? = nil) throws -> MTLFXTemporalScaler {
         let d = MTLFXTemporalScalerDescriptor()
         d.inputWidth = render.x
         d.inputHeight = render.y
@@ -103,7 +117,15 @@ public final class TemporalResolvePass: RenderPass {
         d.motionTextureFormat = .rg16Float
         d.outputTextureFormat = .rgba16Float
         d.isAutoExposureEnabled = false
-        d.isInputContentPropertiesEnabled = false
+        // Dynamic resolution renders into the top-left part of the input textures.
+        if let minContentScale {
+            d.isInputContentPropertiesEnabled = true
+            let supported = MTLFXTemporalScalerDescriptor.supportedInputContentMinScale(device: device)
+            d.inputContentMinScale = max(min(minContentScale, 1), supported)
+            d.inputContentMaxScale = 1
+        } else {
+            d.isInputContentPropertiesEnabled = false
+        }
         guard let scaler = d.makeTemporalScaler(device: device) else {
             throw NightfallError.resourceCreationFailed("MetalFX temporal scaler \(render.x)x\(render.y) -> \(output.x)x\(output.y)")
         }
@@ -153,12 +175,12 @@ public final class TemporalResolvePass: RenderPass {
             enc.setBuffer(r.buffer(.exposure), offset: 0, index: NFBufferIndex.pass)
             enc.setValue(p, index: NFBufferIndex.pass + 1)
         }
-        // Keep this frame's linear depth for next frame's disocclusion test.
-        let prev = r.texture(Self.prevDepthKey)
+        // Keep this frame's linear depth (its valid region) for next frame's disocclusion test.
+        let valid = frame.renderSize
         let blit = try frame.makeBlitEncoder("prevDepth")
         blit.copy(from: r.texture(.linearDepthPyramid), sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
-                  sourceSize: MTLSize(width: prev.width, height: prev.height, depth: 1),
-                  to: prev, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+                  sourceSize: MTLSize(width: valid.x, height: valid.y, depth: 1),
+                  to: r.texture(Self.depthKey), destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
         blit.endEncoding()
     }
 
@@ -171,7 +193,7 @@ public final class TemporalResolvePass: RenderPass {
         }
         // fp16 overflow from very bright emitters arrives as +inf; MetalFX's history must never see it.
         let input = r.texture(Self.sanitizedKey)
-        try sanitize.dispatch(frame, width: input.width, height: input.height) { enc in
+        try sanitize.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y) { enc in
             enc.setTexture(r.texture(.sceneColor), index: 0)
             enc.setTexture(input, index: 1)
         }

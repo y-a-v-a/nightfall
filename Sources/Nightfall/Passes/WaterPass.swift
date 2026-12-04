@@ -70,7 +70,7 @@ public final class WaterPass: RenderPass {
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
         // Mips blur the screen-space reflection by roughness.
-        try resources.register(Self.copyKey, TextureSpec(.rgba16Float, mips: .count(6)))
+        try resources.register(Self.copyKey, TextureSpec(.rgba16Float))   // level 0 only: nothing reads mips
         try resources.register(Self.opaqueDepthKey, TextureSpec(.r32Float))
     }
 
@@ -88,12 +88,13 @@ public final class WaterPass: RenderPass {
         // depth instead of the pool floor's, which showed as dark rectangles on the pool.
         let opaqueDepth = r.texture(Self.opaqueDepthKey)
         let pyramid = r.texture(.linearDepthPyramid)
+        // Only the valid region (this frame's render size). The water reads level 0 only.
+        let valid = MTLSize(width: frame.renderSize.x, height: frame.renderSize.y, depth: 1)
         let blit = try frame.makeBlitEncoder("copy")
-        blit.copy(from: sceneColor, sourceSlice: 0, sourceLevel: 0, to: copy, destinationSlice: 0, destinationLevel: 0,
-                  sliceCount: 1, levelCount: 1)
-        if copy.mipmapLevelCount > 1 { blit.generateMipmaps(for: copy) }
-        blit.copy(from: pyramid, sourceSlice: 0, sourceLevel: 0, to: opaqueDepth, destinationSlice: 0, destinationLevel: 0,
-                  sliceCount: 1, levelCount: 1)
+        blit.copy(from: sceneColor, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(), sourceSize: valid,
+                  to: copy, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+        blit.copy(from: pyramid, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(), sourceSize: valid,
+                  to: opaqueDepth, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
         blit.endEncoding()
 
         let rp = MTLRenderPassDescriptor()

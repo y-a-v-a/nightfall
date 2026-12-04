@@ -75,15 +75,17 @@ inline float3 nf_apply_fog(float3 color, float4 fog) {
 }
 
 // Far fog only, from `range` to `linearDepth`, from the half-resolution far
-// textures (bilinear). Returns scatter (rgb) and grey transmittance (a);
+// textures (bilinear). `farValid`: their valid region this frame,
+// nf_render_valid(0.5f, frame) (render-size textures, Common.h). Returns scatter (rgb) and grey transmittance (a);
 // `transmittance` receives the chromatic transmittance. Assumes uniform
 // extinction along the segment to scale the stored full segment.
-inline float4 nf_sample_fog_far(texture2d<float> farScatter, texture2d<float> farTransmittance, float2 uv,
+inline float4 nf_sample_fog_far(texture2d<float> farScatter, texture2d<float> farTransmittance, float2 uv, float2 farValid,
                                 float linearDepth, float range, thread float3& transmittance) {
     transmittance = float3(1.0f);
     if (linearDepth <= range) return float4(0.0f, 0.0f, 0.0f, 1.0f);
-    float4 s = farScatter.sample(nf_fog_sampler, uv, level(0));
-    float4 t = farTransmittance.sample(nf_fog_sampler, uv, level(0));
+    float2 tuv = nf_region_uv(uv, farValid, farScatter);
+    float4 s = farScatter.sample(nf_fog_sampler, tuv, level(0));
+    float4 t = farTransmittance.sample(nf_fog_sampler, tuv, level(0));
     float end = max(abs(s.a), range + 1.0f);
     float f = saturate((linearDepth - range) / (end - range));
     float3 T = clamp(t.rgb, float3(1e-4f), float3(1.0f));
@@ -98,10 +100,10 @@ inline float4 nf_sample_fog_far(texture2d<float> farScatter, texture2d<float> fa
 // between the camera and a point at `linearDepth` seen through pixel `uv`:
 // the factor the fog composite multiplied the surface at that depth by.
 inline float3 nf_fog_transmittance(float2 uv, float linearDepth, texture3d<float> fogVolume,
-                                   texture2d<float> fogFarScatter, texture2d<float> fogFarTransmittance, float range) {
+                                   texture2d<float> fogFarScatter, texture2d<float> fogFarTransmittance, float2 farValid, float range) {
     float nearT = nf_sample_fog(fogVolume, uv, linearDepth, range).a;
     float3 farT;
-    nf_sample_fog_far(fogFarScatter, fogFarTransmittance, uv, linearDepth, range, farT);
+    nf_sample_fog_far(fogFarScatter, fogFarTransmittance, uv, farValid, linearDepth, range, farT);
     return nearT * farT;
 }
 
@@ -110,10 +112,10 @@ inline float3 nf_fog_transmittance(float2 uv, float linearDepth, texture3d<float
 // `range` = NFSceneUniforms.fogAlbedo.w.
 inline float3 nf_apply_fog(float3 color, float2 uv, float linearDepth,
                            texture3d<float> fogVolume, texture2d<float> fogFarScatter,
-                           texture2d<float> fogFarTransmittance, float range) {
+                           texture2d<float> fogFarTransmittance, float2 farValid, float range) {
     float4 nearFog = nf_sample_fog(fogVolume, uv, linearDepth, range);
     float3 farT;
-    float4 farFog = nf_sample_fog_far(fogFarScatter, fogFarTransmittance, uv, linearDepth, range, farT);
+    float4 farFog = nf_sample_fog_far(fogFarScatter, fogFarTransmittance, uv, farValid, linearDepth, range, farT);
     return nearFog.rgb + nearFog.a * (farFog.rgb + farT * color);
 }
 

@@ -183,12 +183,13 @@ public final class DeferredLightingPass: RenderPass {
         }
         let slotsUsed = writeShadowSlots(frame)
         let vis = r.texture(Self.visibilityKey)
-        params.visScale = vis.width < size.x ? 2 : 1
+        params.visScale = s.halfResolutionVisibility ? 2 : 1
+        let visSize = r.validSize(Self.visibilityKey)
         params.visSlices = UInt32((slotsUsed + 1 + 3) / 4)
         params.contactLength = s.contactShadows ? s.contactShadowLength : 0
         let slots = frame.buffer(Self.slotsKey)
         if shadows {
-            try shadowKernel.dispatch(frame, width: vis.width, height: vis.height) { enc in
+            try shadowKernel.dispatch(frame, width: visSize.x, height: visSize.y) { enc in
                 enc.setTextures([r.texture(.depth), r.texture(.gbufferAlbedo), r.texture(.gbufferNormal), vis], startingAt: 0)
                 enc.setBuffer(frame.buffer(.lightingResources), offset: 0, index: NFBufferIndex.pass)
                 enc.setValue(params, index: NFBufferIndex.pass + 1)

@@ -36,6 +36,7 @@ public struct NFFrameFlags: OptionSet {
     public init(rawValue: UInt32) { self.rawValue = rawValue }
     public static let historyInvalid = NFFrameFlags(rawValue: 1 << 0)
     public static let rayTracing = NFFrameFlags(rawValue: 1 << 1)
+    public static let renderSizeChanged = NFFrameFlags(rawValue: 1 << 2)
 }
 
 public struct NFFrameUniforms {
@@ -59,7 +60,7 @@ public struct NFFrameUniforms {
     public var invRenderSize = SIMD2<Float>(repeating: 1)
     public var outputSize = SIMD2<Float>(repeating: 1)
     public var invOutputSize = SIMD2<Float>(repeating: 1)
-    public var _pad0 = SIMD2<Float>(repeating: 0)
+    public var renderCapacity = SIMD2<Float>(repeating: 1)
     public var time: Float = 0
     public var deltaTime: Float = 0
     public var exposure: Float = 1
@@ -72,6 +73,8 @@ public struct NFFrameUniforms {
     public var debugView: UInt32 = 0
     public var flags: UInt32 = 0
     public var _pad1: UInt32 = 0
+    public var invRenderCapacity = SIMD2<Float>(repeating: 1)
+    public var prevRenderSize = SIMD2<Float>(repeating: 1)
     public init() {}
 }
 

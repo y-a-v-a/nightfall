@@ -76,10 +76,11 @@ public final class CloudPass: RenderPass {
         let scale = traceScale(frame.settings)
         let trace = frame.texture(Self.trace)
         let s = frame.settings.clouds
-        var tp = TraceParams(sizes: SIMD4(Float(trace.width), Float(trace.height), Float(frame.renderSize.x), Float(frame.renderSize.y)),
+        let valid = frame.validSize(Self.trace)
+        var tp = TraceParams(sizes: SIMD4(Float(valid.x), Float(valid.y), Float(frame.renderSize.x), Float(frame.renderSize.y)),
                              maxSteps: UInt32(max(8, s.maxSteps)), lightSteps: UInt32(max(1, s.lightSteps)),
                              temporalBlend: simd_clamp(s.temporalBlend, 0, 0.98), traceScale: UInt32(scale))
-        try traceKernel.dispatch(frame, width: trace.width, height: trace.height, label: "trace") { enc in
+        try traceKernel.dispatch(frame, width: valid.x, height: valid.y, label: "trace") { enc in
             enc.setTextures([frame.texture(.depth), noise.base, noise.detail, noise.weather, frame.texture(.skyViewLUT),
                              frame.texture(.cityLightPyramid), trace, frame.texture(.cloudLayerDepth)], startingAt: 0)
             enc.setAtmosphere(params)
@@ -88,7 +89,7 @@ public final class CloudPass: RenderPass {
         let historyValid: UInt32 = frame.historyInvalid || !frame.resources.isHistoryValid(.cloudLayer) ? 0 : 1
         if historyValid == 0 { tp.temporalBlend = 0 }
         let resolved = frame.texture(.cloudLayer)
-        try temporalKernel.dispatch(frame, width: trace.width, height: trace.height, label: "temporal") { enc in
+        try temporalKernel.dispatch(frame, width: valid.x, height: valid.y, label: "temporal") { enc in
             enc.setTextures([trace, frame.texture(.cloudLayerDepth), frame.texture(Self.historyPrev), resolved], startingAt: 0)
             enc.setValue(tp, index: NFBufferIndex.pass + 1)
             enc.setValue(historyValid, index: NFBufferIndex.pass + 2)

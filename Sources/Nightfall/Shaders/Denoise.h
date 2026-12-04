@@ -51,6 +51,12 @@ inline float2 rt_jitter_uv_delta(constant NFFrameUniforms& frame) {
     return float2(d.x * 0.5f, -d.y * 0.5f);
 }
 
+// Last frame's trace grid: one trace pixel per `scale` block of last frame's
+// render size (it differs from this frame's after a dynamic-resolution step).
+inline uint2 rt_prev_trace_size(uint2 scale, constant NFFrameUniforms& frame) {
+    return uint2(ceil(frame.prevRenderSize / float2(scale) - 1e-3f));
+}
+
 // Result of looking up last frame's history for one pixel: four bilinear taps,
 // each kept only if its stored surface matches (depth and normal).
 struct RTReprojection {
@@ -60,7 +66,9 @@ struct RTReprojection {
 };
 
 // `prevUV`: where the surface was last frame. `expectedDepth`: its linear depth
-// in last frame's view. `traceSize`, `scale`, `prevOffset`: the previous trace grid.
+// in last frame's view. `renderSize`, `traceSize`, `scale`, `prevOffset`: the
+// previous frame's render size and trace grid (frame.prevRenderSize,
+// rt_prev_trace_size).
 inline RTReprojection rt_reproject(texture2d<float> prevGuide, float2 prevUV, float2 renderSize, uint2 traceSize,
                                    uint2 scale, uint2 prevOffset, float expectedDepth, float depthTolerance,
                                    float3 N, float normalCos) {

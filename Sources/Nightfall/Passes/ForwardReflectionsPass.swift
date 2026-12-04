@@ -72,6 +72,8 @@ public final class ForwardReflectionsPass: RenderPass {
     /// tier or with `RenderDiagnostics.forwardReflectionBlock`. A ray costs a lot where the GPU walks
     /// the BVH in software, and water and glass reflections are smooth enough for 4.
     private var block = 4
+    /// Scene ids of last frame's mirror planes, by slot (for remapping the mask history).
+    private var previousMirrorIDs: [UInt32] = []
 
     public init(context: RenderContext) throws {
         let formats: [MTLPixelFormat] = [.rgba16Float]
@@ -152,8 +154,10 @@ public final class ForwardReflectionsPass: RenderPass {
         g.count = SIMD4(UInt32(chosen.count), 0, 0, 0)
         withUnsafeMutableBytes(of: &g.planes) { raw in
             let planes = raw.bindMemory(to: PlanarMirrorGPU.self)
+            // The mask stores the slot (1...4), not the scene-wide id: a half float
+            // holds small integers exactly, not ids above 2048.
             for (i, s) in chosen.enumerated() {
-                planes[i] = PlanarMirrorGPU(plane: s.plane, boundsMin: SIMD4(s.bounds.min, Float(s.id)),
+                planes[i] = PlanarMirrorGPU(plane: s.plane, boundsMin: SIMD4(s.bounds.min, Float(i + 1)),
                                             boundsMax: SIMD4(s.bounds.max, 0))
             }
         }
@@ -174,18 +178,32 @@ public final class ForwardReflectionsPass: RenderPass {
         p.maxRoughness = PlanarMirrors.maxRoughness + 0.005
         p.historyWeight = Self.historyWeight
         p.historyValid = r.isHistoryValid(.mirrorMask) && !frame.historyInvalid ? 1 : 0
+        let ids = frame.visibility.planarMirrors.prefix(PlanarMirrors.maxPlanes).map(\.id)
+        p.previousSlot = Self.slotRemap(previous: previousMirrorIDs, current: ids)
+        previousMirrorIDs = ids
         let params = p
         let planes = Self.mirrorPlanes(frame)
-        try mirrorRaw.dispatch(frame, width: raw.width, height: raw.height, label: "mirrorRaw") { enc in
+        let size = frame.renderSize
+        try mirrorRaw.dispatch(frame, width: size.x, height: size.y, label: "mirrorRaw") { enc in
             enc.setTextures([r.texture(Self.frontKey), r.texture(Self.frontDepthKey), r.texture(Self.accumKey),
                              r.texture(Self.guideKey), raw], startingAt: 0)
             enc.setValue(params, index: NFBufferIndex.pass)
             enc.setValue(planes, index: NFBufferIndex.pass + 1)
         }
-        try mirrorResolve.dispatch(frame, width: mask.width, height: mask.height, label: "mirrorResolve") { enc in
+        try mirrorResolve.dispatch(frame, width: size.x, height: size.y, label: "mirrorResolve") { enc in
             enc.setTextures([raw, r.texture(Self.frontDepthKey), r.texture(Self.mirrorHistoryKey), mask], startingAt: 0)
             enc.setValue(params, index: NFBufferIndex.pass)
         }
+    }
+
+    /// For each of last frame's slots (1...4), the slot the same plane has this
+    /// frame, or 0 when it was not chosen again.
+    static func slotRemap(previous: [UInt32], current: [UInt32]) -> SIMD4<UInt32> {
+        var out = SIMD4<UInt32>(repeating: 0)
+        for (i, id) in previous.prefix(4).enumerated() {
+            if let j = current.firstIndex(of: id) { out[i] = UInt32(j + 1) }
+        }
+        return out
     }
 
     static func hasWater(_ frame: FrameContext) -> Bool {
@@ -197,7 +215,10 @@ public final class ForwardReflectionsPass: RenderPass {
         let r = frame.resources
         let frontDepth = r.texture(Self.frontDepthKey)
         let blit = try frame.makeBlitEncoder("copy depth")
-        blit.copy(from: r.texture(.depth), to: frontDepth)
+        let valid = frame.renderSize
+        blit.copy(from: r.texture(.depth), sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                  sourceSize: MTLSize(width: valid.x, height: valid.y, depth: 1),
+                  to: frontDepth, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
         blit.endEncoding()
 
         let rp = MTLRenderPassDescriptor()
@@ -262,7 +283,8 @@ public final class ForwardReflectionsPass: RenderPass {
         let params = p
 
         let panorama = r.texture(.distantLightsPanorama)
-        try trace.dispatch(frame, width: raw.width, height: raw.height, label: "trace") { enc in
+        let reduced = r.validSize(Self.rawKey)
+        try trace.dispatch(frame, width: reduced.x, height: reduced.y, label: "trace") { enc in
             enc.setTextures([r.texture(Self.frontKey), r.texture(Self.frontDepthKey), r.texture(.linearDepthPyramid),
                              r.texture(.gbufferNormal), r.texture(.gbufferEmissive), r.texture(.velocity),
                              r.texture(.sceneColorHistory)], startingAt: 0)
@@ -275,7 +297,7 @@ public final class ForwardReflectionsPass: RenderPass {
             enc.setBuffer(lighting ?? r.buffer(.rtCacheParams), offset: 0, index: NFBufferIndex.pass + 4)
             enc.setBuffer(frame.buffer(.exposure), offset: 0, index: NFBufferIndex.pass + 5)
         }
-        try temporal.dispatch(frame, width: raw.width, height: raw.height, label: "temporal") { enc in
+        try temporal.dispatch(frame, width: reduced.x, height: reduced.y, label: "temporal") { enc in
             enc.setTextures([raw, guide, r.texture(Self.accumPrevKey), accum, r.texture(Self.frontDepthKey),
                              r.texture(Self.countPrevKey), r.texture(Self.countKey)], startingAt: 0)
             enc.setValue(params, index: NFBufferIndex.pass)
@@ -302,6 +324,7 @@ struct MirrorMaskParams {
     var historyWeight: Float = 0
     var historyValid: UInt32 = 0
     var pad: UInt32 = 0
+    var previousSlot = SIMD4<UInt32>(repeating: 0)
 }
 
 /// `NFMirrorPlane` in PlanarMirrors.h (48 bytes).

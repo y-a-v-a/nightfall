@@ -35,12 +35,13 @@ inline float fw_height_fog_transmittance(float3 a, float3 b, constant NFSceneUni
 
 // Fog between the camera and a point at `linearDepth` (−z_view, m) seen through pixel `uv`:
 // near froxels and far raymarch. rgb = in-scatter (nits), a = grey transmittance.
+// `farValid`: valid region of the far textures, nf_render_valid(0.5f, frame).
 inline float4 fw_fog_sample(texture3d<float> fogVolume, texture2d<float> farScatter, texture2d<float> farTransmittance,
-                            float2 uv, float linearDepth, constant NFSceneUniforms& su) {
+                            float2 uv, float2 farValid, float linearDepth, constant NFSceneUniforms& su) {
     float range = su.fogAlbedo.w;
     float4 near = nf_sample_fog(fogVolume, uv, linearDepth, range);
     float3 farT;
-    float4 far = nf_sample_fog_far(farScatter, farTransmittance, uv, linearDepth, range, farT);
+    float4 far = nf_sample_fog_far(farScatter, farTransmittance, uv, farValid, linearDepth, range, farT);
     return float4(near.rgb + near.a * far.rgb, near.a * far.a);
 }
 

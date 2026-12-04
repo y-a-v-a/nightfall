@@ -322,9 +322,10 @@ inline float3 water_lamp_glow(float3 I, float3 c, float3 P, float3 T, float L, f
 // Reflection seen by this fragment: the traced one for the front-most surface
 // (ForwardReflections), otherwise sky + distant-city panorama.
 inline FWReflection water_reflection(bool front, texture2d<float> accum, texture2d<float> guide, float2 pixel, float linearDepth,
-                                     texture2d<float> sky, texture2d<float> panorama, float3 R, float2 invRenderSize) {
+                                     texture2d<float> sky, texture2d<float> panorama, float3 R, float2 invRenderSize,
+                                     float2 reflValid) {
     FWReflection r;
-    float4 t = front ? fw_front_reflection(accum, guide, pixel, linearDepth, invRenderSize) : float4(0.0f, 0.0f, 0.0f, -1.0f);
+    float4 t = front ? fw_front_reflection(accum, guide, pixel, linearDepth, invRenderSize, reflValid) : float4(0.0f, 0.0f, 0.0f, -1.0f);
     // The traced reflection holds hits and sky; the city lights come from the panorama in this
     // pixel's own (rippled) mirror direction, so ripples break them into streaks per pixel.
     if (t.w >= 0.0f) { r.radiance = t.rgb + fw_distant_light_panorama(panorama, R) * fw_front_miss_fraction(t.w); r.distance = t.w; }
@@ -494,7 +495,7 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
     float3 opaqueP = cam - V * distance * (opaqueDepth / waterDepth);
     float straightPath = max(length(opaqueP - P), 0.0f);
     float verticalDepth = fromAbove ? max(surfaceY - opaqueP.y, 0.0f) : 1.0f;
-    float3 background = sceneCopy.sample(nf_linear_clamp, uv, level(0)).rgb;
+    float3 background = sceneCopy.sample(nf_linear_clamp, nf_render_uv(uv, frame), level(0)).rgb;
 
     float shadowNoise = nf_shadow_noise(uint2(in.position.xy), frame.frameIndex);
     float3 color;
@@ -510,7 +511,7 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
             float3 bent = P + T * min(straightPath, 30.0f);
             float3 proj = fw_project(bent, frame);
             float2 uvB = clamp(proj.xy, float2(0.001f), float2(0.999f));
-            float depthB = linearDepth.sample(nf_point_clamp, uvB, level(0)).r;
+            float depthB = linearDepth.sample(nf_point_clamp, nf_render_uv(uvB, frame), level(0)).r;
             float3 surfaceAtB = fw_project(P, frame);       // the water lies at about this depth
             // Off screen (near the bottom edge the bent ray often leaves it): keep the
             // straight lookup; clamping to the edge row smears it into stripes.
@@ -521,10 +522,10 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
                 pathLength = length(floorP - P);
             }
         }
-        float floorDepth = linearDepth.sample(nf_point_clamp, uvR, level(0)).r;
-        float3 floorColor = sceneCopy.sample(nf_linear_clamp, uvR, level(0)).rgb;
+        float floorDepth = linearDepth.sample(nf_point_clamp, nf_render_uv(uvR, frame), level(0)).r;
+        float3 floorColor = sceneCopy.sample(nf_linear_clamp, nf_render_uv(uvR, frame), level(0)).rgb;
         // Undo the fog the fog pass put on the floor; the water's own fog is applied below.
-        float4 floorFog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uvR, floorDepth, su);
+        float4 floorFog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uvR, nf_render_valid(0.5f, frame), floorDepth, su);
         floorColor = max((floorColor - floorFog.rgb) / max(floorFog.a, 1e-3f), 0.0f);
 
         // The opaque pass lit the floor as if the pool were dry. Light reaching it
@@ -563,7 +564,7 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
         Rdir.y = max(Rdir.y, 0.01f);
         Rdir = normalize(Rdir);
         FWReflection refl = water_reflection(front, reflAccum, reflGuide, in.position.xy, waterDepth, skyViewLUT, panorama, Rdir,
-                                             frame.invRenderSize);
+                                             frame.invRenderSize, fw_reflection_valid(reflAccum, frame));
         float3 f0 = float3((n - 1.0f) * (n - 1.0f) / ((n + 1.0f) * (n + 1.0f)));
         float3 specular = front ? fw_eval_specular_lights(scene, lighting, uv, waterDepth, P, N, V, f0, roughness, shadowNoise, 0.0f)
                                 : float3(0.0f);
@@ -573,7 +574,7 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
 
         // Shoreline: fade the surface in over the first few cm of depth.
         float shore = saturate(verticalDepth / max(p.settings.w, 1e-3f));
-        float4 fog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uv, waterDepth, su);
+        float4 fog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uv, nf_render_valid(0.5f, frame), waterDepth, su);
         color = nf_apply_fog(color, fog);
         color = mix(background, color, shore);
 
@@ -588,7 +589,7 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
     // From below: reflect the pool, transmit the world above (coarse: sky + panorama, and
     // the screen where the bent ray lands on something).
     FWReflection refl = water_reflection(front, reflAccum, reflGuide, in.position.xy, waterDepth, skyViewLUT, panorama, Rdir,
-                                         frame.invRenderSize);
+                                         frame.invRenderSize, fw_reflection_valid(reflAccum, frame));
     float3 above = tir ? 0.0f : fw_sky_radiance(skyViewLUT, panorama, T);
     color = F * refl.radiance + (1.0f - F) * above;
     // Water between the camera and the surface.

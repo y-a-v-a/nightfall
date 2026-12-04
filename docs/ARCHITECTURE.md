@@ -110,12 +110,79 @@ Dynamic resolution (`settings.dynamicResolution`, on in the real-time
 presets, off for `film`) picks the render scale each frame from measured GPU
 frame times: `DynamicResolutionController` (Core/DynamicResolution.swift)
 steps down quickly when frames go over the target and back up slowly when
-there is room, on a fixed ladder of scales. A change of scale recreates the
-render-size textures (their histories start again, as after a resize) and
-keeps the output-size TAA history and the world-space caches (irradiance
-cache, shadow atlas). Passes read the size from the frame, so they need
-nothing special: jitter, motion vectors, the depth pyramid, froxels and the
-half/quarter-size passes all follow the render size of the frame.
+there is room, on a fixed ladder of scales. A change of scale recreates
+nothing: render-size textures are allocated once, at the top of the ladder,
+and each frame renders into their top-left part (next section). Every
+history, render-size and output-size, survives the change.
+
+### Render-size textures (rules for pass authors)
+
+With dynamic resolution on, a texture registered at `.render(s)` is
+allocated at `renderCapacity × s` (rounded up), where `renderCapacity` is the
+render size at the largest scale of the ladder. Only its top-left corner
+holds this frame's picture: the **valid region**, `ceil(renderSize × s)`
+texels. The rest holds stale data from earlier, larger frames. With dynamic
+resolution off (the `film` tier, `--set dynres=0`), capacity and render size
+are the same and the valid region is the whole texture.
+
+The sizes are in `NFFrameUniforms` and on the CPU side:
+
+| What | Shader | Swift |
+|---|---|---|
+| this frame's render size | `frame.renderSize` | `frame.renderSize`, `resources.renderSize` |
+| last frame's render size | `frame.prevRenderSize` | `resources.previousRenderSize` |
+| allocated size | `frame.renderCapacity`, `frame.invRenderCapacity` | `resources.renderCapacity` |
+| valid region of a `.render(s)` texture | `nf_render_valid(s, frame)` | `frame.validSize(key)`, `resources.validSize(of:)` |
+| same, last frame (for histories) | `nf_prev_render_valid(s, frame)` | `resources.previousValidSize(of:)` |
+
+The rules:
+
+1. **Dispatch over the valid region**, not the texture size:
+   `kernel.dispatch(frame, width: frame.renderSize.x, …)` or
+   `frame.validSize(key)`. Never `texture.width`. In the shader, guard with
+   the valid size (`frame.renderSize`, or a size passed in), not
+   `get_width()`.
+2. **Render passes need nothing**: `frame.makeRenderEncoder` sets the
+   render-target size, viewport and scissor to the valid region of the
+   first attachment. Fragment `position.xy` is then in valid-region pixels,
+   and `position.xy * frame.invRenderSize` is the screen uv as before.
+3. **Never read outside the valid region.** Screen uv (0…1 over the image)
+   is not texture uv any more. Convert it:
+   - `nf_render_uv(uv, frame)` for a full render-size texture,
+   - `nf_region_uv(uv, nf_render_valid(s, frame), texture)` for `.render(s)`,
+   - `nf_clamp_texel(p, valid)` for `read()` with a neighbourhood.
+
+   These clamp to the centre of the edge texels, so a bilinear tap never
+   blends in a stale texel. A `gather` must use a 2×2 footprint that stays
+   inside (clamp the centre to `[1, valid − 1]`), as must any other filter
+   with a wider footprint.
+4. **Histories hold last frame's region.** Read the previous half of a
+   history pair with `nf_prev_render_uv` / `nf_prev_render_valid` (or
+   `rt_prev_trace_size` in Denoise.h). After a history reset,
+   `prevRenderSize` equals `renderSize`.
+5. **Mip chains** of render-size textures are valid at level k over
+   `max(1, valid0 >> k)` texels (`nf_mip_valid`). Build them with
+   `RegionMips` (or a pass of your own over the valid region), never with
+   `generateMipmaps`, which averages stale texels into the edge. Sample a
+   level with `nf_region_uv_lod`.
+6. **Copies** copy the valid region only (a blit with `sourceSize` set to
+   the valid size), not the whole texture.
+7. **Output-size textures are not affected** (TAA output, bloom, lens,
+   distant lights). A pass that reads a render-size texture from an
+   output-size pass converts uv with rule 3.
+
+A frame never reallocates for a scale change, and the GPU is not waited
+for. A pass's `resize` runs only when the output size, the capacity or the
+settings change.
+
+To check a pass, set `RenderDiagnostics.unusedRegionFill`
+(`NIGHTFALL_FILL_UNUSED=loud` or `alternate`): every frame, the unused part
+of every render-size texture is filled with huge values (depth at the near
+plane) or with zeros (depth at the far plane). A pass that reads outside the
+valid region then shows bright smears along the right or bottom edge.
+`DynamicResolutionRenderTests.testUnusedRegionDoesNotLeak` and
+`SubRectangleTests` render with both fills through a series of scale steps
+and require the same picture.
 
 By default a frame is one command buffer and `renderer.timings` has only the
 frame's GPU time. With `settings.debug.perPassTiming` on, each pass gets its
@@ -201,7 +268,7 @@ when the producer is switched off:
 | `fogVolume` | rgba16Float 3D | VolumetricFogPass | in-scatter rgb, transmittance a (layout in `Fog.h`) |
 | `lensFlare` | rg11b10Float, output/2 | LensPass | added by OutputPass |
 | `exposure` | buffer | ExposurePass (registered by the renderer) | `NFExposure`, read by OutputPass |
-| `mirrorMask` | rg16Float, render, history pair | ForwardReflectionsPass | flat glass that acts as a mirror for the city lights: r = reflectance × share of the reflection that escapes to the sky, g = plane id (0 = no mirror). Un-jittered and temporally steadied. Cleared to 0. Read by DistantLightsPass (layout in `PlanarMirrors.h`) |
+| `mirrorMask` | rg16Float, render, history pair | ForwardReflectionsPass | flat glass that acts as a mirror for the city lights: r = reflectance × share of the reflection that escapes to the sky, g = the plane's slot in this frame's list of chosen planes, 1–4 (0 = no mirror; slots, not scene ids, because a half float holds only small integers exactly; the history is remapped when the list changes). Un-jittered and temporally steadied. Cleared to 0. Read by DistantLightsPass (layout in `PlanarMirrors.h`) |
 
 A pass's private textures use keys prefixed with the pass name
 (`"gi.halfResNormal"`). `FrameResources` supports history pairs

@@ -440,17 +440,19 @@ vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float2 rpx = nf_ndc_to_uv(clipJ.xy / clipJ.w) * rsize;
     float lightDepth = clipJ.z / clipJ.w;
 
-    // Depth test against the opaque scene: bilinear 2x2 gather, soft at silhouettes.
-    float2 uv = clamp(rpx, float2(0.5f), rsize - 0.5f) * frame.invRenderSize;
-    float2 f = fract(rpx - 0.5f);
-    float4 g = depth.gather(nf_point_clamp, uv);      // (u0,v1) (u1,v1) (u1,v0) (u0,v0)
+    // Depth test against the opaque scene: bilinear 2x2 gather, soft at silhouettes. The
+    // gather's 2x2 footprint stays inside the valid region of the render-size depth.
+    float2 rpc = clamp(rpx, float2(1.0f), max(rsize - 1.0f, float2(1.0f)));
+    float2 uv = clamp(rpx, float2(0.5f), rsize - 0.5f) * frame.invRenderSize;   // screen uv (fog lookup)
+    float2 f = fract(rpc - 0.5f);
+    float4 g = depth.gather(nf_point_clamp, rpc * frame.invRenderCapacity);      // (u0,v1) (u1,v1) (u1,v0) (u0,v0)
     float4 w = float4((1.0f - f.x) * f.y, f.x * f.y, f.x * (1.0f - f.y), (1.0f - f.x) * (1.0f - f.y));
     float4 pass = select(float4(0.0f), float4(1.0f), lightDepth * 1.003f >= g);
     float visibility = dot(w, pass);
     if (visibility <= 0.0f) return dl_culled();
 
     // Fog between the camera and the light (clip.w is the light's linear view depth).
-    float3 T = nf_fog_transmittance(uv, clip.w, fogVolume, fogFarScatter, fogFarTransmittance, p.misc.y);
+    float3 T = nf_fog_transmittance(uv, clip.w, fogVolume, fogFarScatter, fogFarTransmittance, nf_render_valid(0.5f, frame), p.misc.y);
     float tLight = max(nf_luminance(T), 1e-4f);
     // Glass between the camera and the light. The sprites are drawn after the glass was blended,
     // so they would skip its dimming: a clear pane lets through 1 - (its total reflectance),
@@ -514,9 +516,9 @@ vertex DLPoint dl_mirror_vertex(uint vid [[vertex_id]],
 
     // The mirror mask (render size, un-jittered, resolved over frames): bilinear over the 2x2
     // around the image, counting only texels of this plane.
-    float2 msize = float2(mirrorMask.get_width(), mirrorMask.get_height());
-    float2 mp = px * (msize / size);
-    float2 muv = clamp(mp, float2(0.5f), msize - 0.5f) / msize;
+    float2 msize = frame.renderSize;                    // render-size texture: its valid region
+    float2 mp = clamp(px * (msize / size), float2(1.0f), max(msize - 1.0f, float2(1.0f)));
+    float2 muv = mp * frame.invRenderCapacity;
     float2 f = fract(mp - 0.5f);
     float4 mv = mirrorMask.gather(nf_point_clamp, muv, int2(0), component::x);   // (u0,v1) (u1,v1) (u1,v0) (u0,v0)
     float4 mid = mirrorMask.gather(nf_point_clamp, muv, int2(0), component::y);

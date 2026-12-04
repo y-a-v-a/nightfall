@@ -194,6 +194,26 @@ final class PlanarMirrorTests: XCTestCase {
         XCTAssertFalse(passes(SIMD3(5000, 1, 2000)))   // its image is off the wall's part of the screen
     }
 
+    /// The mirror mask stores each plane's slot in this frame's list (1...4),
+    /// not its scene-wide id: rg16Float holds small integers exactly, but not
+    /// ids above 2048 (2049 reads back as 2048). Distant lights compare the
+    /// same slot, and the mask history is remapped when the list changes.
+    func testMirrorIdsAreSlotsAndHistoryIsRemapped() {
+        XCTAssertEqual(Float(Float16(2049)), 2048, "why scene ids cannot go in the mask")
+        let camera = SIMD3<Float>(0, 1.5, 0)
+        let vp = Projection.reverseZInfinite(fovY: 1, aspect: 16 / 9, near: 0.1)
+            * Projection.lookAt(eye: camera, target: SIMD3(0, 1.5, -10))
+        let s = PlanarMirrors.Selection(id: 3001, plane: SIMD4(0, 0, 1, 5), bounds: AABB(min: SIMD3(-3, 0, -5), max: SIMD3(3, 3, -5)),
+                                        ndcRect: SIMD4(-0.5, -0.5, 0.5, 0.5), screenFraction: 0.25)
+        var params = DistantLightsPass.makeMirrors([s], camera: camera, viewProjection: vp)
+        let m = withUnsafeBytes(of: &params.mirrors) { $0.load(as: DLMirror.self) }
+        XCTAssertEqual(m.camera.w, 1, "slot, not the scene id 3001")
+        // Last frame: planes 5, 9, 3001 in slots 1-3. This frame: 3001, 5.
+        let remap = ForwardReflectionsPass.slotRemap(previous: [5, 9, 3001], current: [3001, 5])
+        XCTAssertEqual(remap, SIMD4<UInt32>(2, 0, 1, 0))
+        XCTAssertEqual(ForwardReflectionsPass.slotRemap(previous: [], current: [7]), SIMD4<UInt32>(repeating: 0))
+    }
+
     // MARK: - GPU layouts
 
     func testLayoutsMatchTheShaders() throws {
@@ -201,7 +221,7 @@ final class PlanarMirrorTests: XCTestCase {
         XCTAssertEqual(MemoryLayout<PlanarMirrorsGPU>.stride, 16 + 48 * PlanarMirrors.maxPlanes)
         XCTAssertEqual(MemoryLayout<DLMirror>.stride, 128)
         XCTAssertEqual(MemoryLayout<DLMirrors>.stride, 16 + 128 * PlanarMirrors.maxPlanes)
-        XCTAssertEqual(MemoryLayout<MirrorMaskParams>.stride, 16)
+        XCTAssertEqual(MemoryLayout<MirrorMaskParams>.stride, 32)
 
         // NFMirrorPlanes is in a header: ask the Metal compiler.
         let context = try RenderContext()
@@ -268,11 +288,11 @@ final class PlanarMirrorTests: XCTestCase {
         XCTAssertEqual(scene.resolvedPlanarMirrors.count, 1)
         let mask = renderer.resources.texture(.mirrorMask)
         XCTAssertEqual(mask.pixelFormat, .rg16Float)
-        XCTAssertEqual(mask.width, renderer.resources.renderSize.x)
+        XCTAssertEqual(mask.width, renderer.resources.renderCapacity.x)
         let values = try readRG16(mask, context: context)
         func at(_ x: Int, _ y: Int) -> SIMD2<Float> { values[y * mask.width + x] }
         let centre = at(mask.width / 2, mask.height / 2)
-        XCTAssertEqual(centre.y, 1, accuracy: 0.01, "plane id over the pane")
+        XCTAssertEqual(centre.y, 1, accuracy: 0.01, "plane slot over the pane")
         XCTAssertGreaterThan(centre.x, 0.02, "the pane's reflectance")
         XCTAssertLessThan(centre.x, 0.3)
         XCTAssertEqual(at(2, 2).y, 0, "no mirror in the corner")

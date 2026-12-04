@@ -106,7 +106,7 @@ public final class SkinPass: RenderPass {
                       r.texture(.linearDepthPyramid), widthTex]
         let blurred = r.texture(Self.blurKey)
         let kernel = self.kernel
-        try blurX.dispatch(frame, width: blurred.width, height: blurred.height, label: "blurX") { e in
+        try blurX.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y, label: "blurX") { e in
             e.setValue(p, index: NFBufferIndex.pass)
             e.setBytes(kernel, length: kernel.count * MemoryLayout<SIMD4<Float>>.stride, index: NFBufferIndex.pass + 1)
             e.setTextures(inputs + [blurred], startingAt: 0)

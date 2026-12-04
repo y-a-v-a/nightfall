@@ -134,7 +134,7 @@ kernel void deferred_shadows(depth2d<float, access::read> depth [[texture(0)]],
                              constant DeferredLightingParams& params [[buffer(NFBufferIndexPass + 1)]],
                              device const int* slots [[buffer(NFBufferIndexPass + 2)]],
                              uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= outVis.get_width() || gid.y >= outVis.get_height()) return;
+    if (any(float2(gid) >= nf_render_valid(1.0f / float(params.visScale), frame))) return;
     uint2 src = min(gid * params.visScale, uint2(frame.renderSize) - 1u);
     float d = depth.read(src);
     uint shadingModel = uint(gAlbedo.read(src).a * 255.0f + 0.5f);
@@ -227,7 +227,7 @@ kernel void deferred_lighting(depth2d<float, access::read> depth [[texture(0)]],
                               constant DeferredLightingParams& params [[buffer(NFBufferIndexPass + 1)]],
                               device const int* slots [[buffer(NFBufferIndexPass + 2)]],
                               uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= outDiffuse.get_width() || gid.y >= outDiffuse.get_height()) return;
+    if (gid.x >= uint(frame.renderSize.x) || gid.y >= uint(frame.renderSize.y)) return;
     float d = depth.read(gid);
     float4 a = gAlbedo.read(gid);
     uint shadingModel = uint(a.a * 255.0f + 0.5f);
@@ -260,7 +260,7 @@ kernel void deferred_lighting(depth2d<float, access::read> depth [[texture(0)]],
     uint2 taps[4];
     uint scale = params.visScale;
     if (shadows && scale > 1u) {
-        uint2 lim = uint2(visibility.get_width(), visibility.get_height()) - 1u;
+        uint2 lim = uint2(nf_render_valid(1.0f / float(scale), frame)) - 1u;   // valid region of the visibility texture
         uint2 i0 = gid / scale;
         float2 f = (float2(gid) - float2(i0 * scale)) / float(scale);
         taps[0] = min(i0, lim); taps[1] = min(i0 + uint2(1, 0), lim);
@@ -448,7 +448,7 @@ kernel void deferred_lighting_reference(depth2d<float, access::read> depth [[tex
                                         constant NFLightingResources& lighting [[buffer(NFBufferIndexPass)]],
                                         constant DeferredLightingParams& params [[buffer(NFBufferIndexPass + 1)]],
                                         uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= outDiffuse.get_width() || gid.y >= outDiffuse.get_height()) return;
+    if (gid.x >= uint(frame.renderSize.x) || gid.y >= uint(frame.renderSize.y)) return;
     outShadowMask.write(float4(1.0f), gid);
     float d = depth.read(gid);
     float4 a = gAlbedo.read(gid);

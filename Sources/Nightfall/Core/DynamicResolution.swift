@@ -120,6 +120,11 @@ public final class DynamicResolutionController {
         return false
     }
 
+    /// Moves to rung `index` as if the controller had chosen it (tests).
+    func force(levelIndex index: Int) {
+        _ = change(to: min(max(index, 0), levels.count - 1))
+    }
+
     private func change(to index: Int) -> Bool {
         guard index != levelIndex else { return false }
         levelIndex = index

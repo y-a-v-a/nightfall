@@ -123,7 +123,15 @@ public final class FrameResources {
     public let context: RenderContext
     public var device: MTLDevice { context.device }
 
+    /// This frame's render size: the valid top-left region of every
+    /// render-size texture (docs/ARCHITECTURE.md, "Render-size textures").
     public private(set) var renderSize = SIMD2<Int>(1, 1)
+    /// Last frame's render size: the valid region of render-size histories.
+    public private(set) var previousRenderSize = SIMD2<Int>(1, 1)
+    /// Size render-size textures are allocated at (at least `renderSize`):
+    /// the largest render size dynamic resolution may pick, so a scale step
+    /// changes only the valid region and never reallocates.
+    public private(set) var renderCapacity = SIMD2<Int>(1, 1)
     public private(set) var outputSize = SIMD2<Int>(1, 1)
     /// Settings in effect; passes may read them in `resize`.
     public internal(set) var settings: RenderSettings
@@ -171,35 +179,88 @@ public final class FrameResources {
 
     // MARK: Sizes
 
-    func setSizes(render: SIMD2<Int>, output: SIMD2<Int>) throws {
-        guard render != renderSize || output != outputSize else { return }
+    /// Sets this frame's sizes. Textures are recreated only when their
+    /// allocated size changes: render-size ones when `capacity` changes,
+    /// output-size ones when `output` changes. Moving `render` inside the
+    /// capacity recreates nothing (dynamic resolution steps).
+    func setSizes(render: SIMD2<Int>, capacity: SIMD2<Int>, output: SIMD2<Int>) throws {
+        let capacity = SIMD2(max(capacity.x, render.x), max(capacity.y, render.y))
+        let capacityChanged = capacity != renderCapacity
+        let outputChanged = output != outputSize
         renderSize = render
+        renderCapacity = capacity
         outputSize = output
-        // Recreate everything whose size depends on resolution.
-        for (key, entry) in textures where Self.dependsOnResolution(entry.spec) {
+        guard capacityChanged || outputChanged else { return }
+        func affected(_ spec: TextureSpec) -> Bool {
+            switch spec.size {
+            case .render: return capacityChanged
+            case .output: return outputChanged
+            case .fixed: return false
+            }
+        }
+        for (key, entry) in textures where affected(entry.spec) {
             textures[key] = TextureEntry(spec: entry.spec, texture: try makeTexture(key, entry.spec))
         }
-        for (key, entry) in pairs where Self.dependsOnResolution(entry.spec) {
+        for (key, entry) in pairs where affected(entry.spec) {
             pairs[key] = try makePair(entry.spec, currentKey: entry.currentKey, previousKey: entry.previousKey, autoSwap: entry.autoSwap)
         }
+        if capacityChanged { previousRenderSize = render }
         mipViews.removeAll()
     }
 
-    private static func dependsOnResolution(_ spec: TextureSpec) -> Bool {
-        if case .fixed = spec.size { return false }
-        return true
-    }
+    /// Called by the renderer after each frame: this frame's render size
+    /// becomes the valid region of the histories.
+    func endFrame() { previousRenderSize = renderSize }
 
-    /// Pixel size a spec resolves to at the current resolution.
+    /// Allocated pixel size a spec resolves to (render-size specs use the
+    /// capacity). Use `validSize(of:)` for the part that is used this frame.
     public func pixelSize(of size: TextureSize) -> SIMD2<Int> {
-        func scaled(_ base: SIMD2<Int>, _ s: Float) -> SIMD2<Int> {
-            SIMD2(max(1, Int((Float(base.x) * s).rounded(.up))), max(1, Int((Float(base.y) * s).rounded(.up))))
-        }
         switch size {
-        case .render(let s): return scaled(renderSize, s)
-        case .output(let s): return scaled(outputSize, s)
+        case .render(let s): return Self.scaled(renderCapacity, s)
+        case .output(let s): return Self.scaled(outputSize, s)
         case .fixed(let w, let h): return SIMD2(max(1, w), max(1, h))
         }
+    }
+
+    /// The valid region of a texture of this size this frame, from its
+    /// top-left corner: `ceil(renderSize * s)` for `.render(s)`, the whole
+    /// texture otherwise. Dispatch and draw over this, never over the
+    /// texture's width and height.
+    public func validSize(of size: TextureSize) -> SIMD2<Int> {
+        if case .render(let s) = size { return Self.scaled(renderSize, s) }
+        return pixelSize(of: size)
+    }
+
+    /// Last frame's valid region (for reading a history).
+    public func previousValidSize(of size: TextureSize) -> SIMD2<Int> {
+        if case .render(let s) = size { return Self.scaled(previousRenderSize, s) }
+        return pixelSize(of: size)
+    }
+
+    /// The valid region of a registered texture (the whole texture for
+    /// external and unknown ones).
+    public func validSize(_ key: TextureKey) -> SIMD2<Int> {
+        if let spec = spec(key), external[key] == nil { return validSize(of: spec.size) }
+        let t = texture(key)
+        return SIMD2(t.width, t.height)
+    }
+
+    /// The valid region of a texture this frame, found by identity, when it
+    /// is a registered render-size texture (nil otherwise: use all of it).
+    public func validRenderRegion(of texture: MTLTexture) -> SIMD2<Int>? {
+        let id = ObjectIdentifier(texture)
+        var spec: TextureSpec?
+        if let e = textures.values.first(where: { ObjectIdentifier($0.texture) == id }) {
+            spec = e.spec
+        } else if let e = pairs.values.first(where: { ObjectIdentifier($0.pair.current) == id || ObjectIdentifier($0.pair.previous) == id }) {
+            spec = e.spec
+        }
+        guard let spec, case .render = spec.size else { return nil }
+        return validSize(of: spec.size)
+    }
+
+    static func scaled(_ base: SIMD2<Int>, _ s: Float) -> SIMD2<Int> {
+        SIMD2(max(1, Int((Float(base.x) * s).rounded(.up))), max(1, Int((Float(base.y) * s).rounded(.up))))
     }
 
     // MARK: Registration
@@ -290,6 +351,11 @@ public final class FrameResources {
         if let p = pairs[key] { return p.spec }
         if let owner = pairAliases[key] { return pairs[owner]?.spec }
         return nil
+    }
+
+    /// The pair for `key`, or nil when it is not a pair (tests).
+    func pairIfPresent(_ key: TextureKey) -> TexturePair? {
+        (pairs[key] ?? pairAliases[key].flatMap { pairs[$0] })?.pair
     }
 
     /// The pair registered with `registerHistory` or `registerPingPong`. A
@@ -390,6 +456,96 @@ public final class FrameResources {
         for (texture, value) in pendingClears { Self.encodeClear(texture, value, commandBuffer) }
         commandBuffer.popDebugGroup()
         pendingClears.removeAll()
+    }
+
+    // MARK: Unused-region fill (RenderDiagnostics.unusedRegionFill)
+
+    private var fillSources: [String: MTLTexture] = [:]
+
+    /// Fills the part of every render-size texture outside its valid region
+    /// (and of every mip level, by the pyramid rule: each level halves,
+    /// rounding down) with the fill's value. History textures read this
+    /// frame keep last frame's region; everything else keeps this frame's.
+    func encodeUnusedRegionFill(_ commandBuffer: MTLCommandBuffer, fill: RenderDiagnostics.UnusedRegionFill, historyInvalid: Bool) {
+        var jobs: [(MTLTexture, TextureSpec, SIMD2<Int>)] = []
+        for entry in textures.values { jobs.append((entry.texture, entry.spec, renderSize)) }
+        for entry in pairs.values {
+            jobs.append((entry.pair.current, entry.spec, renderSize))
+            // The previous half of a history pair holds last frame's region.
+            let prev = entry.previousKey != nil && !historyInvalid ? previousRenderSize : renderSize
+            jobs.append((entry.pair.previous, entry.spec, prev))
+        }
+        commandBuffer.pushDebugGroup("FrameResources.fillUnused")
+        defer { commandBuffer.popDebugGroup() }
+        jobs = jobs.filter { texture, spec, _ in
+            guard case .render = spec.size else { return false }
+            return texture.textureType == .type2D || texture.textureType == .type2DArray
+        }
+        // The fill sources first: making one encodes a clear, which cannot
+        // happen while the blit encoder is open.
+        var sources: [MTLPixelFormat: MTLTexture] = [:]
+        for (texture, _, _) in jobs where sources[texture.pixelFormat] == nil {
+            sources[texture.pixelFormat] = fillSource(texture.pixelFormat, fill: fill, commandBuffer: commandBuffer)
+        }
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else { return }
+        blit.label = "fillUnused"
+        for (texture, spec, render) in jobs {
+            guard case .render(let s) = spec.size, let source = sources[texture.pixelFormat] else { continue }
+            let valid0 = Self.scaled(render, s)
+            let slices = texture.textureType == .type2DArray ? texture.arrayLength : 1
+            for level in 0..<texture.mipmapLevelCount {
+                let w = max(1, texture.width >> level), h = max(1, texture.height >> level)
+                let vw = min(w, max(1, valid0.x >> level)), vh = min(h, max(1, valid0.y >> level))
+                // Right strip (full height) and bottom strip (valid width).
+                var rects: [(Int, Int, Int, Int)] = []
+                if vw < w { rects.append((vw, 0, w - vw, h)) }
+                if vh < h { rects.append((0, vh, vw, h - vh)) }
+                for (x, y, rw, rh) in rects {
+                    for slice in 0..<slices {
+                        blit.copy(from: source, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                                  sourceSize: MTLSize(width: rw, height: rh, depth: 1),
+                                  to: texture, destinationSlice: slice, destinationLevel: level,
+                                  destinationOrigin: MTLOrigin(x: x, y: y, z: 0))
+                    }
+                }
+            }
+        }
+        blit.endEncoding()
+    }
+
+    /// A capacity-sized texture of `format` holding the fill value (made once).
+    private func fillSource(_ format: MTLPixelFormat, fill: RenderDiagnostics.UnusedRegionFill,
+                            commandBuffer: MTLCommandBuffer) -> MTLTexture? {
+        let size = SIMD2(max(renderCapacity.x, 1), max(renderCapacity.y, 1))
+        let key = "\(format.rawValue).\(fill.rawValue)"
+        if let t = fillSources[key], t.width >= size.x, t.height >= size.y { return t }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: size.x, height: size.y, mipmapped: false)
+        d.usage = [.shaderRead, .renderTarget]
+        d.storageMode = .private
+        guard let t = device.makeTexture(descriptor: d) else { return nil }
+        t.label = "fillUnused.\(key)"
+        let value: ClearValue
+        let isDepth = format == .depth32Float || format == .depth16Unorm || format == .depth32Float_stencil8
+        switch (fill, isDepth) {
+        case (.loud, true): value = .depth(1)          // reverse-Z: nearest possible
+        case (.alternate, true): value = .depth(0)     // farthest (sky)
+        case (.loud, false):
+            let big = Self.isFloatFormat(format) ? 60000.0 : 1.0
+            let low = Self.isSnormFormat(format) ? -1.0 : 0.0
+            value = .color(big, low, big, big)
+        case (.alternate, false): value = .zero
+        }
+        Self.encodeClear(t, value, commandBuffer)
+        fillSources[key] = t
+        return t
+    }
+
+    private static func isFloatFormat(_ f: MTLPixelFormat) -> Bool {
+        [.r16Float, .rg16Float, .rgba16Float, .r32Float, .rg32Float, .rgba32Float, .rg11b10Float, .rgb9e5Float].contains(f)
+    }
+
+    private static func isSnormFormat(_ f: MTLPixelFormat) -> Bool {
+        [.r8Snorm, .rg8Snorm, .rgba8Snorm, .r16Snorm, .rg16Snorm, .rgba16Snorm].contains(f)
     }
 
     // MARK: Creation

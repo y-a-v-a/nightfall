@@ -24,7 +24,7 @@ public final class DebugRayTracePass: RenderPass {
               let kernel, frame.scene.hasRayTracing else { return }
         let target = frame.texture(.debug)
         let mode: UInt32 = frame.debugView == .rayTracedAlbedo ? 0 : 1
-        try kernel.dispatch(frame, width: target.width, height: target.height) { enc in
+        try kernel.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y) { enc in
             enc.setTexture(target, index: 0)
             enc.setValue(mode, index: NFBufferIndex.pass)
         }

@@ -187,6 +187,127 @@ final class DynamicResolutionRenderTests: XCTestCase {
         }, "an output-size history should still be valid")
     }
 
+    /// Frame times reach the controller tagged with the rung it chose, not the
+    /// measured width ratio. At 160 px, 0.67 gives 107 px (0.66875): with the
+    /// measured ratio every sample was dropped as "from another scale" and the
+    /// controller never moved. With a target no frame can meet it must step down.
+    func testSamplesCountWhenRoundingChangesTheMeasuredScale() throws {
+        let context = try RenderContext()
+        var settings = RenderSettings.high
+        settings.dynamicResolution.minScale = 0.4
+        settings.dynamicResolution.maxScale = 0.67
+        settings.dynamicResolution.targetFrameMilliseconds = 1
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let scene = RenderSmokeTests().makeScene()
+        let camera = Camera.lookingAt(eye: SIMD3(0, 1.5, 5), target: SIMD3(0, 0.5, 0))
+        let target = try ImageExport.makeTarget(context: context, width: 160, height: 90)
+        XCTAssertNotEqual(Float(Renderer.renderSize(output: SIMD2(160, 90), scale: 0.67).x) / 160, 0.67)
+        for _ in 0..<30 {
+            try renderer.render(scene: scene, camera: camera, to: target)
+            renderer.waitUntilIdle()                 // the frame time is in the inbox for the next frame
+        }
+        let scale = try XCTUnwrap(renderer.dynamicRenderScale)
+        XCTAssertLessThan(scale, 0.67, "the controller ignored every sample")
+    }
+
+    /// A dynamic-resolution step only moves the valid region: no texture is
+    /// recreated (render-size or output-size) and every history stays valid,
+    /// so TAA keeps its accumulated picture through the change.
+    func testScaleStepKeepsTexturesAndHistory() throws {
+        let context = try RenderContext()
+        var settings = RenderSettings.high
+        settings.dynamicResolution.minScale = 0.4
+        settings.dynamicResolution.maxScale = 0.67
+        settings.dynamicResolution.step = 0.05
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let scene = RenderSmokeTests().makeScene()
+        let camera = Camera.lookingAt(eye: SIMD3(0, 1.5, 5), target: SIMD3(0, 0.5, 0))
+        let target = try ImageExport.makeTarget(context: context, width: 160, height: 90)
+        for _ in 0..<4 { try renderer.render(scene: scene, camera: camera, to: target) }
+        renderer.waitUntilIdle()
+        let controller = try XCTUnwrap(renderer.dynamicResolutionController)
+        let r = renderer.resources
+        // Every texture, both halves of each pair (pairs swap every frame).
+        func identities() -> Set<ObjectIdentifier> {
+            var out = Set<ObjectIdentifier>()
+            for key in r.registeredTextureKeys {
+                if let p = r.pairIfPresent(key) {
+                    out.insert(ObjectIdentifier(p.current)); out.insert(ObjectIdentifier(p.previous))
+                } else if let t = r.textureIfPresent(key) {
+                    out.insert(ObjectIdentifier(t))
+                }
+            }
+            return out
+        }
+        let before = identities()
+        let capacity = r.renderCapacity
+        var historyKeys = r.registeredTextureKeys.filter { r.isHistoryValid($0) }
+        XCTAssertFalse(historyKeys.isEmpty)
+        for level in [3, 5, 1, 0] {
+            controller.force(levelIndex: level)
+            try renderer.render(scene: scene, camera: camera, to: target)
+            renderer.waitUntilIdle()
+            let scale = controller.levels[level]
+            XCTAssertEqual(r.renderSize, Renderer.renderSize(output: SIMD2(160, 90), scale: scale), "rung \(level)")
+            XCTAssertEqual(r.renderCapacity, capacity, "rung \(level): the allocation must not change")
+            let now = identities()
+            let changed = r.registeredTextureKeys.filter { key in
+                r.textureIfPresent(key).map { !before.contains(ObjectIdentifier($0)) } ?? false
+            }
+            XCTAssertEqual(now, before, "rung \(level): the set of textures changed")
+            XCTAssertEqual(changed, [], "rung \(level): these textures were recreated")
+            for key in historyKeys {
+                XCTAssertTrue(r.isHistoryValid(key), "rung \(level): history \(key) was discarded")
+            }
+            historyKeys = historyKeys.filter { r.isHistoryValid($0) }
+        }
+    }
+
+    /// The part of each render-size texture outside this frame's region never
+    /// reaches the picture: rendering with that part filled with huge values
+    /// and with zeros, through a series of scale steps, gives the same output.
+    func testUnusedRegionDoesNotLeak() throws {
+        let scene = RenderSmokeTests().makeScene()
+        let a = try renderWithFill(.loud, scene: scene)
+        let b = try renderWithFill(.alternate, scene: scene)
+        XCTAssertEqual(a.count, b.count)
+        var worst = 0, bright = 0
+        for i in 0..<a.count {
+            worst = max(worst, abs(Int(a[i]) - Int(b[i])))
+            if i % 4 != 3 && a[i] == 255 { bright += 1 }
+        }
+        XCTAssertLessThanOrEqual(worst, 2, "the unused region leaks into the output")
+        XCTAssertLessThan(bright, a.count / 400, "clipped pixels: the huge fill value reached the output")
+    }
+
+    private func renderWithFill(_ fill: RenderDiagnostics.UnusedRegionFill, scene: Scene) throws -> [UInt8] {
+        let context = try RenderContext()
+        var settings = RenderSettings.high
+        settings.dynamicResolution.minScale = 0.4
+        settings.dynamicResolution.maxScale = 0.67
+        settings.dynamicResolution.step = 0.05
+        settings.upscaling.jitterSequenceLength = 1
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.diagnostics.unusedRegionFill = fill
+        renderer.fixedTimeStep = 1.0 / 60.0
+        var camera = Camera.lookingAt(eye: SIMD3(0, 1.5, 5), target: SIMD3(0, 0.5, 0))
+        camera.iso = 400
+        let target = try ImageExport.makeTarget(context: context, width: 160, height: 90)
+        try renderer.render(scene: scene, camera: camera, to: target)
+        let controller = try XCTUnwrap(renderer.dynamicResolutionController)
+        for level in [0, 2, 5, 1, 4, 0, 3] {
+            controller.force(levelIndex: level)
+            for _ in 0..<3 {
+                camera.position.x += 0.01
+                try renderer.render(scene: scene, camera: camera, to: target)
+            }
+        }
+        renderer.waitUntilIdle()
+        return try ImageExport.read(target, context: context).pixels
+    }
+
     private func checkSizes(_ renderer: Renderer, scale: Float) throws {
         let r = renderer.resources
         let render = Renderer.renderSize(output: SIMD2(160, 90), scale: scale)

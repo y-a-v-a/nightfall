@@ -25,6 +25,7 @@ struct MirrorMaskParams {
     float historyWeight;   // smallest weight of a new frame
     uint historyValid;
     uint pad;
+    uint4 previousSlot;    // last frame's slot id - 1 -> this frame's slot id (0: that plane is gone)
 };
 
 kernel void fwr_mirror_raw(texture2d<float> front [[texture(0)]],
@@ -36,7 +37,7 @@ kernel void fwr_mirror_raw(texture2d<float> front [[texture(0)]],
                            constant NFMirrorPlanes& mirrors [[buffer(NFBufferIndexPass + 1)]],
                            constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                            uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= outRaw.get_width() || gid.y >= outRaw.get_height()) return;
+    if (gid.x >= uint(frame.renderSize.x) || gid.y >= uint(frame.renderSize.y)) return;
     float4 f = front.read(gid);
     if (f.w <= 0.0f || f.z > p.maxRoughness) { outRaw.write(float4(0.0f), gid); return; }
     float2 pixel = float2(gid) + 0.5f;
@@ -48,7 +49,7 @@ kernel void fwr_mirror_raw(texture2d<float> front [[texture(0)]],
     if (id == 0u) { outRaw.write(float4(0.0f), gid); return; }
 
     // The share of the reflection that left the local scene, as Transparent.metal weights the panorama.
-    float4 t = fw_front_reflection(reflAccum, reflGuide, pixel, lin, frame.invRenderSize);
+    float4 t = fw_front_reflection(reflAccum, reflGuide, pixel, lin, frame.invRenderSize, fw_reflection_valid(reflAccum, frame));
     float escaped = t.w >= 0.0f ? fw_front_miss_fraction(t.w) : 1.0f;
     outRaw.write(float4(f.w * escaped, float(id), 0.0f, 0.0f), gid);
 }
@@ -65,9 +66,9 @@ kernel void fwr_mirror_resolve(texture2d<float> raw [[texture(0)]],
                                constant MirrorMaskParams& p [[buffer(NFBufferIndexPass)]],
                                constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                                uint2 gid [[thread_position_in_grid]]) {
-    int2 size = int2(raw.get_width(), raw.get_height());
+    int2 size = int2(frame.renderSize);   // valid region of the render-size textures
     if (int(gid.x) >= size.x || int(gid.y) >= size.y) return;
-    float2 inv = 1.0f / float2(size);
+    float2 inv = frame.invRenderCapacity;
     // A raw sample at pixel i shows the scene at i + 0.5 - jitter: this pixel's centre is at
     // raw position c + 0.5 + jitter. Bilinear over the four raw samples around it, keeping the
     // plane with the most weight (two planes rarely meet without a mullion between them).
@@ -76,9 +77,15 @@ kernel void fwr_mirror_resolve(texture2d<float> raw [[texture(0)]],
     float2 f = t - float2(base);
     // A gather at the corner between texels base and base + 1 returns, in order, the texels
     // (base.x, base.y + 1), (base.x + 1, base.y + 1), (base.x + 1, base.y), (base.x, base.y).
-    float2 corner = float2(base + 1) * inv;
+    // Past the last valid column (row) the texel is the last valid one, as clamp-to-edge
+    // would give: gather one texel further in and repeat its x1 column (y1 row).
+    int2 cornerTexel = min(base + 1, size - 1);
+    bool2 shifted = cornerTexel < base + 1;
+    float2 corner = float2(cornerTexel) * inv;
     float4 values = raw.gather(nf_point_clamp, corner, int2(0), component::x);
     float4 idf = raw.gather(nf_point_clamp, corner, int2(0), component::y);
+    if (shifted.x) { values.xw = values.yz; idf.xw = idf.yz; }
+    if (shifted.y) { values.zw = values.yx; idf.zw = idf.yx; }
     uint4 ids = uint4(idf + 0.5f);
     // No mirror in any of the four: the mask is 0 whatever the history says.
     if (all(ids == 0u)) { outMask.write(float4(0.0f), gid); return; }
@@ -96,7 +103,9 @@ kernel void fwr_mirror_resolve(texture2d<float> raw [[texture(0)]],
     // history): four gathers at the corners base, base + (2, 0), base + (0, 2), base + (2, 2).
     float lo = cur, hi = cur;
     for (int k = 0; k < 4; ++k) {
-        float2 c = float2(base + int2((k & 1) * 2, (k >> 1) * 2)) * inv;
+        // Moving a corner inward at the far edges keeps the same set of texels (the ones a
+        // clamp-to-edge read would give), so min and max are unchanged.
+        float2 c = float2(min(base + int2((k & 1) * 2, (k >> 1) * 2), size - 1)) * inv;
         float4 v = fwr_same_plane(raw.gather(nf_point_clamp, c, int2(0), component::x),
                                   raw.gather(nf_point_clamp, c, int2(0), component::y), id);
         lo = min(lo, min(min(v.x, v.y), min(v.z, v.w)));
@@ -113,8 +122,12 @@ kernel void fwr_mirror_resolve(texture2d<float> raw [[texture(0)]],
             float4 pc = frame.prevViewProjNoJitter * float4(P, 1.0f);
             float2 prevUV = nf_ndc_to_uv(pc.xy / pc.w);
             if (pc.w > 0.0f && all(prevUV >= 0.0f) && all(prevUV <= 1.0f)) {
-                float histValue = history.sample(nf_linear_clamp, prevUV, level(0)).r;
-                uint histID = uint(history.sample(nf_point_clamp, prevUV, level(0)).g + 0.5f);
+                // The history covers last frame's render region.
+                float2 huv = nf_prev_render_uv(prevUV, frame);
+                float histValue = history.sample(nf_linear_clamp, huv, level(0)).r;
+                uint histSlot = uint(history.sample(nf_point_clamp, huv, level(0)).g + 0.5f);
+                // Ids are per-frame slots (1..4): map last frame's slot to this frame's.
+                uint histID = histSlot == 0u ? 0u : p.previousSlot[min(histSlot, 4u) - 1u];
                 if (histID == id || histID == 0u) {
                     result = mix(clamp(histValue, lo, hi), cur, p.historyWeight);
                 }

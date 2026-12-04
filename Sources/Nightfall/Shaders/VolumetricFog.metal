@@ -49,7 +49,7 @@ struct FogPassParams {
     uint4 grid;          // xyz froxel counts, w = FogFlags
     float4 jitter;       // xyz this frame's froxel jitter (cells, z in [0,1)), w = froxel temporal blend
     float4 sizes;        // xy far (half-res) size, zw render size
-    float4 far;          // x far steps, y far temporal blend, z range (m), w unused
+    float4 far;          // x far steps, y far temporal blend, z range (m), w cloud trace scale (render px per cloud texel)
 };
 
 kernel void fog_volume_clear(texture3d<float, access::write> fogVolume [[texture(0)]],
@@ -353,8 +353,10 @@ kernel void fog_far_temporal(texture2d<float> rawScatter [[texture(0)]],
         if (prev.w > 1e-4f) {
             float2 puv = nf_ndc_to_uv(prev.xy / prev.w);
             if (all(puv >= 0.0f) && all(puv <= 1.0f)) {
-                float4 hs = histScatter.sample(fog_linear_clamp, puv, level(0));
-                float4 ht = histTransmittance.sample(fog_linear_clamp, puv, level(0));
+                // The histories cover last frame's half-size region.
+                float2 huv = nf_region_uv(puv, nf_prev_render_valid(0.5f, frame), histScatter);
+                float4 hs = histScatter.sample(fog_linear_clamp, huv, level(0));
+                float4 ht = histTransmittance.sample(fog_linear_clamp, huv, level(0));
                 // Reject history from another surface (disocclusion).
                 float prevDepth = -(frame.prevView * float4(P, 1.0f)).z;
                 bool sameKind = (hs.a < 0.0f) == (s.a < 0.0f);
@@ -381,7 +383,7 @@ kernel void fog_composite(depth2d<float, access::read> depth [[texture(0)]],
                           constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                           constant FogPassParams& fp [[buffer(NFBufferIndexPass + 1)]],
                           uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= sceneColor.get_width() || gid.y >= sceneColor.get_height()) return;
+    if (gid.x >= uint(frame.renderSize.x) || gid.y >= uint(frame.renderSize.y)) return;
     float d = depth.read(gid);
     float z = nf_linear_depth(d, frame);
     bool sky = d <= 0.0f;
@@ -394,7 +396,7 @@ kernel void fog_composite(depth2d<float, access::read> depth [[texture(0)]],
     // traced against the same surface (or sky) get the weight, so clouds
     // neither leak onto silhouettes nor leave holes beside them.
     if ((fp.grid.w & FogFlagClouds) != 0u) {
-        float2 csize = float2(cloudLayer.get_width(), cloudLayer.get_height());
+        float2 csize = nf_render_valid(1.0f / fp.far.w, frame);   // valid region of the cloud layer
         float2 p = uv * csize - 0.5f;
         int2 i0 = int2(floor(p));
         float2 f = p - floor(p);

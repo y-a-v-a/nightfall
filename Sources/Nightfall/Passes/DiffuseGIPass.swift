@@ -150,7 +150,7 @@ public final class DiffuseGIPass: RenderPass {
         referenceSamples = 0
         if debugMode == .cache {
             let target = r.texture(.giDiffuse)
-            try debugCache.dispatch(frame, width: target.width, height: target.height, label: "debugCache") { enc in
+            try debugCache.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y, label: "debugCache") { enc in
                 enc.setTextures([r.texture(.depth), r.texture(.gbufferNormal), target], startingAt: 0)
                 enc.setBuffer(probes, offset: 0, index: NFBufferIndex.pass + 1)
                 enc.setBuffer(cacheParams, offset: 0, index: NFBufferIndex.pass + 2)
@@ -204,13 +204,13 @@ public final class DiffuseGIPass: RenderPass {
                     if i > 0 { filter.swap() }
                 }
             } else {
-                try copy(frame: frame, from: temporalOut, to: r.texture("gi.accum"))
+                try copy(frame: frame, from: temporalOut, to: r.texture("gi.accum"))   // whole texture: cheap enough for a debug view
             }
         }
 
         let target = r.texture(.giDiffuse)
         let input = result
-        try upsample.dispatch(frame, width: target.width, height: target.height, label: "upsample") { enc in
+        try upsample.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y, label: "upsample") { enc in
             enc.setTextures([input, guide, r.texture(.depth), r.texture(.gbufferNormal), target], startingAt: 0)
             enc.setValue(params, index: NFBufferIndex.pass)
             enc.setBuffer(probes, offset: 0, index: NFBufferIndex.pass + 1)
@@ -265,7 +265,7 @@ public final class DiffuseGIPass: RenderPass {
         let buffer = statsBuffers[slot]
         memset(buffer.contents(), 0, buffer.length)
         let target = frame.resources.texture(.giDiffuse)
-        try statsKernel.dispatch(frame, width: target.width, height: target.height, label: "stats") { enc in
+        try statsKernel.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y, label: "stats") { enc in
             enc.setTexture(target, index: 0)
             enc.setBuffer(buffer, offset: 0, index: NFBufferIndex.pass)
         }
@@ -275,7 +275,7 @@ public final class DiffuseGIPass: RenderPass {
         IrradianceCache.writeDisabled(frame.resources)
         for key: TextureKey in ["gi.guide", "gi.accum", "gi.fast", "gi.moments"] { frame.resources.discardHistory(key) }
         let target = frame.texture(.giDiffuse)
-        try neutral.dispatch(frame, width: target.width, height: target.height) { enc in
+        try neutral.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y) { enc in
             enc.setTexture(target, index: 0)
         }
     }
@@ -289,7 +289,7 @@ public final class DiffuseGIPass: RenderPass {
         let bounces = frame.diagnostics.giReferenceBounces
         p.tuning.x = Float(min(max(bounces, 1), 8))
         let target = r.texture(.giDiffuse)
-        try kernel.dispatch(frame, width: target.width, height: target.height, label: "reference") { enc in
+        try kernel.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y, label: "reference") { enc in
             enc.setTextures([r.texture(.depth), r.texture(.gbufferNormal), sky ?? blueNoise, r.texture("gi.reference"), target], startingAt: 0)
             enc.setValue(p, index: NFBufferIndex.pass)
         }

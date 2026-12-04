@@ -265,7 +265,7 @@ kernel void gi_temporal(texture2d<float> raw [[texture(0)]],
         float expected = dynamic ? lin : -(frame.prevView * float4(P, 1.0f)).z;
         float tol = rt_depth_tolerance(expected, dot(N, V), rt_pixel_angle(frame), 2.0f * float(max(params.scale.x, params.scale.y)),
                                        dynamic ? 0.06f : 0.02f);
-        RTReprojection rp = rt_reproject(prevGuide, prevUV, frame.renderSize, params.traceSize, params.scale,
+        RTReprojection rp = rt_reproject(prevGuide, prevUV, frame.prevRenderSize, rt_prev_trace_size(params.scale, frame), params.scale,
                                          uint2(params.tuning2.xy), expected, tol, N, 0.85f);
         if (rp.valid) {
             hist = 0.0f; fast = 0.0f; mom = 0.0f;
@@ -297,15 +297,16 @@ kernel void gi_temporal(texture2d<float> raw [[texture(0)]],
     // allows, shorten the history, so the change shows within a few frames
     // instead of the full history length.
     if (haveHistory) {
-        float2 prevPos = (uv - velocity.read(p).xy - rt_jitter_uv_delta(frame)) * float2(frame.renderSize) / float2(params.scale);
+        float2 prevPos = (uv - velocity.read(p).xy - rt_jitter_uv_delta(frame)) * float2(frame.prevRenderSize) / float2(params.scale);
         int2 prevCentre = int2(floor(prevPos));
         int2 size = int2(params.traceSize);
+        int2 prevSize = int2(rt_prev_trace_size(params.scale, frame));
         float r1 = 0.0f, r2 = 0.0f, h1 = 0.0f, n = 0.0f;
         for (int y = -2; y <= 2; ++y) {
             for (int x = -2; x <= 2; ++x) {
                 int2 o = int2(x, y) * 2;
                 uint2 q = uint2(clamp(int2(gid) + o, int2(0), size - 1));
-                uint2 qp = uint2(clamp(prevCentre + o, int2(0), size - 1));
+                uint2 qp = uint2(clamp(prevCentre + o, int2(0), prevSize - 1));
                 float4 gq = guide.read(q);
                 float pl = prevGuide.read(qp).x;
                 if (rt_guide_is_sky(gq) || abs(gq.x - lin) > 0.1f * lin || abs(pl - lin) > 0.15f * lin) continue;
@@ -461,7 +462,7 @@ kernel void gi_upsample(texture2d<float> filtered [[texture(0)]],
                         device const half2* cacheVisibility [[buffer(NFBufferIndexPass + 3)]],
                         constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                         uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= outGI.get_width() || gid.y >= outGI.get_height()) return;
+    if (gid.x >= uint(frame.renderSize.x) || gid.y >= uint(frame.renderSize.y)) return;
     float d = depth.read(gid);
     if (d <= 0.0f) { outGI.write(float4(0.0f, 0.0f, 0.0f, 1.0f), gid); return; }
     float lin = nf_linear_depth(d, frame);
@@ -498,8 +499,9 @@ kernel void gi_upsample(texture2d<float> filtered [[texture(0)]],
 // GI disabled: the environment ambient, no occlusion.
 kernel void gi_neutral(texture2d<float, access::write> outGI [[texture(0)]],
                        constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
+                       constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                        uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= outGI.get_width() || gid.y >= outGI.get_height()) return;
+    if (gid.x >= uint(frame.renderSize.x) || gid.y >= uint(frame.renderSize.y)) return;
     outGI.write(float4(scene.uniforms->ambient.rgb, 1.0f), gid);
 }
 
@@ -512,7 +514,7 @@ kernel void gi_debug_cache(depth2d<float, access::read> depth [[texture(0)]],
                            device const half2* cacheVisibility [[buffer(NFBufferIndexPass + 3)]],
                            constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                            uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= outGI.get_width() || gid.y >= outGI.get_height()) return;
+    if (gid.x >= uint(frame.renderSize.x) || gid.y >= uint(frame.renderSize.y)) return;
     float d = depth.read(gid);
     if (d <= 0.0f) { outGI.write(float4(0.0f, 0.0f, 0.0f, 1.0f), gid); return; }
     float3 P = nf_world_position(nf_pixel_uv(gid, frame.invRenderSize), d, frame);
@@ -558,7 +560,7 @@ kernel void gi_reference(depth2d<float, access::read> depth [[texture(0)]],
                          constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                          constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
                          uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= outGI.get_width() || gid.y >= outGI.get_height()) return;
+    if (gid.x >= uint(frame.renderSize.x) || gid.y >= uint(frame.renderSize.y)) return;
     float d = depth.read(gid);
     if (d <= 0.0f) { outGI.write(float4(0.0f, 0.0f, 0.0f, 1.0f), gid); return; }
     RTLightingContext ctx;
@@ -637,9 +639,10 @@ constant float4 kStatRegions[6] = {
 
 kernel void gi_stats(texture2d<float> gi [[texture(0)]],
                      device atomic_float* sums [[buffer(NFBufferIndexPass)]],
+                     constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                      uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= gi.get_width() || gid.y >= gi.get_height()) return;
-    float2 uv = (float2(gid) + 0.5f) / float2(gi.get_width(), gi.get_height());
+    if (gid.x >= uint(frame.renderSize.x) || gid.y >= uint(frame.renderSize.y)) return;
+    float2 uv = (float2(gid) + 0.5f) * frame.invRenderSize;
     float3 c = gi.read(gid).rgb;
     for (uint i = 0; i < 6u; ++i) {
         float4 r = kStatRegions[i];

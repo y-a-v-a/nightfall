@@ -107,7 +107,7 @@ public final class VolumetricFogPass: RenderPass {
     private func passParams(_ frame: FrameContext, flags: Flags) -> PassParams {
         let g = frame.settings.volumetrics.froxelGrid
         let v = frame.settings.volumetrics
-        let half = frame.texture(.fogFarScatter)
+        let half = frame.validSize(.fogFarScatter)   // valid region of the half-size textures
         let n = frame.frameIndex
         let r2 = SIMD2<Float>(0.7548776662 * Float(n % 4096), 0.5698402910 * Float(n % 4096))
         let jitter = SIMD4<Float>(r2.x - r2.x.rounded(.down), r2.y - r2.y.rounded(.down),
@@ -115,8 +115,9 @@ public final class VolumetricFogPass: RenderPass {
                                   simd_clamp(v.temporalBlend, 0, 0.98))
         return PassParams(grid: SIMD4(UInt32(g.x), UInt32(g.y), UInt32(g.z), flags.rawValue),
                           jitter: jitter,
-                          sizes: SIMD4(Float(half.width), Float(half.height), Float(frame.renderSize.x), Float(frame.renderSize.y)),
-                          far: SIMD4(Float(max(4, v.farSteps)), 0.85, v.froxelRange, 0))
+                          sizes: SIMD4(Float(half.x), Float(half.y), Float(frame.renderSize.x), Float(frame.renderSize.y)),
+                          far: SIMD4(Float(max(4, v.farSteps)), 0.85, v.froxelRange,
+                                     frame.settings.clouds.quarterResolution ? 4 : 2))
     }
 
     /// The lighting argument buffer DeferredLightingPass fills every frame
@@ -163,14 +164,14 @@ public final class VolumetricFogPass: RenderPass {
         if v.farRaymarch {
             farNeutral = false
             let raw = frame.texture(Self.farRawScatter)
-            try farMarchKernel.dispatch(frame, width: raw.width, height: raw.height, label: "farMarch") { enc in
+            try farMarchKernel.dispatch(frame, width: Int(params.sizes.x), height: Int(params.sizes.y), label: "farMarch") { enc in
                 enc.setTextures([frame.texture(.depth), frame.texture(.cityLightPyramid), raw,
                                  frame.texture(Self.farRawTransmittance)], startingAt: 0)
                 enc.setAtmosphere(atmo)
                 enc.setValue(params, index: NFBufferIndex.pass + 1)
                 enc.setBuffer(ambientBuffer, offset: 0, index: NFBufferIndex.pass + 2)
             }
-            try farTemporalKernel.dispatch(frame, width: raw.width, height: raw.height, label: "farTemporal") { enc in
+            try farTemporalKernel.dispatch(frame, width: Int(params.sizes.x), height: Int(params.sizes.y), label: "farTemporal") { enc in
                 enc.setTextures([raw, frame.texture(Self.farRawTransmittance),
                                  frame.texture(Self.farScatterHistory), frame.texture(Self.farTransmittanceHistory),
                                  frame.texture(.fogFarScatter), frame.texture(.fogFarTransmittance)], startingAt: 0)
@@ -188,7 +189,7 @@ public final class VolumetricFogPass: RenderPass {
         let cloudDepth = frame.resources.textureIfPresent(.cloudLayerDepth)
         if clouds != nil && cloudDepth != nil && CloudPass.isActive(frame) { params.grid.w |= Flags.clouds.rawValue }
         let color = frame.texture(.sceneColor)
-        try compositeKernel.dispatch(frame, width: color.width, height: color.height, label: "composite") { enc in
+        try compositeKernel.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y, label: "composite") { enc in
             enc.setTextures([frame.texture(.depth), frame.texture(.fogVolume), frame.texture(.fogFarScatter),
                              frame.texture(.fogFarTransmittance),
                              clouds ?? color,

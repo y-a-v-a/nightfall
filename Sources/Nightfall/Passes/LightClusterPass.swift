@@ -106,7 +106,7 @@ public final class LightClusterPass: RenderPass {
 
     private func drawDebug(_ frame: FrameContext) throws {
         let target = frame.texture(.debug)
-        try debug.dispatch(frame, width: target.width, height: target.height, label: "debug") { enc in
+        try debug.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y, label: "debug") { enc in
             enc.setTexture(frame.texture(.depth), index: 0)
             enc.setTexture(target, index: 1)
             enc.setTexture(frame.texture(.gbufferNormal), index: 2)

@@ -56,7 +56,7 @@ public final class SkyPass: RenderPass {
         try updateTables(frame: frame)
         let params = AtmosphereModel.params(frame: frame)
         let color = frame.texture(.sceneColor)
-        try backgroundKernel.dispatch(frame, width: color.width, height: color.height, label: "background") { enc in
+        try backgroundKernel.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y, label: "background") { enc in
             enc.setTextures([frame.texture(.depth), frame.texture(.skyViewLUT), frame.texture(.skyTransmittanceLUT), color], startingAt: 0)
             enc.setAtmosphere(params)
         }

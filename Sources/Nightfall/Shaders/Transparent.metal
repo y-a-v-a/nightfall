@@ -147,7 +147,7 @@ fragment GlassOut transparent_fragment(GlassVaryings in [[stage_in]],
         // The traced reflection holds hits and sky; the city lights are added here, at this
         // pixel's own mirror direction and rebuilt as sharp points (ForwardPanorama.h), because a
         // flat pane is a mirror: clean glass shows faint, sharp reflections of the lights only.
-        float4 t = fw_front_reflection(reflAccum, reflGuide, in.position.xy, paneDepth, frame.invRenderSize);
+        float4 t = fw_front_reflection(reflAccum, reflGuide, in.position.xy, paneDepth, frame.invRenderSize, fw_reflection_valid(reflAccum, frame));
         // A pane in one of this frame's mirror planes: DistantLightsPass draws each city light here as an
         // exact mirrored point (weighted by the same reflectance and miss fraction), so leave them out.
         bool mirrored = p.settings.x > 0.0f && mirrorRaw.read(uint2(in.position.xy)).g > 0.5f;
@@ -185,7 +185,8 @@ fragment GlassOut transparent_fragment(GlassVaryings in [[stage_in]],
         float3 Tdir = refract(-V, N, 1.0f / g.n);
         float3 behind = fw_project(P + Tdir * 0.3f, frame);
         float blurLod = clamp(log2(max(1.0f, roughness * 0.25f * frame.renderSize.y)), 0.0f, p.misc.y);
-        color += transmittance * frost * sceneCopy.sample(nf_linear_clamp, behind.xy, level(blurLod)).rgb;
+        color += transmittance * frost * sceneCopy.sample(nf_linear_clamp, nf_region_uv_lod(behind.xy, frame.renderSize, sceneCopy, blurLod),
+                                                          level(blurLod)).rgb;
         transmittance *= 1.0f - frost;
     }
 
@@ -193,7 +194,7 @@ fragment GlassOut transparent_fragment(GlassVaryings in [[stage_in]],
     // blend multiplies the scene behind, which already holds the fog in front
     // of the pane, by the transmittance per channel; give that fog back per
     // channel too, so coloured glass does not tint the fog in front of it.
-    float4 fog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uv, paneDepth, su);
+    float4 fog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uv, nf_render_valid(0.5f, frame), paneDepth, su);
     color = color * fog.a + fog.rgb * (1.0f - saturate(transmittance));
 
     GlassOut o;

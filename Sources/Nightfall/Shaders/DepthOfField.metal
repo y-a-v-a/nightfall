@@ -42,13 +42,16 @@ kernel void dof_prefilter(texture2d<float> resolved [[texture(0)]],
                           texture2d<float> linearDepth [[texture(1)]],
                           texture2d<float, access::write> halfTex [[texture(2)]],
                           constant DoFParams& p [[buffer(NFBufferIndexPass)]],
+                          constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                           uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= halfTex.get_width() || gid.y >= halfTex.get_height()) return;
     float2 uv = (float2(gid) + 0.5f) / float2(halfTex.get_width(), halfTex.get_height());
     // One bilinear tap at the corner of the 2×2 block = its box average (keeps lamp energy).
     float3 c = nf_sanitize(resolved.sample(nf_linear_clamp, uv, level(0)).rgb);
     // Nearest depth of the footprint, so thin foreground edges keep their near CoC.
-    float4 z = linearDepth.gather(nf_point_clamp, uv);
+    // linearDepth is render-size: gather inside its valid region (the 2×2 footprint stays inside).
+    float2 zuv = clamp(uv * frame.renderSize, float2(1.0f), max(frame.renderSize - 1.0f, float2(1.0f))) * frame.invRenderCapacity;
+    float4 z = linearDepth.gather(nf_point_clamp, zuv);
     float coc = dof_coc(min(min(z.x, z.y), min(z.z, z.w)), p);
     halfTex.write(float4(c, coc), gid);
 }
@@ -165,11 +168,12 @@ kernel void dof_composite(texture2d<float> resolved [[texture(0)]],
                           texture2d<float> nearTex [[texture(3)]],
                           texture2d<float, access::write> postColor [[texture(4)]],
                           constant DoFParams& p [[buffer(NFBufferIndexPass)]],
+                          constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                           uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= postColor.get_width() || gid.y >= postColor.get_height()) return;
     float2 uv = (float2(gid) + 0.5f) / float2(postColor.get_width(), postColor.get_height());
     float3 c = nf_sanitize(resolved.read(gid).rgb);
-    float coc = dof_coc(linearDepth.sample(nf_point_clamp, uv, level(0)).r, p);
+    float coc = dof_coc(linearDepth.sample(nf_point_clamp, nf_render_uv(uv, frame), level(0)).r, p);
     // Far blur fades in over the first full-res pixel of radius (0.5 half-res px).
     float farAmount = smoothstep(0.15f, 0.6f, coc);
     // Four bilinear taps (a small tent over ~2 half-res px) hide the gather's sampling pattern.

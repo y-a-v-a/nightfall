@@ -360,10 +360,11 @@ public struct RenderSettings: Equatable, Sendable {
     /// frame time goes over `targetFrameMilliseconds` and raises it again
     /// when there is room, within `minScale ... maxScale` (fractions of the
     /// output size; `upscaling.renderScale` is not used while this is on).
-    /// The scale moves in steps of `step`, so the render-size textures are
-    /// reallocated only when it changes, and the controller waits before
-    /// going up (hysteresis) so it does not oscillate. Off for `film`, and
-    /// with `upscaling.mode == .native`. See `DynamicResolutionController`.
+    /// The scale moves in steps of `step`. A step reallocates nothing (the
+    /// render-size textures are allocated for `maxScale` and each frame uses
+    /// part of them), and the controller waits before going up (hysteresis)
+    /// so it does not oscillate. Off for `film`, and with
+    /// `upscaling.mode == .native`. See `DynamicResolutionController`.
     public struct DynamicResolution: Equatable, Sendable {
         public var enabled = false
         /// GPU frame time to stay under (ms). 28 ms leaves headroom under the

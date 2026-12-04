@@ -179,9 +179,17 @@ inline bool fw_is_front(depth2d<float, access::read> frontDepth, float4 fragPosi
 // different depth (another surface). If every neighbour disagrees in depth (a steep
 // slope at a grazing angle), use plain bilinear rather than nothing. w < 0 means no
 // traced sample at all.
+// Valid region of the reduced-resolution reflection textures (`fw.reflAccum`,
+// `fw.reflGuide`: render size / block, block 2 or 4, known from their allocated size).
+inline float2 fw_reflection_valid(texture2d<float> accum, constant NFFrameUniforms& frame) {
+    float block = round(frame.renderCapacity.x / float(accum.get_width()));
+    return nf_render_valid(1.0f / max(block, 1.0f), frame);
+}
+
+// `valid`: the valid region of `accum`/`guide` this frame (fw_reflection_valid).
 inline float4 fw_front_reflection(texture2d<float> accum, texture2d<float> guide, float2 pixel, float linearDepth,
-                                  float2 invRenderSize) {
-    float2 size = float2(accum.get_width(), accum.get_height());
+                                  float2 invRenderSize, float2 valid) {
+    float2 size = valid;
     float2 t = pixel * invRenderSize * size - 0.5f;
     float2 base = floor(t), f = t - base;
     float4 sum = 0.0f, plain = 0.0f;

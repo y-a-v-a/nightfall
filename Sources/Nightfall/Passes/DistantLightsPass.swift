@@ -529,7 +529,8 @@ public final class DistantLightsPass: RenderPass {
             for (i, s) in chosen.enumerated() {
                 var m = DLMirror()
                 m.plane = s.plane
-                m.camera = SIMD4(PlanarMirrors.reflect(camera, across: s.plane), Float(s.id))
+                // w: the plane's slot (1...4), what the mirror mask stores (MirrorMask.metal).
+                m.camera = SIMD4(PlanarMirrors.reflect(camera, across: s.plane), Float(i + 1))
                 let sub = PlanarMirrors.frustumPlanes(viewProjection: viewProjection, ndcRect: s.ndcRect)
                     .map { PlanarMirrors.reflectPlane($0, across: s.plane) }
                 m.frustum0 = sub[0]; m.frustum1 = sub[1]; m.frustum2 = sub[2]; m.frustum3 = sub[3]; m.frustum4 = sub[4]
