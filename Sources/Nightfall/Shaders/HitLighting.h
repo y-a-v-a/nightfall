@@ -1,0 +1,378 @@
+// HitLighting.h — tracing secondary rays and lighting what they hit, cheaply.
+// Owner: ray tracing group (DiffuseGIPass, ReflectionPass). Meant to be reused
+// by WaterPass and TransparentPass to trace a reflection ray and light its hit.
+//
+// What a hit returns (outgoing radiance towards the ray origin):
+//   emission                       (emissive geometry, clamped; see below)
+// + diffuse albedo / pi * ( one direct-light sample with one shadow ray: the
+//                           moon, the sun and the area lights (via RIS) compete
+//                           in a single importance-weighted selection
+//                         + further bounces from the irradiance cache )
+// [+ a cheap specular term from the cache, for reflection rays]
+//
+// Area lights and double counting:
+//   Area lights are not geometry, so rays never hit them. DeferredLightingPass
+//   accounts for them at the primary surface (diffuse and specular), and here
+//   they are sampled explicitly at every ray hit (next-event estimation). So
+//   a GI ray never adds an area light's emission, and the direct pass is never
+//   counted twice. Emissive *geometry* (lamp globes, luminous ceilings, lit
+//   windows, the city) is not lit by the direct pass, so rays return its
+//   emission. One exception keeps a lamp from counting twice: emissive geometry
+//   inside an area light's emitter volume (the visible bulb of a fixture that
+//   also has an AreaLight) is treated as part of that light and returns no
+//   emission (rt_emission_counts).
+//
+// Glass (alpha mode blend) is skipped by rays: it multiplies the throughput by
+// its transmission tint, up to RT_MAX_GLASS_LAYERS layers.
+
+#ifndef NF_HIT_LIGHTING_H
+#define NF_HIT_LIGHTING_H
+
+#include "RayTracing.h"
+#include "BRDF.h"
+#include "Sky.h"
+#include "IrradianceCache.h"
+#include "RTSampling.h"
+
+#define RT_MAX_GLASS_LAYERS 3
+#define RT_RIS_CANDIDATES 8u
+#define RT_EMITTER_CHECK_LIMIT 64u
+
+// Everything a hit needs besides the scene. Fill it in a kernel from bound resources.
+struct RTLightingContext {
+    device const RTCacheProbe* probes;
+    device const half2* cacheVisibility;
+    constant RTCacheParams* cacheParams;
+    texture2d<float> skyLUT;
+    bool hasCache;
+    bool hasSkyLUT;
+    bool hasGlass;          // shadow rays must look through glass (slower)
+    float emissiveClamp;    // emitted luminance a ray may return (nits)
+};
+
+// MARK: - Sky
+
+// Sky radiance along `dir`: skyViewLUT through Sky.h when SkyPass has
+// registered it, otherwise a local gradient from the environment's sky glow.
+inline float3 rt_sky_radiance(constant NFSceneResources& scene, RTLightingContext ctx, float3 dir) {
+    if (ctx.hasSkyLUT) return nf_sample_sky(ctx.skyLUT, dir);
+    constant NFSceneUniforms& su = *scene.uniforms;
+    float e = max(dir.y, 0.0f);
+    float3 glow = su.skyGlow.rgb * pow(1.0f - e, max(su.skyGlow.w, 1.0f));
+    return dir.y >= 0.0f ? glow + su.ambient.rgb : su.skyGlow.rgb * 0.3f;
+}
+
+// MARK: - Tracing through glass
+
+inline bool rt_hit_is_glass(constant NFSceneResources& scene, NFRayHit h, thread float3& tint) {
+    NFInstance inst = scene.instances[h.instanceIndex];
+    uint mi = scene.instanceMaterials[inst.materialOffset + h.geometryIndex];
+    NFMaterial m = scene.materials[mi];
+    if (m.alphaMode != NFAlphaModeBlend) return false;
+    // Transmission tint times amount, minus two Fresnel reflections at normal incidence.
+    tint = mix(float3(1.0f - m.baseColor.a), m.transmission.rgb, m.transmission.a) * 0.92f;
+    return true;
+}
+
+// Closest opaque hit; glass in front multiplies `transmittance`.
+inline NFRayHit rt_trace_scene(constant NFSceneResources& scene, float3 origin, float3 dir, float tMin, float tMax,
+                               thread float3& transmittance) {
+    transmittance = 1.0f;
+    float t0 = tMin;
+    NFRayHit h;
+    for (int i = 0; i <= RT_MAX_GLASS_LAYERS; ++i) {
+        h = nf_trace_closest(scene, origin, dir, t0, tMax);
+        float3 tint;
+        if (!h.hit || !rt_hit_is_glass(scene, h, tint)) return h;
+        transmittance *= tint;
+        t0 = h.distance + 1e-3f;
+    }
+    h.hit = false;
+    h.distance = tMax;
+    return h;
+}
+
+// Transmittance along a segment (0 when an opaque surface blocks it).
+// Without glass in the scene this is a single any-hit query.
+inline float3 rt_visibility(constant NFSceneResources& scene, bool hasGlass, float3 origin, float3 dir, float tMax) {
+    if (!hasGlass) return nf_trace_occluded(scene, origin, dir, 0.0f, tMax) ? float3(0.0f) : float3(1.0f);
+    float3 transmittance;
+    NFRayHit h = rt_trace_scene(scene, origin, dir, 0.0f, tMax, transmittance);
+    return h.hit ? float3(0.0f) : transmittance;
+}
+
+// MARK: - Lights
+
+inline float rt_light_window(float distance, float range) {
+    float x = distance / max(range, 1e-3f);
+    float x2 = x * x;
+    float w = saturate(1.0f - x2 * x2);
+    return w * w;
+}
+
+inline float rt_light_extent(NFAreaLight l) {
+    return l.shape == NFLightShapeTube ? l.right.w + l.up.w : max(l.right.w, l.up.w);
+}
+
+// Emission factor of the light's surface towards a direction leaving it (`out`, unit).
+inline float rt_light_emission_cos(NFAreaLight l, float3 out) {
+    if (l.shape == NFLightShapeSphere || l.shape == NFLightShapeTube) return 1.0f;
+    float c = dot(out, l.forward.xyz);
+    if ((l.flags & NFLightFlagTwoSided) != 0u) c = abs(c);
+    c = saturate(c);
+    if (l.shape == NFLightShapeSpot) c *= smoothstep(l.forward.w, l.luminance.w, dot(out, l.forward.xyz));
+    return c;
+}
+
+// Projected emitting area (m^2) seen along `out` (the cosine is applied separately for flat shapes).
+inline float rt_light_area(NFAreaLight l, float3 out) {
+    switch (l.shape) {
+        case NFLightShapeRect: return 4.0f * l.right.w * l.up.w;
+        case NFLightShapeTube: {
+            float s = sqrt(saturate(1.0f - dot(out, l.right.xyz) * dot(out, l.right.xyz)));
+            return 2.0f * l.up.w * 2.0f * l.right.w * s + NF_PI * l.up.w * l.up.w;
+        }
+        default: return NF_PI * l.right.w * l.right.w;   // disk, spot, sphere (projected disc)
+    }
+}
+
+// Cheap unshadowed importance of a light for a receiver (luminance of irradiance, point approximation).
+inline float rt_light_target(NFAreaLight l, float3 P, float3 N) {
+    float3 toL = l.position.xyz - P;
+    float d2 = max(dot(toL, toL), 1e-6f);
+    float d = sqrt(d2);
+    float window = rt_light_window(d, l.position.w);
+    if (window <= 0.0f) return 0.0f;
+    float3 L = toL / d;
+    float ext = rt_light_extent(l);
+    float cosR = saturate((dot(N, L) * d + ext) / (d + ext));   // lights straddling the horizon still count
+    float cosE = l.shape == NFLightShapeSphere || l.shape == NFLightShapeTube ? 1.0f
+               : saturate((rt_light_emission_cos(l, -L) * d + ext) / (d + ext));
+    float I = nf_luminance(l.luminance.rgb) * rt_light_area(l, -L) * cosE;
+    return I * cosR * window / max(d2, ext * ext);
+}
+
+// A point on the light's surface for a receiver at P.
+inline float3 rt_light_sample_point(NFAreaLight l, float3 P, float2 u) {
+    float3 c = l.position.xyz;
+    switch (l.shape) {
+        case NFLightShapeRect:
+            return c + l.right.xyz * (l.right.w * (2.0f * u.x - 1.0f)) + l.up.xyz * (l.up.w * (2.0f * u.y - 1.0f));
+        case NFLightShapeTube:
+            return c + l.right.xyz * (l.right.w * (2.0f * u.x - 1.0f));
+        case NFLightShapeSphere: {
+            // A point on the disc facing the receiver.
+            float3 w = normalize(P - c);
+            float3 t, b;
+            nf_basis(w, t, b);
+            float r = l.right.w * sqrt(u.x), phi = 2.0f * NF_PI * u.y;
+            return c + w * l.right.w * 0.5f + (t * cos(phi) + b * sin(phi)) * r;
+        }
+        default: {   // disk, spot
+            float r = l.right.w * sqrt(u.x), phi = 2.0f * NF_PI * u.y;
+            return c + (l.right.xyz * cos(phi) + l.up.xyz * sin(phi)) * r;
+        }
+    }
+}
+
+// Chooses one area light by resampled importance sampling (RIS) over up to
+// RT_RIS_CANDIDATES candidates and samples a point on it. Returns the
+// unshadowed irradiance divided by the selection probability (so the caller
+// multiplies it by visibility only), plus the direction and distance to trace.
+inline float3 rt_sample_area_light(constant NFSceneResources& scene, float3 P, float3 N, float2 u, uint seed,
+                                   thread float3& L, thread float& dist) {
+    constant NFSceneUniforms& su = *scene.uniforms;
+    uint count = su.areaLightCount;
+    dist = 0.0f;
+    if (count == 0u) return float3(0.0f);
+    uint M = min(count, RT_RIS_CANDIDATES);
+    float wSum = 0.0f;
+    float wSel = 0.0f;
+    uint sel = 0u;
+    float pick = u.x;
+    for (uint i = 0; i < M; ++i) {
+        uint idx = count <= RT_RIS_CANDIDATES ? i : min(uint(nf_random(seed + i * 747796405u) * float(count)), count - 1u);
+        float w = rt_light_target(scene.areaLights[idx], P, N);
+        wSum += w;
+        // Streaming reservoir: keep candidate i with probability w / wSum.
+        if (w > 0.0f && pick * wSum < w) { sel = idx; wSel = w; pick = pick * wSum / w; }
+        else if (w > 0.0f) { pick = (pick * wSum - w) / (wSum - w); }
+        pick = saturate(pick);
+    }
+    if (wSel <= 0.0f) return float3(0.0f);
+    // RIS weight: (sum of w / M) / target, with w = target / sourcePdf.
+    float risWeight = wSum / wSel;
+    if (count > RT_RIS_CANDIDATES) risWeight *= float(count) / float(M);
+
+    NFAreaLight l = scene.areaLights[sel];
+    float2 u2 = float2(fract(u.y + 0.5f * nf_random(seed ^ 0x68bc21ebu)), nf_random(seed ^ 0x2c1b3c6du));
+    float3 X = rt_light_sample_point(l, P, u2);
+    float3 toX = X - P;
+    float d2 = max(dot(toX, toX), 1e-8f);
+    float d = sqrt(d2);
+    L = toX / d;
+    float cosR = dot(N, L);
+    if (cosR <= 0.0f) return float3(0.0f);
+    float cosE = rt_light_emission_cos(l, -L);
+    float window = rt_light_window(length(l.position.xyz - P), l.position.w);
+    float3 Le = l.luminance.rgb;
+    if (l.textureIndex >= 0 && l.shape == NFLightShapeRect) {
+        float3 local = X - l.position.xyz;
+        float2 luv = float2(dot(local, l.right.xyz) / l.right.w, -dot(local, l.up.xyz) / l.up.w) * 0.5f + 0.5f;
+        Le *= nf_sample_scene_texture_level(scene, l.textureIndex, luv, 3.0f, float4(1.0f)).rgb;
+    }
+    float3 E = Le * (cosE * rt_light_area(l, -L) * cosR * window / d2);
+    // A receiver can never get more than pi * L from an emitter (fully covered hemisphere).
+    E = min(E, Le * (NF_PI * cosR));
+    dist = d * 0.999f;
+    return E * risWeight;
+}
+
+// Irradiance from the moon (and sun, if up) at P, each with its own shadow ray.
+inline float3 rt_directional_irradiance(constant NFSceneResources& scene, bool hasGlass, float3 P, float3 N) {
+    constant NFSceneUniforms& su = *scene.uniforms;
+    float3 E = 0.0f;
+    float3 Lm = su.moonDirection.xyz;
+    float c = dot(N, Lm);
+    if (c > 0.0f && su.moonDirection.w > 0.0f) {
+        E += su.moonColor.rgb * su.moonDirection.w * c * rt_visibility(scene, hasGlass, P, Lm, 1.0e4f);
+    }
+    float3 Ls = su.sunDirection.xyz;
+    float cs = dot(N, Ls);
+    if (cs > 0.0f && su.sunDirection.w > 0.0f) {
+        E += su.sunDirection.w * cs * rt_visibility(scene, hasGlass, P, Ls, 1.0e4f);
+    }
+    return E;
+}
+
+// One light sample for a receiver: the moon, the sun and the area lights
+// compete in one selection (the area lights through the RIS above), so a hit
+// needs a single shadow ray. Returns unshadowed irradiance divided by the
+// selection probability; trace L for `dist` and multiply by visibility.
+inline float3 rt_sample_direct(constant NFSceneResources& scene, float3 P, float3 N, float2 u, uint seed,
+                               thread float3& L, thread float& dist) {
+    constant NFSceneUniforms& su = *scene.uniforms;
+    float3 Em = 0.0f, Es = 0.0f;
+    float cm = dot(N, su.moonDirection.xyz);
+    if (cm > 0.0f && su.moonDirection.w > 0.0f) Em = su.moonColor.rgb * su.moonDirection.w * cm;
+    float cs = dot(N, su.sunDirection.xyz);
+    if (cs > 0.0f && su.sunDirection.w > 0.0f) Es = float3(su.sunDirection.w * cs);
+    float tm = nf_luminance(Em), ts = nf_luminance(Es);
+
+    float3 La;
+    float da;
+    float3 Ea = rt_sample_area_light(scene, P, N, u, seed, La, da);   // already divided by its RIS pdf
+    float ta = nf_luminance(Ea);
+    float total = tm + ts + ta;
+    if (total <= 0.0f) { dist = 0.0f; return float3(0.0f); }
+    float x = nf_random(seed ^ 0x3c6ef372u) * total;
+    if (x < tm) { L = su.moonDirection.xyz; dist = 1.0e4f; return Em * (total / tm); }
+    if (x < tm + ts) { L = su.sunDirection.xyz; dist = 1.0e4f; return Es * (total / ts); }
+    L = La; dist = da;
+    return Ea * (total / ta);
+}
+
+// False when P lies inside an area light's emitter volume: that emissive
+// geometry is the light's visible bulb, already accounted for by the light.
+inline bool rt_emission_counts(constant NFSceneResources& scene, float3 P) {
+    uint count = min(scene.uniforms->areaLightCount, RT_EMITTER_CHECK_LIMIT);
+    for (uint i = 0; i < count; ++i) {
+        NFAreaLight l = scene.areaLights[i];
+        float ext = rt_light_extent(l);
+        float3 d = P - l.position.xyz;
+        if (dot(d, d) < (ext * 1.5f + 0.05f) * (ext * 1.5f + 0.05f)) return false;
+    }
+    return true;
+}
+
+// MARK: - Lighting a hit
+
+// The simplified material rays see: Lambert, with a metal's colour folded in
+// at a quarter strength (metals reflect, they do not scatter diffusely, but a
+// little of their glossy light reaches GI). Used by real-time and reference.
+inline float3 rt_simplified_diffuse(float3 albedo, float metallic) {
+    float3 f0 = mix(float3(0.04f), albedo, metallic);
+    return albedo * (1.0f - metallic) + f0 * metallic * 0.25f;
+}
+
+#define RT_SHADE_SPECULAR (1u << 0)   // add a cheap specular term (reflection rays)
+#define RT_SHADE_NO_EMISSION (1u << 1)
+
+struct RTHitResult {
+    float3 radiance;        // outgoing radiance towards the ray origin (nits)
+    float3 position;
+    float3 normal;          // shading normal facing the ray
+    float3 geometricNormal; // facing the ray
+    bool backFace;          // the ray hit the back of single-sided geometry
+};
+
+// Lights a BVH hit. `u` are two random numbers for light sampling, `seed` a hash.
+inline RTHitResult rt_shade_hit(constant NFSceneResources& scene, RTLightingContext ctx, NFRayHit h,
+                                float3 origin, float3 dir, float2 u, uint seed, uint flags) {
+    RTHitResult r;
+    float lod = clamp(log2(1.0f + h.distance * 0.5f), 0.0f, 6.0f);
+    NFShadedHit s = nf_shade_hit(scene, h, dir, lod);
+    float3 P = s.geometry.position;
+    float3 Ng = s.geometry.geometricNormal;
+    NFMaterial m = scene.materials[s.geometry.materialIndex];
+    bool doubleSided = (m.flags & NFMaterialFlagDoubleSided) != 0u;
+    r.backFace = !doubleSided && dot(Ng, dir) > 0.0f;
+    if (dot(Ng, dir) > 0.0f) Ng = -Ng;
+    float3 N = s.normal;
+    if (dot(N, Ng) < 0.0f) N = Ng;     // keep the shading normal on the visible side
+    r.position = P;
+    r.normal = N;
+    r.geometricNormal = Ng;
+
+    float3 Le = s.surface.emissive;
+    if ((flags & RT_SHADE_NO_EMISSION) != 0u || r.backFace) Le = 0.0f;
+    if (any(Le > 0.0f)) {
+        Le = rt_emission_counts(scene, P) ? rt_clamp_luminance(Le, ctx.emissiveClamp) : float3(0.0f);
+    }
+    if (s.surface.shadingModel == NFShadingModelUnlitEmissive || r.backFace) {
+        r.radiance = Le;
+        return r;
+    }
+
+    float3 V = -dir;
+    float3 Pb = P + Ng * (2e-3f + h.distance * 2e-4f);
+    float3 albedo = s.surface.albedo;
+    float metallic = s.surface.metallic;
+    float3 f0 = mix(float3(0.04f), albedo, metallic);
+    float3 diffuseColor = rt_simplified_diffuse(albedo, metallic);
+
+    float3 Ll;
+    float ld;
+    float3 E = rt_sample_direct(scene, Pb, N, u, seed, Ll, ld);
+    if (any(E > 0.0f)) E *= rt_visibility(scene, ctx.hasGlass, Pb, Ll, ld);
+    float3 Ec;
+    bool cached = ctx.hasCache && rt_cache_irradiance(ctx.probes, ctx.cacheVisibility, *ctx.cacheParams, P, N, V, Ec);
+    E += cached ? Ec : scene.uniforms->ambient.rgb * NF_PI;
+    float3 radiance = Le + diffuseColor * NF_INV_PI * E * s.surface.occlusion;
+
+    if ((flags & RT_SHADE_SPECULAR) != 0u) {
+        float NdotV = saturate(dot(N, V));
+        float3 R = reflect(dir, N);
+        float3 Ls;
+        bool ok = ctx.hasCache && rt_cache_radiance(ctx.probes, ctx.cacheVisibility, *ctx.cacheParams, P, N, V, R, Ls);
+        if (!ok) Ls = scene.uniforms->ambient.rgb;
+        radiance += nf_env_brdf_approx(f0, s.surface.roughness, NdotV) * Ls * (1.0f - 0.25f * metallic);
+    }
+    r.radiance = rt_sanitize(radiance);
+    return r;
+}
+
+// Traces a ray from `origin` (already offset off the surface) and returns the
+// radiance arriving along it: a lit hit, or the sky on a miss. `hitDistance`
+// is the hit distance (or tMax on a miss). Convenience for other passes.
+inline float3 rt_trace_radiance(constant NFSceneResources& scene, RTLightingContext ctx, float3 origin, float3 dir,
+                                float tMin, float tMax, float2 u, uint seed, uint flags, thread float& hitDistance) {
+    float3 T;
+    NFRayHit h = rt_trace_scene(scene, origin, dir, tMin, tMax, T);
+    hitDistance = h.distance;
+    if (!h.hit) return rt_sky_radiance(scene, ctx, dir) * T;
+    RTHitResult r = rt_shade_hit(scene, ctx, h, origin, dir, u, seed, flags);
+    return r.radiance * T;
+}
+
+#endif // NF_HIT_LIGHTING_H

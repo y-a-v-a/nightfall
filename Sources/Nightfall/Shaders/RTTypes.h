@@ -1,0 +1,79 @@
+// RTTypes.h — structs shared by Swift and the ray-tracing group's shaders
+// (DiffuseGIPass, ReflectionPass, the irradiance cache). Owner: ray tracing
+// group. Swift mirrors live in Passes/RTTypes.swift; NightfallTests checks the
+// layouts. Same rules as ShaderTypes.h: plain C, fixed-size types, every
+// struct a multiple of 16 bytes.
+
+#ifndef NF_RT_TYPES_H
+#define NF_RT_TYPES_H
+
+#include "ShaderTypes.h"
+
+// MARK: - Irradiance cache (camera-centred clipmap of L1 SH probes)
+
+#define RT_CACHE_RES 32                     // probes per axis per cascade
+#define RT_CACHE_CASCADES 3
+#define RT_CACHE_PROBES_PER_CASCADE (RT_CACHE_RES * RT_CACHE_RES * RT_CACHE_RES)
+#define RT_CACHE_RAYS 32                    // rays per probe update (one SIMD group)
+#define RT_CACHE_VIS_RES 8                  // octahedral distance map per probe (8x8 texels)
+#define RT_CACHE_VIS_TEXELS (RT_CACHE_VIS_RES * RT_CACHE_VIS_RES)
+
+#define RT_PROBE_EMPTY 0
+#define RT_PROBE_VALID 1
+#define RT_PROBE_INSIDE 2                   // inside geometry: never sampled
+
+// One probe slot. Probes are stored toroidally: the slot for world probe
+// coordinate q is q mod RT_CACHE_RES on each axis. Each probe also owns
+// RT_CACHE_VIS_TEXELS half2 texels (mean distance, mean squared distance) of an
+// octahedral map in a separate buffer, at index probeIndex * RT_CACHE_VIS_TEXELS.
+typedef struct RTCacheProbe {
+    simd_float4 shR;        // radiance, L1 SH (Y00, x, y, z order), red
+    simd_float4 shG;
+    simd_float4 shB;
+    simd_int4 coord;        // xyz = world probe coordinate this slot holds; w: low byte = RT_PROBE_*, higher bits = update count
+} RTCacheProbe;
+
+typedef struct RTCacheParams {
+    simd_int4 base[RT_CACHE_CASCADES];  // xyz = smallest world probe coordinate of each cascade window
+    simd_float4 spacing;                // xyz = probe spacing per cascade (m), w = unused
+    simd_uint4 info;                    // x = 1 when the cache holds data, y = frame, z = probes updated this frame, w = bit 0: skyViewLUT bound, bit 1: scene has glass
+    simd_float4 tuning;                 // x = hysteresis, y = normal bias, z = view bias (fractions of spacing), w = max ray distance (m)
+} RTCacheParams;
+
+// Which probes the update kernel processes this frame: cascade c updates the
+// slots k * period[c] + phase[c] for k < count[c].
+typedef struct RTCacheUpdate {
+    simd_uint4 period;      // per cascade
+    simd_uint4 phase;
+    simd_uint4 count;
+    simd_uint4 firstGroup;  // first probe (SIMD group) index of each cascade (x = 0)
+} RTCacheUpdate;
+
+// MARK: - Pass parameters
+
+// RTPassParams.flags
+#define RT_FLAG_SCREEN_TRACE   (1u << 0)   // screen trace enabled and the colour history is valid
+#define RT_FLAG_RAY_TRACE      (1u << 1)   // BVH tracing available and enabled
+#define RT_FLAG_CACHE          (1u << 2)   // irradiance cache holds data
+#define RT_FLAG_SKY_LUT        (1u << 3)   // skyViewLUT is registered
+#define RT_FLAG_HISTORY        (1u << 4)   // this pass's own temporal history is valid
+#define RT_FLAG_DENOISE        (1u << 5)
+#define RT_FLAG_GLASS          (1u << 6)   // the scene has glass: shadow rays must look through it
+
+// Shared by the GI and reflection kernels.
+typedef struct RTPassParams {
+    simd_uint2 traceSize;       // size of the trace / denoise textures
+    uint32_t scale;             // render pixels per trace pixel along each axis (1 or 2)
+    uint32_t flags;             // RT_FLAG_*
+    simd_uint2 pixelOffset;     // this frame's chosen pixel inside each scale x scale block
+    uint32_t frame;
+    uint32_t sampleCount;       // reference mode: frames accumulated so far
+    float maxDistance;          // ray length (m)
+    float aoRadius;             // GI: AO distance (m)
+    float emissiveClamp;        // max emitted luminance a ray returns (nits)
+    float maxRadiance;          // per-sample luminance clamp (nits)
+    simd_float4 tuning;         // pass specific (see the kernels)
+    simd_float4 tuning2;        // pass specific
+} RTPassParams;
+
+#endif // NF_RT_TYPES_H
