@@ -76,6 +76,79 @@ final class SanitizerTests: XCTestCase {
     }
 }
 
+/// Bad references must be caught by validation (a thrown error), not reach
+/// an array subscript or the GPU.
+final class SceneValidationTests: XCTestCase {
+    func makeScene() -> (Scene, MaterialID, MeshID) {
+        let scene = Scene()
+        let m = scene.add(Material(name: "m"))
+        let mesh = scene.add(MeshBuilder.box(size: SIMD3(1, 1, 1)).mesh(name: "box", material: m))
+        return (scene, m, mesh)
+    }
+
+    func assertInvalid(_ scene: Scene, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertThrowsError(try scene.validate(), what, file: file, line: line) { error in
+            guard case NightfallError.invalidScene = error else { return XCTFail("\(what): wrong error \(error)", file: file, line: line) }
+        }
+    }
+
+    func testNegativeAndMissingReferencesAreRejected() throws {
+        do { let (s, _, _) = makeScene(); s.addInstance(of: MeshID(-1)); assertInvalid(s, "negative mesh id") }
+        do { let (s, _, mesh) = makeScene(); s.addInstance(of: mesh, materials: [MaterialID(-2)]); assertInvalid(s, "negative material override") }
+        do {
+            let (s, m, _) = makeScene()
+            var mesh = MeshBuilder.box(size: SIMD3(1, 1, 1)).mesh(name: "bad", material: m)
+            mesh.submeshes[0].indexStart = -3
+            s.addInstance(of: s.add(mesh))
+            assertInvalid(s, "negative submesh offset")
+        }
+        do {
+            let (s, m, _) = makeScene()
+            var mesh = MeshBuilder.box(size: SIMD3(1, 1, 1)).mesh(name: "bad", material: m)
+            mesh.submeshes[0].indexCount = Int.max
+            s.addInstance(of: s.add(mesh))
+            assertInvalid(s, "submesh range that overflows")
+        }
+        do {
+            let (s, m, _) = makeScene()
+            var mesh = MeshBuilder.box(size: SIMD3(1, 1, 1)).mesh(name: "lodded", material: m)
+            var lod = MeshBuilder.box(size: SIMD3(1, 1, 1)).mesh(name: "lod", material: MaterialID(7))
+            mesh.lods = [MeshLOD(mesh: lod, screenFraction: 0.1)]
+            assertInvalid({ s.addInstance(of: s.add(mesh)); return s }(), "LOD with a missing material")
+            lod = MeshBuilder.box(size: SIMD3(1, 1, 1)).mesh(name: "lod", material: m)
+            lod.indices[0] = 9999
+            mesh.lods = [MeshLOD(mesh: lod, screenFraction: 0.1)]
+            let s2 = makeScene().0
+            s2.addInstance(of: s2.add(mesh))
+            assertInvalid(s2, "LOD with an index past its vertices")
+        }
+        do {
+            let (s, _, _) = makeScene()
+            s.add(AreaLight(shape: .rect(width: 1, height: 1), transform: matrix_identity_float4x4, luminance: 10, texture: TextureID(3)))
+            assertInvalid(s, "area light texture")
+        }
+        do { let (s, _, _) = makeScene(); s.environment.cityEmissionMap = TextureID(-1); assertInvalid(s, "city emission map") }
+        do {
+            let (s, _, _) = makeScene()
+            s.add(WaterSurface(geometry: .mesh(MeshID(5), transform: matrix_identity_float4x4)))
+            assertInvalid(s, "water mesh")
+        }
+        let (good, _, mesh) = makeScene()
+        good.addInstance(of: mesh)
+        XCTAssertNoThrow(try good.validate())
+    }
+
+    /// The renderer reports an invalid scene as an error from `render`.
+    func testRendererThrowsForAnInvalidScene() throws {
+        let context = try RenderContext()
+        let renderer = try Renderer(context: context, settings: .low)
+        let (scene, _, _) = makeScene()
+        scene.addInstance(of: MeshID(-1))
+        let target = try ImageExport.makeTarget(context: context, width: 16, height: 16)
+        XCTAssertThrowsError(try renderer.render(scene: scene, camera: Camera(), to: target))
+    }
+}
+
 /// Caches of scene content (irradiance cache, city light pyramid, distant
 /// light panorama) are keyed on the upload, not on `Scene.revision`, which
 /// two different scenes can share.

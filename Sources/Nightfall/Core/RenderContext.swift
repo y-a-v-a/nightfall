@@ -115,15 +115,34 @@ public final class RenderContext {
         return buffer
     }
 
+    /// A buffer holding `array`. With `.storageModePrivate` the data goes
+    /// through a shared staging buffer and a blit (this waits for the GPU).
     public func makeBuffer<T>(array: [T], label: String, options: MTLResourceOptions = .storageModeShared) throws -> MTLBuffer {
         let length = max(MemoryLayout<T>.stride * array.count, 16)
         let buffer = try makeBuffer(length: length, label: label, options: options)
-        if !array.isEmpty {
-            array.withUnsafeBytes { raw in
-                buffer.contents().copyMemory(from: raw.baseAddress!, byteCount: raw.count)
-            }
+        guard options.contains(.storageModePrivate) else {
+            Self.copy(array, to: buffer.contents())
+            return buffer
         }
+        let staging = try makeBuffer(array: array, label: "\(label).staging")
+        let cb = try makeCommandBuffer(label: "\(label).upload")
+        guard let blit = cb.makeBlitCommandEncoder() else { throw NightfallError.resourceCreationFailed("blit encoder for \(label)") }
+        blit.copy(from: staging, sourceOffset: 0, to: buffer, destinationOffset: 0, size: length)
+        blit.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        if let error = cb.error { throw NightfallError.resourceCreationFailed("upload of '\(label)': \(error)") }
         return buffer
+    }
+
+    /// Copies the elements of `array` to `destination`. No closure: calling
+    /// `Array.withUnsafeBytes` (typed throws) from a public generic function
+    /// made callers in other modules see a garbage error in release builds
+    /// (Swift 6.3).
+    static func copy<T>(_ array: [T], to destination: UnsafeMutableRawPointer) {
+        guard !array.isEmpty else { return }
+        let typed = destination.bindMemory(to: T.self, capacity: array.count)
+        _ = UnsafeMutableBufferPointer(start: typed, count: array.count).initialize(fromContentsOf: array)
     }
 
     public func makeTexture(_ descriptor: MTLTextureDescriptor, label: String) throws -> MTLTexture {

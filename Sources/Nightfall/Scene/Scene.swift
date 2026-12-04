@@ -82,27 +82,50 @@ public final class Scene {
         return b
     }
 
-    /// Checks references; throws `NightfallError.invalidScene` naming the first problem.
+    /// Checks references and ranges (both ends: ids and offsets can be
+    /// negative), including every LOD mesh; throws
+    /// `NightfallError.invalidScene` naming the first problem.
     public func validate() throws {
         if materials.isEmpty { throw NightfallError.invalidScene("scene has no materials") }
-        for (i, mesh) in meshes.enumerated() {
-            for s in mesh.submeshes {
-                if s.material.index >= materials.count { throw NightfallError.invalidScene("mesh \(i) '\(mesh.name)' uses missing material \(s.material.index)") }
-                if s.indexStart + s.indexCount > mesh.indices.count { throw NightfallError.invalidScene("mesh \(i) '\(mesh.name)' submesh out of range") }
+        func check(_ mesh: Mesh, _ what: String) throws {
+            for (k, s) in mesh.submeshes.enumerated() {
+                if !materials.indices.contains(s.material.index) {
+                    throw NightfallError.invalidScene("\(what) submesh \(k) uses missing material \(s.material.index)")
+                }
+                if s.indexStart < 0 || s.indexCount < 0 || s.indexStart > mesh.indices.count - s.indexCount {
+                    throw NightfallError.invalidScene("\(what) submesh \(k) range \(s.indexStart) + \(s.indexCount) is outside its \(mesh.indices.count) indices")
+                }
             }
             if let bad = mesh.indices.first(where: { Int($0) >= mesh.vertices.count }) {
-                throw NightfallError.invalidScene("mesh \(i) '\(mesh.name)' index \(bad) >= vertex count \(mesh.vertices.count)")
+                throw NightfallError.invalidScene("\(what) index \(bad) >= vertex count \(mesh.vertices.count)")
             }
         }
+        for (i, mesh) in meshes.enumerated() {
+            try check(mesh, "mesh \(i) '\(mesh.name)'")
+            for (l, lod) in mesh.lods.enumerated() { try check(lod.mesh, "mesh \(i) '\(mesh.name)' LOD \(l + 1)") }
+        }
         for (i, inst) in instances.enumerated() {
-            if inst.mesh.index >= meshes.count { throw NightfallError.invalidScene("instance \(i) uses missing mesh \(inst.mesh.index)") }
-            for m in inst.materials ?? [] where m.index >= materials.count {
+            if !meshes.indices.contains(inst.mesh.index) { throw NightfallError.invalidScene("instance \(i) uses missing mesh \(inst.mesh.index)") }
+            for m in inst.materials ?? [] where !materials.indices.contains(m.index) {
                 throw NightfallError.invalidScene("instance \(i) uses missing material \(m.index)")
             }
         }
         for (i, m) in materials.enumerated() {
-            for t in [m.baseColorTexture, m.normalTexture, m.ormTexture, m.emissiveTexture].compactMap({ $0 }) where t.index >= textures.count {
+            for t in [m.baseColorTexture, m.normalTexture, m.ormTexture, m.emissiveTexture].compactMap({ $0 }) where !textures.indices.contains(t.index) {
                 throw NightfallError.invalidScene("material \(i) '\(m.name)' uses missing texture \(t.index)")
+            }
+        }
+        for (i, light) in areaLights.enumerated() {
+            if let t = light.texture, !textures.indices.contains(t.index) {
+                throw NightfallError.invalidScene("area light \(i) uses missing texture \(t.index)")
+            }
+        }
+        if let t = environment.cityEmissionMap, !textures.indices.contains(t.index) {
+            throw NightfallError.invalidScene("environment uses missing city emission texture \(t.index)")
+        }
+        for (i, water) in waterSurfaces.enumerated() {
+            if case .mesh(let mesh, _) = water.geometry, !meshes.indices.contains(mesh.index) {
+                throw NightfallError.invalidScene("water surface \(i) uses missing mesh \(mesh.index)")
             }
         }
     }

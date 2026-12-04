@@ -84,9 +84,7 @@ public final class FrameAllocator {
 
     public func allocate<T>(array: [T]) throws -> BufferSlice {
         let slice = try allocate(length: MemoryLayout<T>.stride * max(array.count, 1))
-        array.withUnsafeBytes { raw in
-            if let base = raw.baseAddress { slice.contents.copyMemory(from: base, byteCount: raw.count) }
-        }
+        RenderContext.copy(array, to: slice.contents)
         return slice
     }
 }
