@@ -85,6 +85,10 @@ public struct RenderDiagnostics: Equatable, Sendable {
     /// frames and every 30th. `NIGHTFALL_SHADOW_STATS`.
     public var logShadowStats = false
 
+    /// Time every encoder (each compute dispatch, draw pass and blit) with GPU
+    /// timestamps; read `Renderer.encoderTimings`. `NIGHTFALL_ENCODER_TIMING=1`.
+    public var encoderTiming = false
+
     /// Read shaders from this folder instead of the bundle, for editing them
     /// without rebuilding. Only `RenderContext(shaderDirectory:)` uses it:
     /// pass it there. `NIGHTFALL_SHADER_DIR`.
@@ -126,6 +130,7 @@ public struct RenderDiagnostics: Equatable, Sendable {
         d.forwardReflectionBlock = Int(env["NIGHTFALL_FWR_SCALE"] ?? "") == 2 ? 2 : 4
         d.forwardReflectionDisabledFlags = UInt32(env["NIGHTFALL_FWR_OFF"] ?? "") ?? 0
         d.logShadowStats = env["NIGHTFALL_SHADOW_STATS"] != nil
+        d.encoderTiming = env["NIGHTFALL_ENCODER_TIMING"] == "1"
         if let dir = env["NIGHTFALL_SHADER_DIR"], !dir.isEmpty {
             d.shaderDirectory = URL(fileURLWithPath: dir, isDirectory: true)
         }

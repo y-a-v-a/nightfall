@@ -20,6 +20,9 @@ public final class Renderer {
     public let resources: FrameResources
     /// GPU time per pass and per frame.
     public let timings = GPUTimings()
+    /// GPU time per encoder, filled while `diagnostics.encoderTiming` is on.
+    public let encoderTimings = EncoderTimings()
+    private var profiler: EncoderProfiler?
     /// Passes in execution order.
     public private(set) var passes: [RenderPass]
     public private(set) var frameIndex = 0
@@ -107,6 +110,14 @@ public final class Renderer {
     /// Discards temporal history next frame (camera cut).
     public func resetHistory() { historyResetRequested = true }
 
+    /// Render size relative to output size used by the last frame.
+    public var currentRenderScale: Float {
+        Float(resources.renderSize.x) / Float(max(1, resources.outputSize.x))
+    }
+
+    /// Forgets the dynamic-resolution controller's state (starts again from the largest scale).
+    public func resetDynamicResolution() {}
+
     /// Internal render size for an output size under `settings`.
     public static func renderSize(output: SIMD2<Int>, settings: RenderSettings) -> SIMD2<Int> {
         let s = settings.upscaling.effectiveRenderScale
@@ -173,17 +184,26 @@ public final class Renderer {
 
     private func encodeFrame(scene: Scene, camera: Camera, target: MTLTexture, drawable: MTLDrawable?,
                              completion: (@Sendable (MTLCommandBuffer) -> Void)?) throws {
+        let cpuStart = CACurrentMediaTime()
         let gpu = try prepare(scene: scene)
         let output = SIMD2(target.width, target.height)
         if try applySizesAndSettings(output: output) { historyResetRequested = true }
 
+        let waitStart = CACurrentMediaTime()
         inFlight.wait()
+        let waitSeconds = CACurrentMediaTime() - waitStart
         // From here on the frame-in-flight permit is ours. Every exit hands it to
         // the completion handler of a committed command buffer, or releases it.
         let slot = frameIndex % NFConstants.framesInFlight
         resources.frameSlot = slot
         allocator.begin(slot: slot)
         resources.setExternal(.final, target)
+        if diagnostics.encoderTiming {
+            if profiler == nil { profiler = EncoderProfiler(device: context.device, sink: encoderTimings) }
+            profiler?.begin(slot: slot)
+        } else {
+            profiler = nil
+        }
 
         let historyInvalid = historyResetRequested
         if historyInvalid { resources.invalidateHistory() }
@@ -214,6 +234,7 @@ public final class Renderer {
                                      sceneModel: scene, camera: camera, settings: settings, diagnostics: diagnostics, uniforms: uniforms,
                                      uniformsSlice: uniformsSlice, allocator: allocator, visibility: Visibility(),
                                      debugView: debugView, frameIndex: frameIndex, frameSlot: slot, historyInvalid: historyInvalid)
+            frame.profiler = profiler
 
             var bufferIndex = 0
             for (i, pass) in passes.enumerated() {
@@ -240,6 +261,7 @@ public final class Renderer {
             }
 
             collector.attach(commandBuffer, index: bufferIndex, name: usePerPassBuffers ? (passes.last?.name ?? "Frame") : "Frame")
+            profiler?.finish(commandBuffer)
             if let drawable { commandBuffer.present(drawable) }
             // Release the permit before the caller's completion runs, so the
             // completion may itself wait for the renderer (`waitUntilIdle`).
@@ -276,6 +298,8 @@ public final class Renderer {
         resources.swapHistory()
         resources.setExternal(.final, nil)
         frameIndex += 1
+        let cpuSeconds = CACurrentMediaTime() - cpuStart - waitSeconds
+        timings.recordCPU(encode: cpuSeconds * 1000, wait: waitSeconds * 1000)
     }
 
     private func makeUniforms(camera: Camera, time: Float, deltaTime: Float, historyInvalid: Bool, hasRT: Bool) -> NFFrameUniforms {

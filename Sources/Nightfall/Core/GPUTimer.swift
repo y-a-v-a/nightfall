@@ -24,11 +24,46 @@ public final class GPUTimings: @unchecked Sendable {
     private var order: [String] = []
     private var frames = 0
     private var lastEnd: CFTimeInterval = 0
+    private var cpuHistory: [Double] = []
+    private var cpuWaitHistory: [Double] = []
+    private var _window: Int
     /// Number of frames averaged.
-    public let window: Int
+    public var window: Int {
+        get { lock.lock(); defer { lock.unlock() }; return _window }
+        set { lock.lock(); _window = max(1, newValue); lock.unlock() }
+    }
 
     public init(window: Int = 60) {
-        self.window = max(1, window)
+        _window = max(1, window)
+    }
+
+    /// GPU time of each of the last `window` frames (ms), oldest first.
+    public var frameSamples: [Double] { lock.lock(); defer { lock.unlock() }; return frameHistory }
+
+    /// Average CPU time the renderer spent encoding a frame (ms), over the
+    /// window: from the start of `render` to the last commit, not counting
+    /// the wait for a free frame-in-flight slot.
+    public var cpuMilliseconds: Double {
+        lock.lock(); defer { lock.unlock() }
+        return cpuHistory.isEmpty ? 0 : cpuHistory.reduce(0, +) / Double(cpuHistory.count)
+    }
+
+    /// Average time `render` waited for a free frame-in-flight slot (ms). Near
+    /// zero when the CPU is the bottleneck; large when the GPU is.
+    public var cpuWaitMilliseconds: Double {
+        lock.lock(); defer { lock.unlock() }
+        return cpuWaitHistory.isEmpty ? 0 : cpuWaitHistory.reduce(0, +) / Double(cpuWaitHistory.count)
+    }
+
+    /// CPU encode time of each of the last `window` frames (ms), oldest first.
+    public var cpuSamples: [Double] { lock.lock(); defer { lock.unlock() }; return cpuHistory }
+
+    func recordCPU(encode: Double, wait: Double) {
+        lock.lock(); defer { lock.unlock() }
+        cpuHistory.append(encode)
+        cpuWaitHistory.append(wait)
+        if cpuHistory.count > _window { cpuHistory.removeFirst(cpuHistory.count - _window) }
+        if cpuWaitHistory.count > _window { cpuWaitHistory.removeFirst(cpuWaitHistory.count - _window) }
     }
 
     /// Average GPU frame time over the window (ms).
@@ -53,6 +88,7 @@ public final class GPUTimings: @unchecked Sendable {
     public func reset() {
         lock.lock(); defer { lock.unlock() }
         history.removeAll(); frameHistory.removeAll(); order.removeAll(); frames = 0; lastEnd = 0
+        cpuHistory.removeAll(); cpuWaitHistory.removeAll()
     }
 
     func record(frame samples: [(name: String, start: CFTimeInterval, end: CFTimeInterval)]) {
@@ -74,11 +110,11 @@ public final class GPUTimings: @unchecked Sendable {
         lastEnd = previousEnd
         frames += 1
         frameHistory.append(total)
-        if frameHistory.count > window { frameHistory.removeFirst(frameHistory.count - window) }
+        if frameHistory.count > _window { frameHistory.removeFirst(frameHistory.count - _window) }
         if samples.count > 1 {
             if order != samples.map(\.name) { order = samples.map(\.name); history.removeAll() }
             history.append(entry)
-            if history.count > window { history.removeFirst(history.count - window) }
+            if history.count > _window { history.removeFirst(history.count - _window) }
         }
     }
 

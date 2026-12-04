@@ -16,6 +16,9 @@ import Nightfall
 //   --motion dx,dy,dz[,yawDeg]        headless: move the camera by this much per frame (tests motion vectors)
 //   --timings                         headless: print the GPU timing table
 //   --list                            print debug views and cameras, then exit
+//   --bench [--cameras a,b] [--warmup n] [--frames n] [--bench-motion still|motion|both]
+//           [--bench-out file.tsv] [--bench-images dir]
+//                                     time a list of cameras off-screen (Benchmark.swift, Scripts/benchmark.sh)
 //   --ev, --focus, --aperture, --set name=value   headless: post-chain options (PostOptions.swift)
 
 /// The scene content: `--scene name`, see SceneRegistry.swift.
@@ -46,6 +49,13 @@ struct Options {
     var printTimings = false
     var list = false
     var post: [(flag: String, value: String)] = []   // see PostOptions.swift
+    // Benchmark mode (Benchmark.swift).
+    var bench = false
+    var benchCameras: [String]?
+    var warmup = 60
+    var benchMotion = "both"
+    var benchOut: String?
+    var benchImages: String?
 }
 
 func fail(_ message: String) -> Never {
@@ -90,6 +100,12 @@ func parseOptions(_ args: [String]) -> Options {
             o.motion = SIMD4(parts[0], parts[1], parts[2], parts.count == 4 ? parts[3] : 0)
         case "--timings": o.printTimings = true
         case "--list": o.list = true
+        case "--bench": o.bench = true; o.frames = 120
+        case "--cameras": o.benchCameras = value(a).split(separator: ",").map(String.init)
+        case "--warmup": o.warmup = int(a)
+        case "--bench-motion": o.benchMotion = value(a)
+        case "--bench-out": o.benchOut = value(a)
+        case "--bench-images": o.benchImages = value(a)
         case _ where postOptionFlags.contains(a): o.post.append((a, value(a)))
         case "-NSDocumentRevisionsDebugMode", "YES": break   // Xcode noise, harmless
         default: fail("unknown argument '\(a)'")
@@ -154,7 +170,9 @@ if options.list {
     print("Cameras: " + provider.cameras.keys.sorted().joined(separator: ", "))
     exit(0)
 }
-if options.headless {
+if options.bench {
+    runBenchmark(options)
+} else if options.headless {
     runHeadless(options)
 } else {
     runWindow(options)

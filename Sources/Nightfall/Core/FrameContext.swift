@@ -157,6 +157,8 @@ public final class FrameContext {
     /// Resources that later passes read only through an argument buffer.
     private(set) var indirectTextures: [MTLTexture] = []
     private(set) var indirectBuffers: [MTLBuffer] = []
+    /// Set when `RenderDiagnostics.encoderTiming` is on.
+    var profiler: EncoderProfiler?
 
     init(context: RenderContext, commandBuffer: MTLCommandBuffer, resources: FrameResources, scene: SceneGPU,
          sceneModel: Scene, camera: Camera, settings: RenderSettings, diagnostics: RenderDiagnostics, uniforms: NFFrameUniforms,
@@ -192,7 +194,16 @@ public final class FrameContext {
     // MARK: Encoders
 
     public func makeComputeEncoder(_ label: String? = nil) throws -> MTLComputeCommandEncoder {
-        guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+        let name = label.map { "\(passName).\($0)" } ?? passName
+        let made: MTLComputeCommandEncoder?
+        if let profiler {
+            let d = MTLComputePassDescriptor()
+            profiler.attach(d, name: name)
+            made = commandBuffer.makeComputeCommandEncoder(descriptor: d)
+        } else {
+            made = commandBuffer.makeComputeCommandEncoder()
+        }
+        guard let encoder = made else {
             throw NightfallError.resourceCreationFailed("compute encoder for \(passName)")
         }
         encoder.label = label.map { "\(passName).\($0)" } ?? passName
@@ -200,6 +211,7 @@ public final class FrameContext {
     }
 
     public func makeRenderEncoder(_ descriptor: MTLRenderPassDescriptor, _ label: String? = nil) throws -> MTLRenderCommandEncoder {
+        profiler?.attach(descriptor, name: label.map { "\(passName).\($0)" } ?? passName)
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else {
             throw NightfallError.resourceCreationFailed("render encoder for \(passName)")
         }
@@ -208,7 +220,15 @@ public final class FrameContext {
     }
 
     public func makeBlitEncoder(_ label: String? = nil) throws -> MTLBlitCommandEncoder {
-        guard let encoder = commandBuffer.makeBlitCommandEncoder() else {
+        let made: MTLBlitCommandEncoder?
+        if let profiler {
+            let d = MTLBlitPassDescriptor()
+            profiler.attach(d, name: label.map { "\(passName).\($0)" } ?? passName)
+            made = commandBuffer.makeBlitCommandEncoder(descriptor: d)
+        } else {
+            made = commandBuffer.makeBlitCommandEncoder()
+        }
+        guard let encoder = made else {
             throw NightfallError.resourceCreationFailed("blit encoder for \(passName)")
         }
         encoder.label = label.map { "\(passName).\($0)" } ?? passName
@@ -216,7 +236,15 @@ public final class FrameContext {
     }
 
     public func makeAccelerationStructureEncoder(_ label: String? = nil) throws -> MTLAccelerationStructureCommandEncoder {
-        guard let encoder = commandBuffer.makeAccelerationStructureCommandEncoder() else {
+        let made: MTLAccelerationStructureCommandEncoder?
+        if let profiler {
+            let d = MTLAccelerationStructurePassDescriptor()
+            profiler.attach(d, name: label.map { "\(passName).\($0)" } ?? passName)
+            made = commandBuffer.makeAccelerationStructureCommandEncoder(descriptor: d)
+        } else {
+            made = commandBuffer.makeAccelerationStructureCommandEncoder()
+        }
+        guard let encoder = made else {
             throw NightfallError.resourceCreationFailed("acceleration structure encoder for \(passName)")
         }
         encoder.label = label.map { "\(passName).\($0)" } ?? passName
