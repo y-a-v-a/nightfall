@@ -6,6 +6,7 @@ import Foundation
 let sceneRegistry: [String: () -> SceneProvider] = [
     "demo": { DemoScene() },
     "atmosphere": { AtmosphereTestScene() },
+    "rt": { RTTestScene() },
 ]
 
 /// The scene used when none is named.

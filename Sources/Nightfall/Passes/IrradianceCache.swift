@@ -1,0 +1,135 @@
+import Metal
+import simd
+
+extension BufferKey {
+    /// RTCacheProbe × RTConstants.probesPerCascade × cascades. Written by DiffuseGIPass
+    /// (IrradianceCache), read by GI and reflection rays. See IrradianceCache.h.
+    static let rtCacheProbes: BufferKey = "rt.cacheProbes"
+    /// RTCacheParams, one copy per frame in flight. `info.x` is 0 while the cache is empty or off.
+    static let rtCacheParams: BufferKey = "rt.cacheParams"
+    /// half2 (mean distance, mean squared distance) × 8×8 octahedral texels per probe.
+    static let rtCacheVisibility: BufferKey = "rt.cacheVisibility"
+}
+
+extension SceneGPU {
+    /// Whether any material is glass (alpha blended): rays must then look through it.
+    var hasGlass: Bool { materials.contains { $0.alphaMode == 2 } }
+}
+
+/// World-space irradiance cache: a camera-centred clipmap of L1 SH probes
+/// (3 cascades of 32³, spacing 0.5 / 1.5 / 4.5 m) with an 8×8 octahedral
+/// distance map per probe against leaks, updated by tracing 32 rays per probe
+/// for a rotating subset of probes each frame. Owned and updated by
+/// DiffuseGIPass; ReflectionPass reads it through the frame resources.
+final class IrradianceCache {
+    /// Probe spacing of cascade 0 (m); each further cascade is 3× coarser.
+    static let baseSpacing: Float = 0.5
+    /// Each probe of cascade c is updated every `periods[c]` frames.
+    static let periods: [UInt32] = [24, 48, 96]
+    /// Frames after a reset in which every probe is updated. Each pass adds one
+    /// more light bounce (probe rays read the cache), so a few full passes give
+    /// near-converged multi-bounce light right away.
+    static let coldStartFrames = 6
+    /// Blend weight of the old value during the cold start (mostly replace).
+    static let coldStartHysteresis: Float = 0.3
+    static let hysteresis: Float = 0.95
+
+    private let updateKernel: ComputeKernel?
+    private var framesUpdated = 0
+    private var sceneRevision = -1
+    private weak var probeBuffer: MTLBuffer?
+
+    init(context: RenderContext) throws {
+        updateKernel = context.capabilities.supportsRayTracing
+            ? try ComputeKernel(context, file: "IrradianceCache.metal", function: "rt_cache_update") : nil
+    }
+
+    static func register(_ resources: FrameResources) throws {
+        let length = MemoryLayout<RTCacheProbe>.stride * RTConstants.probesPerCascade * RTConstants.cacheCascades
+        try resources.register(.rtCacheProbes, BufferSpec(length: length, storage: .shared))
+        try resources.register(.rtCacheParams, BufferSpec(length: MemoryLayout<RTCacheParams>.stride, perFrame: true))
+        let visibility = 4 * RTConstants.cacheVisibilityTexels * RTConstants.probesPerCascade * RTConstants.cacheCascades
+        try resources.register(.rtCacheVisibility, BufferSpec(length: visibility, storage: .shared))
+    }
+
+    static func spacing(cascade: Int) -> Float { baseSpacing * pow(3, Float(cascade)) }
+
+    /// Writes this frame's parameters (with `info.x = 0`), for when the cache is off.
+    static func writeDisabled(_ resources: FrameResources) {
+        guard let buffer = resources.bufferIfPresent(.rtCacheParams) else { return }
+        var p = RTCacheParams()
+        p.spacing = SIMD4(spacing(cascade: 0), spacing(cascade: 1), spacing(cascade: 2), 0)
+        buffer.contents().storeBytes(of: p, as: RTCacheParams.self)
+    }
+
+    /// Scrolls the clipmap to the camera and updates this frame's probes.
+    /// Returns true when the cache holds data that rays may read.
+    func update(frame: FrameContext, enabled: Bool) throws -> Bool {
+        let r = frame.resources
+        guard enabled, let kernel = updateKernel, frame.scene.hasRayTracing,
+              let probes = r.bufferIfPresent(.rtCacheProbes), let paramsBuffer = r.bufferIfPresent(.rtCacheParams),
+              let visibility = r.bufferIfPresent(.rtCacheVisibility) else {
+            framesUpdated = 0
+            Self.writeDisabled(r)
+            return false
+        }
+        // A new scene upload or a reallocated buffer: start from empty probes.
+        if frame.scene.revision != sceneRevision || probes !== probeBuffer {
+            let blit = try frame.makeBlitEncoder("clearCache")
+            blit.fill(buffer: probes, range: 0..<probes.length, value: 0)
+            blit.endEncoding()
+            sceneRevision = frame.scene.revision
+            probeBuffer = probes
+            framesUpdated = 0
+        }
+
+        // Centre each cascade a quarter of its extent ahead of the camera (horizontally):
+        // most rays land in front of it.
+        let cam = SIMD3<Float>(frame.uniforms.cameraPosition.x, frame.uniforms.cameraPosition.y, frame.uniforms.cameraPosition.z)
+        let fwd4 = frame.uniforms.invView * SIMD4<Float>(0, 0, -1, 0)
+        var ahead = SIMD3<Float>(fwd4.x, 0, fwd4.z)
+        ahead = simd_length(ahead) > 1e-3 ? simd_normalize(ahead) : .zero
+        var p = RTCacheParams()
+        var bases: [SIMD4<Int32>] = []
+        for c in 0..<RTConstants.cacheCascades {
+            let s = Self.spacing(cascade: c)
+            let centre = cam + ahead * (s * Float(RTConstants.cacheResolution) * 0.25)
+            let g = centre / s
+            let half = Int32(RTConstants.cacheResolution / 2)
+            bases.append(SIMD4(Int32(g.x.rounded(.down)) - half, Int32(g.y.rounded(.down)) - half, Int32(g.z.rounded(.down)) - half, 0))
+        }
+        p.base0 = bases[0]; p.base1 = bases[1]; p.base2 = bases[2]
+        p.spacing = SIMD4(Self.spacing(cascade: 0), Self.spacing(cascade: 1), Self.spacing(cascade: 2), 0)
+        let hasSky = r.textureIfPresent(.skyViewLUT) != nil
+        // Lookups skip empty probes, so the cache can be marked usable from the first update.
+        p.info = SIMD4(1, UInt32(truncatingIfNeeded: frame.frameIndex), 0, (hasSky ? 1 : 0) | (frame.scene.hasGlass ? 2 : 0))
+        let coldStart = framesUpdated < Self.coldStartFrames
+        p.tuning = SIMD4(coldStart ? Self.coldStartHysteresis : Self.hysteresis, 0.25, 0.1, 400)
+
+        // Cold start: update every probe; afterwards a rotating subset.
+        var u = RTCacheUpdate()
+        var first: UInt32 = 0
+        for c in 0..<RTConstants.cacheCascades {
+            let period = coldStart ? 1 : Self.periods[c]
+            let count = UInt32(RTConstants.probesPerCascade) / period
+            u.period[c] = period
+            u.phase[c] = UInt32(frame.frameIndex % Int(period))
+            u.count[c] = count
+            u.firstGroup[c] = first
+            first += count
+        }
+        p.info.z = first
+        paramsBuffer.contents().storeBytes(of: p, as: RTCacheParams.self)
+
+        let sky = r.textureIfPresent(.skyViewLUT) ?? r.texture(.debug)
+        try kernel.dispatch(frame, width: Int(first) * RTConstants.cacheRays, label: "updateCache") { enc in
+            enc.setBuffer(probes, offset: 0, index: NFBufferIndex.pass)
+            enc.setBuffer(paramsBuffer, offset: 0, index: NFBufferIndex.pass + 1)
+            enc.setValue(u, index: NFBufferIndex.pass + 2)
+            enc.setBuffer(visibility, offset: 0, index: NFBufferIndex.pass + 3)
+            enc.setTexture(sky, index: 0)
+        }
+        framesUpdated += 1
+        return true
+    }
+}
