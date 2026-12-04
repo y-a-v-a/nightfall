@@ -399,6 +399,16 @@ normal) and scenecolor. Clusters, fog and the ray-traced views are drawn into
   temporal resolve. The panorama is rebuilt only after the camera moves, over
   16 frames. `SkyPass` and `CloudPass` run before GI and
   reflections.
+- Because the light sprites are drawn after the glass, `DistantLightsPass`
+  reads the front glass from `ForwardReflectionsPass` (`fw.front`,
+  `fw.frontDepth`) and dims a light behind a pane by `1 - Rtotal`.
+- The front-surface reflection trace (`fw.reflAccum`) stores hits and sky
+  only. Glass and water add the city-light panorama per pixel, in their own
+  mirror direction (`fw_front_miss_fraction`). On long lenses glass rebuilds
+  each panorama light as a sharp point (`fw_distant_light_mirror`).
+- `Post.farExposureOffset/Start/End` adds stops by linear depth after
+  exposure (Shulman's double exposure). Per-camera exposure tweaks like this
+  come from `SceneProvider.look(forCamera:)`.
 - TLAS instance masks: `NF_RT_MASK_OPAQUE` (0x01), `NF_RT_MASK_GLASS` (0x02),
   `NF_RT_MASK_WATER` (0x04). The trace helpers default to `NF_RT_MASK_ALL`.
 - `InstanceFlags.rayTracingOnly` (additive): the Stahl hillside is traced as a
