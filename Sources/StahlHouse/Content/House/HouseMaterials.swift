@@ -63,11 +63,14 @@ struct HouseMaterials {
     let luminousTexture: TextureID
 
     init(scene: Scene) {
-        let tan = HouseTextures.lin(0xD9, 0xCD, 0xB4)
+        // #D9CDB4 is the paint chip; 80 % of it keeps the brightest painted surface at
+        // albedo 0.55, so the ceiling and walls read as light tan, not as white.
+        let tan = HouseTextures.lin(0xD9, 0xCD, 0xB4) * 0.8
         let paintAlbedo = scene.add(HouseTextures.paintAlbedo())
         let paintNormal = scene.add(HouseTextures.paintNormal())
 
-        var m = Material(name: "house.steel", baseColor: tan, roughness: 0.42)
+        // Semi-gloss enamel on the steel deck: catches the globes as soft highlights along the ribs.
+        var m = Material(name: "house.steel", baseColor: tan, roughness: 0.34)
         m.baseColorTexture = paintAlbedo
         m.normalTexture = paintNormal
         steel = scene.add(m)
@@ -91,8 +94,11 @@ struct HouseMaterials {
         m.normalTexture = scene.add(HouseTextures.terraceNormal())
         terrace = scene.add(m)
 
-        m = Material(name: "house.floor", baseColor: SIMD3(1, 1, 1), roughness: 0.32)
+        // Waxed concrete: roughness 0.14–0.4 in patches, so it reflects the glass wall and lamps softly.
+        m = Material(name: "house.floor", baseColor: SIMD3(1, 1, 1), roughness: 0.4)
         m.baseColorTexture = scene.add(HouseTextures.floorAlbedo())
+        m.ormTexture = scene.add(HouseTextures.floorORM())
+        m.normalTexture = scene.add(HouseTextures.floorNormal())
         floor = scene.add(m)
 
         m = Material(name: "house.concrete.rough", baseColor: SIMD3(1, 1, 1), roughness: 0.88)
@@ -117,8 +123,11 @@ struct HouseMaterials {
         w.shadingModel = .water
         water = scene.add(w)
 
+        // Satin-lacquered mahogany: roughness 0.3–0.45 following the grain, with open pores.
         m = Material(name: "house.wood", baseColor: SIMD3(1, 1, 1), roughness: 0.45)
         m.baseColorTexture = scene.add(HouseTextures.woodAlbedo())
+        m.normalTexture = scene.add(HouseTextures.woodNormal())
+        m.ormTexture = scene.add(HouseTextures.woodORM())
         wood = scene.add(m)
 
         stainless = scene.add(Material(name: "house.stainless", baseColor: SIMD3(0.80, 0.79, 0.77), metallic: 1, roughness: 0.28))
@@ -146,19 +155,20 @@ struct HouseMaterials {
 
         paper = scene.add(Material(name: "house.paper", baseColor: SIMD3(1, 1, 1), roughness: 0.7))
 
-        // Plate glass of 1960 with the faint green of its iron content.
-        glass = scene.add(Material.glass(name: "house.glass", tint: SIMD3(0.90, 0.95, 0.92), roughness: 0.01))
+        // Clean 1/4" plate glass of 1960: ~90 % transmission with the faint green of its iron content.
+        glass = scene.add(Material.glass(name: "house.glass", tint: SIMD3(0.95, 0.975, 0.96), roughness: 0.01))
         // Drinking glasses share the window glass so the glass batch stays a single draw.
 
-        // Opal globe: ~1,700 lm leaving a 0.25 m-radius sphere (150 W incandescent ≈ 2,600 lm,
+        // Opal globe: 1,700 lm leaving a 0.25 m-radius sphere (150 W incandescent ≈ 2,600 lm,
         // ~65 % through opal glass). Lambertian sphere: L = Φ / (4π² r²) ≈ 690 nits.
-        globeNits = Photometry.sphereLuminance(lumens: 1700, radius: HouseLayout.globeRadius)
+        globeNits = Photometry.sphereLuminance(lumens: HouseLights.globeLumens, radius: HouseLayout.globeRadius)
         globe = scene.add(Material.emissive(name: "house.globe", color: Photometry.warm2850, nits: globeNits))
 
-        // Luminous ceiling: 6–8 fluorescent tubes behind a plastic diffuser, ~10,500 lm out of a
-        // 3.84 × 6.0 m panel → L = Φ / (π A) ≈ 145 nits, warm white ~3300 K.
+        // Luminous ceiling: fluorescent tubes behind a plastic diffuser. Fully on it gives ~10,500 lm;
+        // for the photograph only a quarter is left on (2,600 lm out of a 3.84 × 6.0 m panel
+        // → L = Φ / (π A) ≈ 36 nits), so the kitchen glows without flooding the living room.
         let area = (HouseLayout.kitchenMax.x - HouseLayout.kitchenMin.x) * (HouseLayout.kitchenMax.y - HouseLayout.kitchenMin.y)
-        luminousNits = Photometry.panelLuminance(lumens: 10_500, area: area)
+        luminousNits = Photometry.panelLuminance(lumens: HouseLights.kitchenLumens, area: area)
         luminousTexture = scene.add(HouseTextures.luminousCeiling())
         var lum = Material.emissive(name: "house.luminous", color: ColorMath.blackbody(kelvin: 3300), nits: luminousNits)
         lum.emissiveTexture = luminousTexture
@@ -172,7 +182,7 @@ struct HouseMaterials {
         lampShade = scene.add(Material.emissive(name: "house.lampshade", color: Photometry.incandescent2700,
                                                 nits: Photometry.sphereLuminance(lumens: 500, radius: 0.15)))
         // Lenses glow at the same luminance as their area lights (see HouseLights).
-        poolLens = scene.add(Material.emissive(name: "house.pool.lens", color: Photometry.cool5000, nits: HouseLights.poolLightNits))
+        poolLens = scene.add(Material.emissive(name: "house.pool.lens", color: Photometry.warm3000, nits: HouseLights.poolLightNits))
         downlightLens = scene.add(Material.emissive(name: "house.downlight.lens", color: Photometry.warm2850, nits: HouseLights.downlightNits))
     }
 }

@@ -4,31 +4,55 @@ import simd
 
 /// Materials shared by the city's buildings. Window emission is not tinted by
 /// vertex colour, so variety comes from several window materials (different lit
-/// fractions, colours and cell sizes) assigned per floor band, plus per-building
-/// uv offsets that reshuffle which cells are lit.
+/// fractions, colours and cell sizes) assigned per building and floor band, plus
+/// per-building uv offsets that reshuffle which cells are lit.
+///
+/// Night photography targets: windows are small (frames take 30–60 % of each cell),
+/// most are dark, and a lit window is 8–20 nits in a home (curtained rooms at
+/// 50–150 lux) and 35–70 nits in an office (300–500 lux behind tinted glass).
+/// Colours vary per building: 2700–3000 K homes and retrofitted offices, 4100 K
+/// neutral offices, 5000 K green-tinted fluorescent floors.
 final class CityMaterials {
+    /// The three office floor states: a mostly dark floor, a working floor, an empty floor.
+    struct WindowSet {
+        let dim: MaterialID
+        let lit: MaterialID
+        let dark: MaterialID
+    }
+
     let scene: Scene
     let roof: MaterialID
     let roofTile: MaterialID
     let wall: MaterialID
-    let house: MaterialID
-    let apartment: MaterialID
+    let houseWarm: MaterialID
+    let houseCool: MaterialID
+    let apartmentWarm: MaterialID
+    let apartmentCool: MaterialID
     let hotel: MaterialID
     let storefront: MaterialID
-    let officeDim: MaterialID
-    let officeLit: MaterialID
-    let officeDark: MaterialID
-    let towerDim: MaterialID
-    let towerLit: MaterialID
-    let towerDark: MaterialID
     let hospital: MaterialID
     let floodlitStone: MaterialID
+    let officeSets: [WindowSet]
+    let towerSets: [WindowSet]
     private var emissive: [String: MaterialID] = [:]
+
+    /// A house window material: mostly warm, one in five cool (LED bulbs, television light).
+    func house(_ h: Float) -> MaterialID { h < 0.8 ? houseWarm : houseCool }
+    func apartment(_ h: Float) -> MaterialID { h < 0.7 ? apartmentWarm : apartmentCool }
+    /// Office floors of one building (masonry or concrete frame), picked by a per-building hash.
+    func office(_ h: Float) -> WindowSet { officeSets[min(officeSets.count - 1, Int(h * Float(officeSets.count)))] }
+    /// Curtain-wall floors of one glass tower.
+    func tower(_ h: Float) -> WindowSet { towerSets[min(towerSets.count - 1, Int(h * Float(towerSets.count)))] }
 
     init(scene: Scene, era: LightingEra) {
         self.scene = scene
-        let warm = ColorMath.blackbody(kelvin: era == .shulman1960 ? 2600 : 2850)
-        let office = ColorMath.blackbody(kelvin: era == .shulman1960 ? 3800 : 4100)
+        let old = era == .shulman1960
+        let warm = ColorMath.blackbody(kelvin: old ? 2600 : 2800)
+        let cool = old ? ColorMath.blackbody(kelvin: 6500) * SIMD3(0.8, 0.9, 1.0) : ColorMath.blackbody(kelvin: 4000)
+        // Office colours: warm-white retrofit, neutral, green-tinted fluorescent (1960: incandescent and early fluorescent).
+        let officeColours: [SIMD3<Float>] = old
+            ? [ColorMath.blackbody(kelvin: 3000), ColorMath.blackbody(kelvin: 4200) * SIMD3(0.94, 1.0, 0.92), ColorMath.blackbody(kelvin: 3600)]
+            : [ColorMath.blackbody(kelvin: 3000), ColorMath.blackbody(kelvin: 4100), ColorMath.blackbody(kelvin: 5000) * SIMD3(0.93, 1.0, 0.9)]
         func windows(_ name: String, base: SIMD3<Float>, cell: SIMD2<Float>, lit: Float, nits: Float, color: SIMD3<Float>,
                      frame: Float, seed: Float, roughness: Float = 0.6) -> MaterialID {
             var m = Material(name: "city.\(name)", baseColor: base, roughness: roughness)
@@ -44,35 +68,46 @@ final class CityMaterials {
         }
         roof = scene.add(Material(name: "city.roof", baseColor: SIMD3(0.16, 0.16, 0.155), roughness: 0.9))
         roofTile = scene.add(Material(name: "city.roof.tile", baseColor: SIMD3(0.22, 0.12, 0.08), roughness: 0.8))
-        wall = scene.add(Material(name: "city.wall", baseColor: SIMD3(0.55, 0.52, 0.47), roughness: 0.85))
-        // Houses: small windows, warm, ~22 % lit, 12 nits (curtained rooms lit at 50–150 lux).
-        house = windows("house", base: SIMD3(0.62, 0.58, 0.52), cell: SIMD2(3.6, 3.0), lit: 0.22, nits: 12, color: warm, frame: 0.55, seed: 1)
-        apartment = windows("apartment", base: SIMD3(0.58, 0.55, 0.50), cell: SIMD2(3.2, 3.0), lit: 0.33, nits: 18, color: warm, frame: 0.45, seed: 2)
-        hotel = windows("hotel", base: SIMD3(0.55, 0.52, 0.48), cell: SIMD2(3.6, 3.1), lit: 0.45, nits: 25, color: warm, frame: 0.35, seed: 3)
-        // Shop fronts: big glass, often lit late (60 nits).
-        storefront = windows("storefront", base: SIMD3(0.35, 0.34, 0.33), cell: SIMD2(5, 4.5), lit: 0.55, nits: 60,
-                             color: ColorMath.blackbody(kelvin: 3500), frame: 0.15, seed: 4)
-        // Offices: ribbon windows; interiors at 300–500 lux behind tinted glass read ~40 nits.
-        officeDim = windows("office.dim", base: SIMD3(0.40, 0.40, 0.40), cell: SIMD2(1.6, 3.8), lit: 0.22, nits: 40, color: office, frame: 0.18, seed: 5)
-        officeLit = windows("office.lit", base: SIMD3(0.40, 0.40, 0.40), cell: SIMD2(1.6, 3.8), lit: 0.85, nits: 55, color: office, frame: 0.18, seed: 6)
-        officeDark = windows("office.dark", base: SIMD3(0.40, 0.40, 0.40), cell: SIMD2(1.6, 3.8), lit: 0.04, nits: 35, color: office, frame: 0.18, seed: 7)
-        // Glass towers: dark blue-grey curtain wall, 4 m floors.
-        let glass = SIMD3<Float>(0.10, 0.13, 0.17)
-        towerDim = windows("tower.dim", base: glass, cell: SIMD2(1.5, 4.0), lit: 0.28, nits: 45, color: office, frame: 0.12, seed: 8, roughness: 0.15)
-        towerLit = windows("tower.lit", base: glass, cell: SIMD2(1.5, 4.0), lit: 0.8, nits: 55, color: office, frame: 0.12, seed: 9, roughness: 0.15)
-        towerDark = windows("tower.dark", base: glass, cell: SIMD2(1.5, 4.0), lit: 0.05, nits: 40, color: office, frame: 0.12, seed: 10, roughness: 0.15)
-        hospital = windows("hospital", base: SIMD3(0.62, 0.60, 0.56), cell: SIMD2(3.0, 3.8), lit: 0.62, nits: 45,
-                           color: ColorMath.blackbody(kelvin: 4500), frame: 0.3, seed: 11)
-        // Floodlit masonry (City Hall, Art Deco towers): ~6 nits of surface luminance plus windows.
-        var stone = Material(name: "city.floodlit", baseColor: SIMD3(0.75, 0.72, 0.66), roughness: 0.8)
-        stone.emissiveColor = ColorMath.blackbody(kelvin: 3600)
-        stone.emissiveLuminance = 6
+        wall = scene.add(Material(name: "city.wall", baseColor: SIMD3(0.50, 0.48, 0.44), roughness: 0.85))
+        // Houses: small windows (about 1.4 × 1.1 m in a 3.6 × 3 m cell), 7–8 % lit at 6–7 nits.
+        houseWarm = windows("house.warm", base: SIMD3(0.55, 0.52, 0.47), cell: SIMD2(3.6, 3.0), lit: 0.08, nits: 7, color: warm, frame: 0.62, seed: 1)
+        houseCool = windows("house.cool", base: SIMD3(0.55, 0.52, 0.47), cell: SIMD2(3.6, 3.0), lit: 0.07, nits: 6, color: cool, frame: 0.62, seed: 13)
+        apartmentWarm = windows("apartment.warm", base: SIMD3(0.52, 0.50, 0.46), cell: SIMD2(3.2, 3.0), lit: 0.13, nits: 10, color: warm, frame: 0.52, seed: 2)
+        apartmentCool = windows("apartment.cool", base: SIMD3(0.52, 0.50, 0.46), cell: SIMD2(3.2, 3.0), lit: 0.1, nits: 9, color: cool, frame: 0.52, seed: 14)
+        hotel = windows("hotel", base: SIMD3(0.50, 0.48, 0.45), cell: SIMD2(3.6, 3.1), lit: 0.3, nits: 18, color: warm, frame: 0.45, seed: 3)
+        // Shop fronts: big glass, a third still lit late, 35 nits.
+        storefront = windows("storefront", base: SIMD3(0.32, 0.31, 0.30), cell: SIMD2(5, 4.5), lit: 0.35, nits: 35,
+                             color: ColorMath.blackbody(kelvin: 3500), frame: 0.25, seed: 4)
+        // Offices: punched windows about 1.1 × 2.6 m in a 1.6 × 3.8 m cell.
+        officeSets = officeColours.enumerated().map { i, c in
+            let s = Float(5 + i * 3)
+            return WindowSet(
+                dim: windows("office.dim.\(i)", base: SIMD3(0.36, 0.36, 0.36), cell: SIMD2(1.6, 3.8), lit: 0.12, nits: 35, color: c, frame: 0.32, seed: s),
+                lit: windows("office.lit.\(i)", base: SIMD3(0.36, 0.36, 0.36), cell: SIMD2(1.6, 3.8), lit: 0.45, nits: 55, color: c, frame: 0.32, seed: s + 1),
+                dark: windows("office.dark.\(i)", base: SIMD3(0.36, 0.36, 0.36), cell: SIMD2(1.6, 3.8), lit: 0.03, nits: 30, color: c, frame: 0.32, seed: s + 2))
+        }
+        // Glass towers: dark blue-grey curtain wall, 4 m floors, mullions every 1.5 m.
+        let glass = SIMD3<Float>(0.08, 0.10, 0.13)
+        towerSets = officeColours.enumerated().map { i, c in
+            let s = Float(20 + i * 3)
+            return WindowSet(
+                dim: windows("tower.dim.\(i)", base: glass, cell: SIMD2(1.5, 4.0), lit: 0.14, nits: 40, color: c, frame: 0.26, seed: s, roughness: 0.15),
+                lit: windows("tower.lit.\(i)", base: glass, cell: SIMD2(1.5, 4.0), lit: 0.5, nits: 70, color: c, frame: 0.26, seed: s + 1, roughness: 0.15),
+                dark: windows("tower.dark.\(i)", base: glass, cell: SIMD2(1.5, 4.0), lit: 0.03, nits: 35, color: c, frame: 0.26, seed: s + 2, roughness: 0.15))
+        }
+        hospital = windows("hospital", base: SIMD3(0.55, 0.53, 0.50), cell: SIMD2(3.0, 3.8), lit: 0.45, nits: 35,
+                           color: ColorMath.blackbody(kelvin: 4500), frame: 0.4, seed: 11)
+        // Floodlit masonry (City Hall, Art Deco towers): about 1.5 nits of surface luminance
+        // (soft low-district floodlighting) plus windows.
+        var stone = Material(name: "city.floodlit", baseColor: SIMD3(0.68, 0.65, 0.60), roughness: 0.8)
+        stone.emissiveColor = ColorMath.blackbody(kelvin: 3400)
+        stone.emissiveLuminance = 1.5
         var sw = ProceduralWindows()
         sw.cellsPerMetre = SIMD2(1 / 2.4, 1 / 3.6)
-        sw.litFraction = 0.3
-        sw.luminance = 30
+        sw.litFraction = 0.25
+        sw.luminance = 25
         sw.color = warm
-        sw.frameFraction = 0.5
+        sw.frameFraction = 0.55
         sw.seed = 12
         stone.proceduralWindows = sw
         floodlitStone = scene.add(stone)
@@ -171,7 +206,7 @@ enum BuildingKit {
             let floors = 1 + Int(hash(k) * 6)
             let y1 = min(height - topPlain, y + Float(floors) * floorH)
             let r = hash(k + 100)
-            let m = r < 0.6 ? dim : (r < 0.78 ? lit : dark)
+            let m = r < 0.55 ? dim : (r < 0.7 ? lit : dark)   // most floors dim or empty at night
             bands.append((y, y1, m))
             y = y1
             k += 1
@@ -320,16 +355,17 @@ enum CityBuildings {
                 var roofM = mats.roof
                 switch kind {
                 case 0:
-                    bands = [(0, height, mats.house)]
+                    bands = [(0, height, mats.house(h))]
                     roofM = rnd(si * 1000 + k, 9) < 0.5 ? mats.roofTile : mats.roof
                 case 1:
-                    bands = [(0, height, mats.apartment)]
+                    bands = [(0, height, mats.apartment(h))]
                 case 2:
                     bands = [(0, min(height, 4.5), mats.storefront)]
-                    if height > 4.6 { bands.append((4.5, height, rnd(si * 1000 + k, 10) < 0.5 ? mats.officeDim : mats.wall)) }
+                    if height > 4.6 { bands.append((4.5, height, rnd(si * 1000 + k, 10) < 0.5 ? mats.office(h).dim : mats.wall)) }
                 default:
-                    bands = BuildingKit.towerBands(height: height, floorH: 3.8, lobby: mats.storefront, dim: mats.officeDim, lit: mats.officeLit,
-                                                   dark: mats.officeDark, plain: mats.wall, hash: { Hash.unit(index, k * 31 + $0, 95, seed: seed) })
+                    let o = mats.office(h)
+                    bands = BuildingKit.towerBands(height: height, floorH: 3.8, lobby: mats.storefront, dim: o.dim, lit: o.lit,
+                                                   dark: o.dark, plain: mats.wall, hash: { Hash.unit(index, k * 31 + $0, 95, seed: seed) })
                 }
                 BuildingKit.prism(&batches[sector], poly: poly, baseY: base, bands: bands, roof: roofM, uOffset: uo, vOffset: vo, tint: tint)
                 // Hip roofs on some houses.
@@ -344,7 +380,8 @@ enum CityBuildings {
                 }
                 // Window light for the emission map (≈ 30 % of half the lit-window flux escapes upwards).
                 let facade = 2 * (width + depth) * height
-                let (lit, nits): (Float, Float) = kind == 0 ? (0.22 * 0.2, 12) : kind == 1 ? (0.33 * 0.3, 18) : (0.4 * 0.5, 45)
+                // (lit fraction × glazed share of the cell, nits), matching the window materials.
+                let (lit, nits): (Float, Float) = kind == 0 ? (0.08 * 0.15, 7) : kind == 1 ? (0.13 * 0.23, 10) : (0.25 * 0.45, 40)
                 let flux = 0.3 * 0.5 * Float.pi * nits * facade * lit
                 emission.append(DistantLight(position: SIMD3(cw.x, base + height * 0.5, cw.y), color: ColorMath.blackbody(kelvin: 3000),
                                              intensity: flux / 5, size: 1, flickerSeed: 0))
@@ -407,9 +444,10 @@ enum CityBuildings {
         func hash(_ k: Int) -> Float { Hash.unit(index, k, 501) }
         let isGlass = t.modern && t.height > 90
         let lobby = mats.storefront
-        let dim = isGlass ? mats.towerDim : (t.name.contains("Cedars") ? mats.hospital : (t.name.contains("Hotel") || t.name.contains("Hilton") || t.name.contains("condo") ? mats.hotel : mats.officeDim))
-        let lit = isGlass ? mats.towerLit : mats.officeLit
-        let dark = isGlass ? mats.towerDark : mats.officeDark
+        let set = isGlass ? mats.tower(hash(6)) : mats.office(hash(6))
+        let dim = isGlass ? set.dim : (t.name.contains("Cedars") ? mats.hospital : (t.name.contains("Hotel") || t.name.contains("Hilton") || t.name.contains("condo") ? mats.hotel : set.dim))
+        let lit = set.lit
+        let dark = set.dark
         let floorH: Float = isGlass ? 4.0 : 3.6
         let stone = t.name.contains("City Hall") || t.name.contains("Sunset Tower") || t.name.contains("Bullocks") || t.name.contains("Taft")
         let tint = SIMD3<Float>(0.85 + 0.25 * hash(1), 0.85 + 0.25 * hash(2), 0.85 + 0.25 * hash(3))
@@ -563,9 +601,10 @@ enum CityBuildings {
                 let base = terrain.height(w.x, w.y) - 1
                 let old = h < 50 && Hash.unit(bi, k, 607, seed: seed) < 0.5
                 let oldBands: [BuildingKit.Band] = [(0, 5, mats.storefront), (5, h, mats.hotel)]
+                let o = mats.office(Hash.unit(bi, k, 612, seed: seed))
                 let bands = old ? oldBands
-                    : BuildingKit.towerBands(height: h, floorH: 3.8, lobby: mats.storefront, dim: mats.officeDim, lit: mats.officeLit,
-                                             dark: mats.officeDark, plain: mats.wall, hash: { Hash.unit(bi, k * 50 + $0, 608, seed: seed) })
+                    : BuildingKit.towerBands(height: h, floorH: 3.8, lobby: mats.storefront, dim: o.dim, lit: o.lit,
+                                             dark: o.dark, plain: mats.wall, hash: { Hash.unit(bi, k * 50 + $0, 608, seed: seed) })
                 let tint = SIMD3<Float>(repeating: 0.8 + 0.3 * Hash.unit(bi, k, 609, seed: seed))
                 BuildingKit.prism(&batch, poly: poly, baseY: base, bands: bands, roof: mats.roof,
                                   uOffset: Hash.unit(bi, k, 610, seed: seed) * 700, vOffset: Float(Int(Hash.unit(bi, k, 611, seed: seed) * 20)) * 3.8, tint: tint)
@@ -613,10 +652,12 @@ enum CityBuildings {
                     let poly = BuildingKit.rect(c, fw, yaw: yaw)
                     let base = terrain.height(c.x, c.y) - 1
                     let residential = Hash.unit(ri, k, 706, seed: seed) < 0.4
-                    let slab: [BuildingKit.Band] = [(0, 5, mats.storefront), (5, h, mats.apartment)]
+                    let pick = Hash.unit(ri, k, 710, seed: seed)
+                    let slab: [BuildingKit.Band] = [(0, 5, mats.storefront), (5, h, mats.apartment(pick))]
+                    let o = mats.office(pick)
                     let bands: [BuildingKit.Band] = residential ? slab
-                        : BuildingKit.towerBands(height: h, floorH: 3.8, lobby: mats.storefront, dim: mats.officeDim, lit: mats.officeLit,
-                                                 dark: mats.officeDark, plain: mats.wall, hash: { Hash.unit(ri, k * 40 + $0, 707, seed: seed) })
+                        : BuildingKit.towerBands(height: h, floorH: 3.8, lobby: mats.storefront, dim: o.dim, lit: o.lit,
+                                                 dark: o.dark, plain: mats.wall, hash: { Hash.unit(ri, k * 40 + $0, 707, seed: seed) })
                     let tint = SIMD3<Float>(repeating: 0.75 + 0.35 * Hash.unit(ri, k, 708, seed: seed))
                     BuildingKit.prism(&batch, poly: poly, baseY: base, bands: bands, roof: mats.roof,
                                       uOffset: Hash.unit(ri, k, 709, seed: seed) * 600, vOffset: 0, tint: tint)

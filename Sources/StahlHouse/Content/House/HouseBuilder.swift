@@ -18,12 +18,13 @@ struct HouseResult {
 ///   house.interior   furniture, kitchen, fireplace, fittings               (shadows, ray traced)
 ///   house.glass      window panes and drinking glasses                     (forward glass; no shadow, not traced)
 ///   house.emitters   globes, luminous ceiling, lamp shades, lenses, embers (ray traced, no shadow)
-///   house.flames     the fire (moving)                                     (drawn only)
+///   house.flames     the two flame cards (moving, forward glass pass)      (drawn only)
 enum HouseBuilder {
     static func build(scene: Scene, config: StahlConfig, rng: ContentRNG) -> HouseResult {
         _ = config
         var rng = rng
         let m = HouseMaterials(scene: scene)
+        let props = HouseProps.Materials(scene: scene)
 
         var structure = MeshBatch()
         var glass = MeshBatch()
@@ -34,7 +35,7 @@ enum HouseBuilder {
         HouseSite.build(&site, m)
 
         var interior = HouseInterior.Batches()
-        let spots = HouseInterior.build(&interior, m, rng: &rng)
+        let spots = HouseInterior.build(&interior, m, props, rng: &rng)
         glass.add(interior.glass)
 
         var emissive = interior.emissive
