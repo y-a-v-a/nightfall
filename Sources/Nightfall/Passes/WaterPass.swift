@@ -8,16 +8,19 @@ import Metal
 /// shaded per pixel in Water.metal:
 /// refraction checked against depth, Beer–Lambert absorption and in-scattering
 /// (including the glow around underwater lamps), analytic caustics, exact
-/// Fresnel with total internal reflection from below, reflections
-/// (screen space → BVH → sky + distant-city panorama), and GGX specular from
-/// the moon and the clustered area lights. Writes sceneColor, velocity and
-/// depth, then rebuilds `linearDepthPyramid` from the new depth, so
-/// TransparentPass, the temporal resolve (disocclusion test) and depth of field
-/// all see the water surface rather than the pool floor.
+/// Fresnel with total internal reflection from below, the reflection traced by
+/// ForwardReflectionsPass (front-most surface; sky + panorama behind glass), and
+/// GGX specular from the moon and the clustered area lights that can make a
+/// visible highlight. Writes sceneColor, velocity, depth and the water's linear
+/// depth into `linearDepthPyramid` mip 0, so the temporal resolve (disocclusion
+/// test) and depth of field see the water surface rather than the pool floor.
+/// The coarser mips stay opaque-only: nothing after this pass reads them, and
+/// rebuilding the whole pyramid cost about 2 ms on M2.
 ///
-/// Inputs:  water surfaces, sceneColor, linearDepthPyramid, scene BVH,
-///          skyViewLUT, distantLightsPanorama, fogVolume, lightingResources.
-/// Outputs: sceneColor, velocity, depth (water pixels), linearDepthPyramid.
+/// Inputs:  water surfaces, sceneColor, linearDepthPyramid, skyViewLUT,
+///          distantLightsPanorama, fogVolume, lightingResources, fw.frontDepth,
+///          fw.reflAccum, fw.reflGuide (ForwardReflectionsPass).
+/// Outputs: sceneColor, velocity, depth, linearDepthPyramid mip 0 (water pixels).
 public final class WaterPass: RenderPass {
     public let name = "Water"
     public var isEnabled = true
@@ -28,16 +31,14 @@ public final class WaterPass: RenderPass {
     private let pipeline: MTLRenderPipelineState
     private let meshPipeline: MTLRenderPipelineState
     private let depthState: MTLDepthStencilState
-    /// Rebuilds the depth pyramid after the water wrote depth.
-    private let pyramid: DepthPyramidPass
 
     public init(context: RenderContext) throws {
         pipeline = try context.shaders.renderPipeline(RenderPipelineDescription(
             file: "Water.metal", vertex: "water_vertex", fragment: "water_fragment",
-            colorFormats: [.rgba16Float, .rg16Float], depthFormat: .depth32Float, label: "Water"))
+            colorFormats: [.rgba16Float, .rg16Float, .r32Float], depthFormat: .depth32Float, label: "Water"))
         meshPipeline = try context.shaders.renderPipeline(RenderPipelineDescription(
             file: "Water.metal", vertex: "water_mesh_vertex", fragment: "water_fragment",
-            colorFormats: [.rgba16Float, .rg16Float], depthFormat: .depth32Float, label: "Water.mesh"))
+            colorFormats: [.rgba16Float, .rg16Float, .r32Float], depthFormat: .depth32Float, label: "Water.mesh"))
         let d = MTLDepthStencilDescriptor()
         d.depthCompareFunction = .greater          // reverse-Z
         d.isDepthWriteEnabled = true
@@ -46,7 +47,6 @@ public final class WaterPass: RenderPass {
             throw NightfallError.resourceCreationFailed("water depth state")
         }
         depthState = state
-        pyramid = try DepthPyramidPass(context: context)
     }
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
@@ -75,19 +75,16 @@ public final class WaterPass: RenderPass {
         rp.colorAttachments[1].texture = r.texture(.velocity)
         rp.colorAttachments[1].loadAction = .load
         rp.colorAttachments[1].storeAction = .store
+        rp.colorAttachments[2].texture = r.mipView(.linearDepthPyramid, level: 0)
+        rp.colorAttachments[2].loadAction = .load
+        rp.colorAttachments[2].storeAction = .store
         rp.depthAttachment.texture = r.texture(.depth)
         rp.depthAttachment.loadAction = .load
         rp.depthAttachment.storeAction = .store
 
-        let s = frame.settings.water
-        let u = frame.uniforms
-        var p = WaterParams()
-        p.settings = SIMD4(Float(s.reflectionSteps), s.rayTracedReflections ? 1 : 0, s.caustics ? 1 : 0, s.shorelineSoftness)
-        p.misc = SIMD4(u.time, Float(frame.frameIndex % 1024),
-                       DistantLightMath.pixelAngle(tanHalfFovY: u.tanHalfFovY, renderHeight: Float(frame.renderSize.y)), 0)
+        let p = Self.params(frame: frame, reflections: ForwardReflectionsPass.isActive(frame))
 
         let enc = try frame.makeRenderEncoder(rp)
-        enc.setRenderPipelineState(pipeline)
         enc.setDepthStencilState(depthState)
         enc.setCullMode(.none)                     // seen from above and from below
         frame.bindCommon(enc)
@@ -96,10 +93,69 @@ public final class WaterPass: RenderPass {
         enc.setFragmentBuffer(frame.buffer(.lightingResources), offset: 0, index: NFBufferIndex.pass + 1)
         enc.setFragmentTextures([copy, r.texture(.linearDepthPyramid), r.texture(.skyViewLUT),
                                  r.texture(.distantLightsPanorama), r.texture(.fogVolume),
-                                 r.texture(.fogFarScatter), r.texture(.fogFarTransmittance)], startingAt: 0)
+                                 r.texture(.fogFarScatter), r.texture(.fogFarTransmittance),
+                                 r.texture(ForwardReflectionsPass.frontDepthKey), r.texture(ForwardReflectionsPass.accumKey),
+                                 r.texture(ForwardReflectionsPass.guideKey)], startingAt: 0)
+        Self.drawSurfaces(frame: frame, encoder: enc, grid: pipeline, mesh: meshPipeline)
+        enc.endEncoding()
+    }
+
+    /// Shader parameters; `reflections` says whether ForwardReflectionsPass ran this frame.
+    static func params(frame: FrameContext, reflections: Bool) -> WaterParams {
+        let s = frame.settings.water
+        let u = frame.uniforms
+        var p = WaterParams()
+        p.settings = SIMD4(0, 0, s.caustics ? 1 : 0, s.shorelineSoftness)
+        p.misc = SIMD4(u.time, Float(frame.frameIndex % 1024),
+                       DistantLightMath.pixelAngle(tanHalfFovY: u.tanHalfFovY, renderHeight: Float(frame.renderSize.y)),
+                       reflections ? 1 : 0)
+        let lamps = underwaterLamps(frame.sceneModel)
+        p.settings.x = Float(lamps.count)
+        for (k, i) in lamps.enumerated() {
+            if k < 4 { p.lampsA[k] = UInt32(i) } else { p.lampsB[k - 4] = UInt32(i) }
+        }
+        return p
+    }
+
+    /// Up to 8 lights under a water surface (the in-water glow is computed only for
+    /// these): inside the surface's outline (plus 1 m) and below its top. For mesh
+    /// water the outline and top come from the mesh's bounding box.
+    static func underwaterLamps(_ scene: Scene) -> [Int] {
+        // Outline (min x, min z, max x, max z) and surface height of each water surface.
+        var pools: [(lo: SIMD2<Float>, hi: SIMD2<Float>, top: Float)] = []
+        for surface in scene.waterSurfaces {
+            switch surface.geometry {
+            case .plane(let centre, let size):
+                let c = SIMD2(centre.x, centre.z)
+                pools.append((c - size * 0.5, c + size * 0.5, centre.y))
+            case .mesh(let id, let t):
+                guard id.index < scene.meshes.count else { continue }
+                let b = scene.meshes[id.index].bounds.transformed(by: t)
+                pools.append((SIMD2(b.min.x, b.min.z), SIMD2(b.max.x, b.max.z), b.max.y))
+            }
+        }
+        var out: [Int] = []
+        for (i, light) in scene.areaLights.enumerated() {
+            let c = light.transform.columns.3
+            let xz = SIMD2(c.x, c.z)
+            let under = pools.contains { pool in
+                all(xz .>= pool.lo - 1) && all(xz .<= pool.hi + 1) && c.y <= pool.top + 0.01
+            }
+            if under { out.append(i) }
+            if out.count == 8 { break }
+        }
+        return out
+    }
+
+    /// Draws every water surface: plane surfaces with the `grid` pipeline, mesh
+    /// surfaces with the `mesh` pipeline. Also used by ForwardReflectionsPass.
+    static func drawSurfaces(frame: FrameContext, encoder enc: MTLRenderCommandEncoder,
+                             grid: MTLRenderPipelineState, mesh meshPipeline: MTLRenderPipelineState) {
+        let scene = frame.scene
         // Plane surfaces: the grid (the vertex shader culls mesh surfaces).
         let surfaces = frame.sceneModel.waterSurfaces
         if surfaces.contains(where: { if case .plane = $0.geometry { return true } else { return false } }) {
+            enc.setRenderPipelineState(grid)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Self.grid * Self.grid * 6,
                                instanceCount: scene.waterSurfaceCount)
         }
@@ -116,9 +172,6 @@ public final class WaterPass: RenderPass {
                                           instanceCount: 1, baseVertex: Int(sub.vertexOffset), baseInstance: i)
             }
         }
-        enc.endEncoding()
-
-        try pyramid.execute(frame: frame)
     }
 }
 
@@ -126,4 +179,6 @@ public final class WaterPass: RenderPass {
 struct WaterParams {
     var settings = SIMD4<Float>()
     var misc = SIMD4<Float>()
+    var lampsA = SIMD4<UInt32>()
+    var lampsB = SIMD4<UInt32>()
 }

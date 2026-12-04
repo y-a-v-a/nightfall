@@ -5,24 +5,23 @@ import Metal
 /// Draws `frame.visibility.transparent` back to front (each item's back faces
 /// first, then its front faces) over the lit, fogged scene. Each pane is a
 /// thin glass slab: exact Fresnel with the inter-reflections of the slab,
-/// tinted transmission, and an optional second-surface reflection. Uses
-/// dual-source blending (`result = added + transmittance × behind`) so tinted
-/// glass filters colour. Reflections come from the `reflections` texture when
-/// it is valid for the pane, else a screen-space march, else a BVH ray, else
-/// the sky and distant-city panorama. Lamp highlights and the moon glint go
-/// through ForwardShading.h: clustered LTC lights and shadow maps from
-/// `lightingResources`, the same lighting as the opaque scene. Frosted glass samples a blurred mip chain
-/// of the scene. Fog is applied per pane at its own depth. Shading is in
-/// Transparent.metal.
+/// and tinted transmission. Uses dual-source blending
+/// (`result = added + transmittance × behind`) so tinted glass filters colour.
+/// Every pane gets cheap shading (Fresnel, tint, frosting, fog, sky + panorama
+/// reflection). Only the front-most pane at a pixel gets the reflection traced
+/// by ForwardReflectionsPass, plus lamp highlights from the clustered LTC
+/// lights and the moon (only lights that can make a visible highlight).
+/// Frosted glass samples a blurred mip chain of the scene. Fog is applied per
+/// pane at its own depth. Shading is in Transparent.metal.
 ///
 /// Motion vectors: a second draw blends each pane's velocity into `velocity`
 /// with weight = how much of the pixel is the pane (reflection, frosting)
 /// rather than the scene behind it. Reflections use the motion of their virtual
 /// image. Glass writes no depth.
 ///
-/// Inputs:  transparent draws, sceneColor, linearDepthPyramid, depth,
-///          lightingResources, reflections, gbufferNormal, fogVolume, skyViewLUT,
-///          distantLightsPanorama, scene BVH.
+/// Inputs:  transparent draws, sceneColor, depth, lightingResources, fogVolume,
+///          skyViewLUT, distantLightsPanorama, fw.frontDepth, fw.reflAccum,
+///          fw.reflGuide (ForwardReflectionsPass).
 /// Outputs: sceneColor (blended), velocity (blended).
 public final class TransparentPass: RenderPass {
     public let name = "Transparent"
@@ -86,13 +85,11 @@ public final class TransparentPass: RenderPass {
         blit.generateMipmaps(for: copy)
         blit.endEncoding()
 
-        let s = frame.settings.transparents
         let u = frame.uniforms
         var p = TransparentParams()
-        p.settings = SIMD4(Float(s.reflectionSteps), s.rayTracedReflections ? 1 : 0, s.secondSurfaceReflection ? 1 : 0,
-                           s.glassThickness)
         p.misc = SIMD4(Float(frame.frameIndex % 1024), Float(copy.mipmapLevelCount - 1),
-                       DistantLightMath.pixelAngle(tanHalfFovY: u.tanHalfFovY, renderHeight: Float(frame.renderSize.y)), 0)
+                       DistantLightMath.pixelAngle(tanHalfFovY: u.tanHalfFovY, renderHeight: Float(frame.renderSize.y)),
+                       ForwardReflectionsPass.isActive(frame) ? 1 : 0)
 
         // Colour.
         let rp = MTLRenderPassDescriptor()
@@ -108,10 +105,11 @@ public final class TransparentPass: RenderPass {
         frame.bindCommon(enc)
         enc.setFragmentValue(p, index: NFBufferIndex.pass + 1)
         enc.setFragmentBuffer(frame.buffer(.lightingResources), offset: 0, index: NFBufferIndex.pass + 2)
-        enc.setFragmentTextures([copy, r.texture(.linearDepthPyramid), r.texture(.skyViewLUT), r.texture(.distantLightsPanorama),
-                                 r.texture(.fogVolume), r.texture(.reflections), r.texture(.gbufferNormal),
-                                 r.texture(.fogFarScatter), r.texture(.fogFarTransmittance)], startingAt: 0)
-        drawItems(items, encoder: enc, scene: frame.scene)
+        enc.setFragmentTextures([copy, r.texture(.skyViewLUT), r.texture(.distantLightsPanorama), r.texture(.fogVolume),
+                                 r.texture(.fogFarScatter), r.texture(.fogFarTransmittance),
+                                 r.texture(ForwardReflectionsPass.frontDepthKey), r.texture(ForwardReflectionsPass.accumKey),
+                                 r.texture(ForwardReflectionsPass.guideKey)], startingAt: 0)
+        Self.drawItems(items, encoder: enc, scene: frame.scene)
         enc.endEncoding()
 
         // Velocity.
@@ -126,12 +124,15 @@ public final class TransparentPass: RenderPass {
         venc.setRenderPipelineState(velocityPipeline)
         venc.setDepthStencilState(depthState)
         frame.bindCommon(venc)
-        drawItems(items, encoder: venc, scene: frame.scene)
+        Self.drawItems(items, encoder: venc, scene: frame.scene)
         venc.endEncoding()
     }
 
-    /// Back to front between items; within an item, back faces before front faces.
-    private func drawItems(_ items: [DrawItem], encoder: MTLRenderCommandEncoder, scene: SceneGPU) {
+    /// Back to front between items; within an item, back faces before front faces
+    /// (a flat pane has only one side facing the eye, so it is drawn once; a closed
+    /// shell such as a tumbler draws its far side first). Also used by
+    /// ForwardReflectionsPass.
+    static func drawItems(_ items: [DrawItem], encoder: MTLRenderCommandEncoder, scene: SceneGPU) {
         for item in items {
             let sub = scene.submeshes[Int(item.submeshIndex)]
             guard sub.indexCount > 0 else { continue }

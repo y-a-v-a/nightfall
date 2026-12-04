@@ -69,6 +69,7 @@ public final class Renderer {
             try LightingCompositePass(context: context),
             try SkinPass(context: context),
             try VolumetricFogPass(context: context),
+            try ForwardReflectionsPass(context: context),
             try WaterPass(context: context),
             try TransparentPass(context: context),
             try TemporalResolvePass(context: context),
