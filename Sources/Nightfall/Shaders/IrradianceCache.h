@@ -93,7 +93,7 @@ inline bool rt_cache_gather(device const RTCacheProbe* probes, device const half
         int3 coord = base + o;
         uint index = rt_cache_index(c, coord);
         RTCacheProbe p = probes[index];
-        if ((p.coord.w & 0xFF) != RT_PROBE_VALID || any(p.coord.xyz != coord)) continue;
+        if ((p.coord.w & 0x0F) != RT_PROBE_VALID || any(p.coord.xyz != coord)) continue;
         float3 probePos = float3(coord) * s;
         float3 tri = select(1.0f - f, f, o != 0);
         float w = tri.x * tri.y * tri.z;

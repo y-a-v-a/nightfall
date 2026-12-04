@@ -20,6 +20,7 @@ final class RenderSettingsTests: XCTestCase {
         check("shadows.pcss") { on($0.shadows.pcss) }
         check("gi.fullResolution") { on(!$0.gi.halfResolution) }
         check("gi.irradianceCache") { on($0.gi.irradianceCache) }
+        check("gi.traceFraction") { 1.0 / Double($0.gi.traceFraction.rawValue) }
         check("reflections.rayTraced") { on($0.reflections.rayTraced) }
         check("reflections.fullResolution") { on(!$0.reflections.halfResolution) }
         check("reflections.maxRoughness") { $0.reflections.maxRoughness }

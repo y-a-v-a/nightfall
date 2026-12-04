@@ -27,6 +27,9 @@
 #include "HybridTrace.h"
 #include "Denoise.h"
 
+// Surfaces farther than this from the camera (m) take GI from the cache, no ray.
+#define RT_GI_TRACE_DEPTH 60.0f
+
 // Radiance arriving at a primary surface point from direction `dir`
 // (HybridTrace.h: screen, then BVH, then sky). Without ray tracing, the cache
 // stands in for the far field, then the environment ambient. Returns the hit
@@ -40,6 +43,10 @@ static float3 gi_incoming(float3 P, float3 N, float3 dir, float linearDepth, uin
     float2 u = rt_white_noise(noisePixel, frame.frameIndex, 11u + rayIndex);
     tr.screen.minHitDistance = 3.0f * linearDepth * rt_pixel_angle(frame);
     RTHybridResult r = rt_trace_hybrid(scene, ctx, frame, tr, origin, dir, u, seed, 0u);
+    if (r.source == RT_SOURCE_FAR) {
+        hitDistance = 1.0e4f;
+        return rt_far_radiance(scene, ctx, origin, dir, r);
+    }
     if (r.source <= RT_SOURCE_SKY) {
         hitDistance = r.distance;
         return r.radiance;
@@ -62,10 +69,12 @@ kernel void gi_trace(depth2d<float, access::read> depth [[texture(0)]],
                      texture2d<float> blueNoise [[texture(8)]],
                      texture2d<float, access::write> outRaw [[texture(9)]],
                      texture2d<float, access::write> outGuide [[texture(10)]],
+                     texture3d<float> fogVolume [[texture(11)]],
                      constant RTPassParams& params [[buffer(NFBufferIndexPass)]],
                      device const RTCacheProbe* probes [[buffer(NFBufferIndexPass + 1)]],
                      constant RTCacheParams& cp [[buffer(NFBufferIndexPass + 2)]],
                      device const half2* cacheVisibility [[buffer(NFBufferIndexPass + 3)]],
+                     constant NFLightingResources& lighting [[buffer(NFBufferIndexPass + 4)]],
                      constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                      constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
                      uint2 gid [[thread_position_in_grid]]) {
@@ -89,10 +98,12 @@ kernel void gi_trace(depth2d<float, access::read> depth [[texture(0)]],
     ctx.cacheVisibility = cacheVisibility;
     ctx.cacheParams = &cp;
     ctx.skyLUT = skyLUT;
-    ctx.hasGlass = (params.flags & RT_FLAG_GLASS) != 0u;
+    ctx.hasGlass = false;          // GI rays pass through glass (one traversal, no tint)
     ctx.hasCache = (params.flags & RT_FLAG_CACHE) != 0u;
     ctx.hasSkyLUT = (params.flags & RT_FLAG_SKY_LUT) != 0u;
     ctx.emissiveClamp = params.emissiveClamp;
+    ctx.lighting = &lighting;
+    ctx.hasShadowMaps = (params.flags & RT_FLAG_SHADOW_MAPS) != 0u;
 
     RTHybridTrace tr;
     tr.hiz = hiz;
@@ -100,6 +111,8 @@ kernel void gi_trace(depth2d<float, access::read> depth [[texture(0)]],
     tr.gEmissive = gEmissive;
     tr.velocity = velocity;
     tr.colorHistory = colorHistory;
+    tr.fogVolume = fogVolume;
+    tr.unfog = (params.flags & RT_FLAG_FOG) != 0u;
     tr.useScreen = (params.flags & RT_FLAG_SCREEN_TRACE) != 0u;
     tr.useBVH = (params.flags & RT_FLAG_RAY_TRACE) != 0u;
     tr.screen.maxDistance = min(params.maxDistance, 30.0f);
@@ -108,6 +121,17 @@ kernel void gi_trace(depth2d<float, access::read> depth [[texture(0)]],
     tr.screen.thicknessScale = 0.02f;
     tr.screen.minHitDistance = 0.0f;
     tr.maxDistance = params.maxDistance;
+    tr.farIsSky = false;
+
+    // Far surfaces (the city, distant terrain): no ray, the cache's irradiance.
+    // Their bounce light is dim and smooth, and rays from there cost the most.
+    if (lin > RT_GI_TRACE_DEPTH) {
+        float3 E;
+        float3 V = normalize(frame.cameraPosition.xyz - P);
+        bool ok = ctx.hasCache && rt_cache_irradiance(probes, cacheVisibility, cp, P, N, V, E);
+        outRaw.write(float4(ok ? E * NF_INV_PI : scene.uniforms->ambient.rgb, 1.0f), gid);
+        return;
+    }
 
     uint rays = max(1u, uint(params.tuning2.w));
     float3 sum = 0.0f;
@@ -169,7 +193,7 @@ kernel void gi_temporal(texture2d<float> raw [[texture(0)]],
         float2 prevUV = uv - velocity.read(p).xy;
         bool dynamic = g.w > 0.5f;
         float expected = dynamic ? lin : -(frame.prevView * float4(P, 1.0f)).z;
-        float tol = rt_depth_tolerance(expected, dot(N, V), rt_pixel_angle(frame), 2.0f * float(params.scale),
+        float tol = rt_depth_tolerance(expected, dot(N, V), rt_pixel_angle(frame), 2.0f * float(max(params.scale.x, params.scale.y)),
                                        dynamic ? 0.06f : 0.02f);
         RTReprojection rp = rt_reproject(prevGuide, prevUV, frame.renderSize, params.traceSize, params.scale,
                                          uint2(params.tuning2.xy), expected, tol, N, 0.85f);
@@ -188,16 +212,50 @@ kernel void gi_temporal(texture2d<float> raw [[texture(0)]],
     }
 
     float len = haveHistory ? min(mom.z + 1.0f, maxLen) : 1.0f;
+    // No firefly clamp here. A per-pixel clamp against the pixel's own history
+    // removed 4-45 % of the bounce light on the test room (one-sample light hits
+    // are heavy-tailed, so any "mean + k sigma" limit cuts real energy), and
+    // without it the image showed no extra noise, moving or still. Single
+    // samples are still capped at params.maxRadiance in gi_trace.
     float4 sample = cur;
-    if (haveHistory && len > 2.0f) {
-        // Firefly clamp: a sample far above what this pixel has been seeing is cut back.
-        float fastMean = nf_luminance(fast.rgb);
-        float sigmaF = sqrt(max(mom.w - fastMean * fastMean, 0.0f));
-        float sigmaS = sqrt(max(mom.y - mom.x * mom.x, 0.0f));
-        float limit = max(fastMean + 3.0f * sigmaF, mom.x + 3.0f * sigmaS) * 1.5f + 0.002f;
-        sample.rgb = rt_clamp_luminance(sample.rgb, limit);
+    float sL = nf_luminance(cur.rgb);   // unclamped, for the moments
+
+    // Lighting change: compare the mean of this frame's samples over a 5x5
+    // window (stride 2) with the mean of the history over the same window.
+    // One sample per pixel is noisy, but a mean of ~25 is good enough to see a
+    // light switching on or off. When they disagree by more than the noise
+    // allows, shorten the history, so the change shows within a few frames
+    // instead of the full history length.
+    if (haveHistory) {
+        float2 prevPos = (uv - velocity.read(p).xy) * float2(frame.renderSize) / float2(params.scale);
+        int2 prevCentre = int2(floor(prevPos));
+        int2 size = int2(params.traceSize);
+        float r1 = 0.0f, r2 = 0.0f, h1 = 0.0f, n = 0.0f;
+        for (int y = -2; y <= 2; ++y) {
+            for (int x = -2; x <= 2; ++x) {
+                int2 o = int2(x, y) * 2;
+                uint2 q = uint2(clamp(int2(gid) + o, int2(0), size - 1));
+                uint2 qp = uint2(clamp(prevCentre + o, int2(0), size - 1));
+                float4 gq = guide.read(q);
+                float pl = prevGuide.read(qp).x;
+                if (rt_guide_is_sky(gq) || abs(gq.x - lin) > 0.1f * lin || abs(pl - lin) > 0.15f * lin) continue;
+                float l = nf_luminance(raw.read(q).rgb);
+                r1 += l; r2 += l * l;
+                h1 += nf_luminance(prevAccum.read(qp).rgb);
+                n += 1.0f;
+            }
+        }
+        if (n >= 8.0f) {
+            r1 /= n; r2 /= n; h1 /= n;
+            float sigmaMean = sqrt(max(r2 - r1 * r1, 0.0f) / n);
+            float tolerance = 4.0f * sigmaMean + 0.25f * h1 + 1e-4f;
+            // Only shorten the history: rescaling it to the window mean was tried
+            // and biased GI about 20 % dark (a mean of a few heavy-tailed samples
+            // is usually below the true mean, so the test fires mostly on dark
+            // windows). A shorter history is still an unbiased average.
+            if (abs(r1 - h1) > tolerance) len = min(len, fastLen + 1.0f);
+        }
     }
-    float sL = nf_luminance(sample.rgb);
 
     // Fast history: a few frames, follows lighting changes quickly.
     float aFast = max(1.0f / len, 1.0f / fastLen);
@@ -287,7 +345,7 @@ kernel void gi_atrous(texture2d<float> inColor [[texture(0)]],
     float sigmaL = params.tuning.w * sqrt(max(vb / vw, 0.0f)) + 1e-4f;
     float lc = nf_luminance(c.rgb);
     // Plane-distance scale: grows with depth and with the filter step.
-    float planeScale = g.x * rt_pixel_angle(frame) * float(params.scale) * float(step) * 2.0f + 0.01f;
+    float planeScale = g.x * rt_pixel_angle(frame) * float(max(params.scale.x, params.scale.y)) * float(step) * 2.0f + 0.01f;
 
     float4 sum = c * kAtrous[0] * kAtrous[0];
     float wsum = kAtrous[0] * kAtrous[0];
@@ -330,7 +388,7 @@ kernel void gi_upsample(texture2d<float> filtered [[texture(0)]],
     if (d <= 0.0f) { outGI.write(float4(0.0f, 0.0f, 0.0f, 1.0f), gid); return; }
     float lin = nf_linear_depth(d, frame);
     float3 N = nf_oct_decode(gNormal.read(gid).xy);
-    float2 pos = (float2(gid) - float2(params.pixelOffset)) / float(params.scale);
+    float2 pos = (float2(gid) - float2(params.pixelOffset)) / float2(params.scale);
     float2 b = floor(pos);
     float2 f = pos - b;
     int2 size = int2(params.traceSize);
@@ -429,8 +487,10 @@ kernel void gi_reference(depth2d<float, access::read> depth [[texture(0)]],
     ctx.skyLUT = skyLUT;
     ctx.hasSkyLUT = (params.flags & RT_FLAG_SKY_LUT) != 0u;
     ctx.hasCache = false;
-    ctx.hasGlass = (params.flags & RT_FLAG_GLASS) != 0u;
+    ctx.hasGlass = false;          // like the real-time rays: glass is not seen
     ctx.emissiveClamp = params.emissiveClamp;
+    ctx.lighting = nullptr;        // ground truth: shadow rays only
+    ctx.hasShadowMaps = false;
 
     float2 uv = nf_pixel_uv(gid, frame.invRenderSize);
     float3 P = nf_world_position(uv, d, frame);
@@ -442,12 +502,14 @@ kernel void gi_reference(depth2d<float, access::read> depth [[texture(0)]],
     float3 L = 0.0f;
     float ao = 1.0f;
     uint seed = nf_hash(uint3(gid, params.sampleCount * 7u + 3u));
-    for (uint bounce = 0; bounce < 8u; ++bounce) {
+    uint maxBounces = clamp(uint(params.tuning.x), 1u, 8u);   // reference mode: tuning.x = bounce limit
+    for (uint bounce = 0; bounce < maxBounces; ++bounce) {
         float2 u = float2(nf_random(seed + bounce * 31u), nf_random(seed + bounce * 31u + 17u));
         if (bounce == 0u) u = fract(u + rt_white_noise(gid, params.sampleCount, 1u));
         float3 dir = rt_cosine_direction(u, normal);
         float3 T;
-        NFRayHit h = rt_trace_scene(scene, origin, dir, 0.0f, params.maxDistance, T);
+        T = 1.0f;
+        NFRayHit h = rt_trace_opaque(scene, origin, dir, 0.0f, params.maxDistance);
         if (bounce == 0u) {
             float occ = saturate(1.0f - (h.hit ? h.distance : 1.0e4f) / params.aoRadius);
             ao = 1.0f - occ * occ;
@@ -481,4 +543,32 @@ kernel void gi_reference(depth2d<float, access::read> depth [[texture(0)]],
     float4 mean = prev + (sample - prev) / float(params.sampleCount + 1u);
     accum.write(mean, gid);
     outGI.write(mean, gid);
+}
+
+// NIGHTFALL_GI_STATS=1: mean of giDiffuse (linear irradiance / pi) over fixed
+// screen regions, for comparing real time with the reference. Region i adds
+// rgb and a pixel count to sums[4i .. 4i+3].
+constant float4 kStatRegions[6] = {
+    float4(0.0f, 0.0f, 1.0f, 1.0f),      // whole
+    float4(0.30f, 0.80f, 0.70f, 0.97f),  // floor
+    float4(0.80f, 0.30f, 0.95f, 0.60f),  // red wall
+    float4(0.30f, 0.02f, 0.70f, 0.15f),  // ceiling
+    float4(0.30f, 0.30f, 0.48f, 0.50f),  // back wall
+    float4(0.0f, 0.62f, 0.15f, 0.75f),   // left wall
+};
+
+kernel void gi_stats(texture2d<float> gi [[texture(0)]],
+                     device atomic_float* sums [[buffer(NFBufferIndexPass)]],
+                     uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= gi.get_width() || gid.y >= gi.get_height()) return;
+    float2 uv = (float2(gid) + 0.5f) / float2(gi.get_width(), gi.get_height());
+    float3 c = gi.read(gid).rgb;
+    for (uint i = 0; i < 6u; ++i) {
+        float4 r = kStatRegions[i];
+        if (uv.x < r.x || uv.x >= r.z || uv.y < r.y || uv.y >= r.w) continue;
+        atomic_fetch_add_explicit(&sums[i * 4u + 0u], c.r, memory_order_relaxed);
+        atomic_fetch_add_explicit(&sums[i * 4u + 1u], c.g, memory_order_relaxed);
+        atomic_fetch_add_explicit(&sums[i * 4u + 2u], c.b, memory_order_relaxed);
+        atomic_fetch_add_explicit(&sums[i * 4u + 3u], 1.0f, memory_order_relaxed);
+    }
 }

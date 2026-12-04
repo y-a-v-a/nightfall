@@ -25,7 +25,7 @@ final class IrradianceCache {
     /// Probe spacing of cascade 0 (m); each further cascade is 3× coarser.
     static let baseSpacing: Float = 0.5
     /// Each probe of cascade c is updated every `periods[c]` frames.
-    static let periods: [UInt32] = [24, 48, 96]
+    static let periods: [UInt32] = [64, 128, 256]
     /// Frames after a reset in which every probe is updated. Each pass adds one
     /// more light bounce (probe rays read the cache), so a few full passes give
     /// near-converged multi-bounce light right away.
@@ -33,9 +33,20 @@ final class IrradianceCache {
     /// Blend weight of the old value during the cold start (mostly replace).
     static let coldStartHysteresis: Float = 0.3
     static let hysteresis: Float = 0.95
+    /// When a light changes (switched, dimmed, moved, recoloured, or the moon),
+    /// the cache runs this many frames with short periods and little hysteresis,
+    /// so the change's multi-bounce light arrives within about ten frames.
+    static let boostFrames = 10
+    static let boostPeriods: [UInt32] = [4, 8, 16]
+    static let boostHysteresis: Float = 0.4
 
     private let updateKernel: ComputeKernel?
     private var framesUpdated = 0
+    private var lightSignature: [Float] = []
+    private var boostLeft = 0
+    /// True for `boostFrames` frames after a light changed (the GI temporal
+    /// filter shortens its history over the same frames).
+    var lightsChanging: Bool { boostLeft > 0 }
     private var sceneRevision = -1
     private weak var probeBuffer: MTLBuffer?
 
@@ -102,15 +113,23 @@ final class IrradianceCache {
         p.spacing = SIMD4(Self.spacing(cascade: 0), Self.spacing(cascade: 1), Self.spacing(cascade: 2), 0)
         let hasSky = r.textureIfPresent(.skyViewLUT) != nil
         // Lookups skip empty probes, so the cache can be marked usable from the first update.
-        p.info = SIMD4(1, UInt32(truncatingIfNeeded: frame.frameIndex), 0, (hasSky ? 1 : 0) | (frame.scene.hasGlass ? 2 : 0))
+        let lighting = r.bufferIfPresent(.lightingResources)
+        p.info = SIMD4(1, UInt32(truncatingIfNeeded: frame.frameIndex), 0,
+                       (hasSky ? 1 : 0) | (frame.scene.hasGlass ? 2 : 0) | (lighting != nil ? 4 : 0))
         let coldStart = framesUpdated < Self.coldStartFrames
-        p.tuning = SIMD4(coldStart ? Self.coldStartHysteresis : Self.hysteresis, 0.25, 0.1, 400)
+        let signature = Self.lightSignature(frame.sceneModel)
+        if !coldStart && Self.differs(signature, lightSignature) { boostLeft = Self.boostFrames }
+        lightSignature = signature
+        let boost = !coldStart && boostLeft > 0
+        if boostLeft > 0 { boostLeft -= 1 }
+        let blend = coldStart ? Self.coldStartHysteresis : (boost ? Self.boostHysteresis : Self.hysteresis)
+        p.tuning = SIMD4(blend, 0.25, 0.1, 400)
 
         // Cold start: update every probe; afterwards a rotating subset.
         var u = RTCacheUpdate()
         var first: UInt32 = 0
         for c in 0..<RTConstants.cacheCascades {
-            let period = coldStart ? 1 : Self.periods[c]
+            let period = coldStart ? 1 : (boost ? Self.boostPeriods[c] : Self.periods[c])
             let count = UInt32(RTConstants.probesPerCascade) / period
             u.period[c] = period
             u.phase[c] = UInt32(frame.frameIndex % Int(period))
@@ -127,9 +146,32 @@ final class IrradianceCache {
             enc.setBuffer(paramsBuffer, offset: 0, index: NFBufferIndex.pass + 1)
             enc.setValue(u, index: NFBufferIndex.pass + 2)
             enc.setBuffer(visibility, offset: 0, index: NFBufferIndex.pass + 3)
+            enc.setBuffer(lighting ?? paramsBuffer, offset: 0, index: NFBufferIndex.pass + 4)
             enc.setTexture(sky, index: 0)
         }
         framesUpdated += 1
         return true
+    }
+
+    /// A few numbers per light that change when its light output changes.
+    static func lightSignature(_ scene: Scene) -> [Float] {
+        var v: [Float] = []
+        v.reserveCapacity(scene.areaLights.count * 6 + 8)
+        for l in scene.areaLights {
+            let c = l.color * l.luminance
+            v += [c.x, c.y, c.z, l.transform.columns.3.x, l.transform.columns.3.y, l.transform.columns.3.z]
+        }
+        let m = scene.environment.moon
+        v += [m.illuminance, m.direction.x, m.direction.y, m.direction.z]
+        v += [scene.environment.ambient.x, scene.environment.ambient.y, scene.environment.ambient.z]
+        return v
+    }
+
+    /// True when the light count changed or any value moved by more than 2 %
+    /// (or by more than 1 cm for small values such as positions near 0).
+    static func differs(_ a: [Float], _ b: [Float]) -> Bool {
+        guard a.count == b.count else { return !b.isEmpty }
+        for (x, y) in zip(a, b) where abs(x - y) > max(0.02 * max(abs(x), abs(y)), 0.01) { return true }
+        return false
     }
 }

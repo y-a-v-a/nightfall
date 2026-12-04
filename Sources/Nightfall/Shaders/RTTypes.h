@@ -18,6 +18,8 @@
 #define RT_CACHE_VIS_RES 8                  // octahedral distance map per probe (8x8 texels)
 #define RT_CACHE_VIS_TEXELS (RT_CACHE_VIS_RES * RT_CACHE_VIS_RES)
 
+#define RT_CACHE_RAY_CELLS 12.0f           // probe ray length in cells of its cascade
+#define RT_PROBE_FAR_BIT 0x10              // in coord.w: no surface within 2.5 cells (rarely updated)
 #define RT_PROBE_EMPTY 0
 #define RT_PROBE_VALID 1
 #define RT_PROBE_INSIDE 2                   // inside geometry: never sampled
@@ -30,7 +32,7 @@ typedef struct RTCacheProbe {
     simd_float4 shR;        // radiance, L1 SH (Y00, x, y, z order), red
     simd_float4 shG;
     simd_float4 shB;
-    simd_int4 coord;        // xyz = world probe coordinate this slot holds; w: low byte = RT_PROBE_*, higher bits = update count
+    simd_int4 coord;        // xyz = world probe coordinate; w: bits 0-3 RT_PROBE_*, bit 4 RT_PROBE_FAR_BIT, bits 8+ update count
 } RTCacheProbe;
 
 typedef struct RTCacheParams {
@@ -58,20 +60,23 @@ typedef struct RTCacheUpdate {
 #define RT_FLAG_SKY_LUT        (1u << 3)   // skyViewLUT is registered
 #define RT_FLAG_HISTORY        (1u << 4)   // this pass's own temporal history is valid
 #define RT_FLAG_DENOISE        (1u << 5)
-#define RT_FLAG_GLASS          (1u << 6)   // the scene has glass: shadow rays must look through it
+#define RT_FLAG_GLASS          (1u << 6)   // the scene has glass (only mirror-like reflection rays trace it)
+#define RT_FLAG_SHADOW_MAPS    (1u << 7)
+#define RT_FLAG_FOG            (1u << 8)   // fogVolume is bound: remove fog from screen-trace hits   // lightingResources is bound: light visibility from shadow maps
 
 // Shared by the GI and reflection kernels.
 typedef struct RTPassParams {
-    simd_uint2 traceSize;       // size of the trace / denoise textures
-    uint32_t scale;             // render pixels per trace pixel along each axis (1 or 2)
+    simd_uint2 traceSize;       // size of the trace / denoise grid (may be smaller than the textures)
+    simd_uint2 scale;           // render pixels per trace pixel along x and y (block size: 1x1, 2x1, 2x2, 4x4)
+    simd_uint2 pixelOffset;     // this frame's chosen pixel inside each block
     uint32_t flags;             // RT_FLAG_*
-    simd_uint2 pixelOffset;     // this frame's chosen pixel inside each scale x scale block
     uint32_t frame;
     uint32_t sampleCount;       // reference mode: frames accumulated so far
     float maxDistance;          // ray length (m)
     float aoRadius;             // GI: AO distance (m)
     float emissiveClamp;        // max emitted luminance a ray returns (nits)
     float maxRadiance;          // per-sample luminance clamp (nits)
+    uint32_t _pad0, _pad1, _pad2;
     simd_float4 tuning;         // pass specific (see the kernels)
     simd_float4 tuning2;        // pass specific
 } RTPassParams;

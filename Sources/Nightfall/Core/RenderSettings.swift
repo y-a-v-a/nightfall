@@ -20,10 +20,22 @@ public struct RenderSettings: Equatable, Sendable {
         public var pcss = true
     }
 
+    /// Fraction of render pixels that trace a GI ray each frame. The chosen
+    /// pixel rotates inside each block, so every pixel is traced over a cycle.
+    public enum GITraceFraction: Int, Equatable, Sendable {
+        case sixteenth = 16   // 4x4 blocks
+        case quarter = 4      // 2x2 blocks (the article's "a quarter of the pixel count")
+        case half = 2         // 2x1 blocks
+        case full = 1
+    }
+
     public struct GI: Equatable, Sendable {
         public var enabled = true
         /// One ray per pixel at half resolution (the article's setting).
+        /// Legacy switch: false forces `traceFraction = .full`.
         public var halfResolution = true
+        /// Share of pixels that trace a ray each frame (see GITraceFraction).
+        public var traceFraction: GITraceFraction = .quarter
         public var raysPerPixel = 1
         /// World-space irradiance cache (camera-centred SH clipmap) for further bounces.
         public var irradianceCache = true
@@ -34,7 +46,8 @@ public struct RenderSettings: Equatable, Sendable {
         public var enabled = true
         public var screenSpace = true
         public var rayTraced = true
-        public var halfResolution = false
+        /// Trace a quarter of the pixels (2x2 blocks, rotating), then upsample.
+        public var halfResolution = true
         /// Above this roughness, reflections fall back to the GI / probe term.
         public var maxRoughness: Float = 0.6
         public var denoise = true
@@ -302,6 +315,7 @@ public struct RenderSettings: Equatable, Sendable {
             s.shadows.localUpdatesPerFrame = 2
             s.shadows.pcss = false
             s.gi.irradianceCache = false
+            s.gi.traceFraction = .sixteenth
             s.reflections.rayTraced = false
             s.reflections.halfResolution = true
             // The far raymarch stays on (about 1 ms): it is the haze over the basin and the
@@ -339,7 +353,8 @@ public struct RenderSettings: Equatable, Sendable {
             break
         case .ultra:
             s.shadows.localUpdatesPerFrame = 16
-            s.gi.halfResolution = false
+            s.gi.traceFraction = .half
+            s.reflections.halfResolution = false
             s.reflections.maxRoughness = 0.8
             s.upscaling.renderScale = 0.77
             s.volumetrics.farSteps = 32

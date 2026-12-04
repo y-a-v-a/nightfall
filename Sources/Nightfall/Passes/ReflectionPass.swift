@@ -68,6 +68,8 @@ public final class ReflectionPass: RenderPass {
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
         scale = resources.settings.reflections.halfResolution || forceHalf ? 2 : 1
+        // NIGHTFALL_REFL_SCALE=1|2|4 overrides the block size (for measuring).
+        if let v = ProcessInfo.processInfo.environment["NIGHTFALL_REFL_SCALE"].flatMap(Int.init), [1, 2, 4].contains(v) { scale = v }
         let size = TextureSize.render(1 / Float(scale))
         try resources.register("refl.raw", TextureSpec(.rgba16Float, size))
         try resources.register("refl.filtered", TextureSpec(.rgba16Float, size))
@@ -87,9 +89,10 @@ public final class ReflectionPass: RenderPass {
 
         var params = RTPassParams()
         let raw = r.texture("refl.raw")
-        params.traceSize = SIMD2(UInt32(raw.width), UInt32(raw.height))
-        params.scale = UInt32(scale)
-        params.pixelOffset = RTPixelPattern.offset(frame: frame.frameIndex, scale: scale)
+        let block = SIMD2(scale, scale)
+        params.traceSize = DiffuseGIPass.traceSize(frame: frame, block: block, texture: raw)
+        params.scale = SIMD2(UInt32(scale), UInt32(scale))
+        params.pixelOffset = RTPixelPattern.offset(frame: frame.frameIndex, block: block)
         params.frame = UInt32(truncatingIfNeeded: frame.frameIndex)
         params.maxDistance = Self.maxDistance
         params.emissiveClamp = Self.emissiveClamp
@@ -108,6 +111,10 @@ public final class ReflectionPass: RenderPass {
         if denoise && r.isHistoryValid("refl.accum") && !frame.historyInvalid { flags.insert(.history) }
         if denoise { flags.insert(.denoise) }
         if frame.scene.hasGlass { flags.insert(.glass) }
+        let lighting = r.bufferIfPresent(.lightingResources)
+        if lighting != nil { flags.insert(.shadowMaps) }
+        let fogVolume = r.textureIfPresent(.fogVolume)
+        if fogVolume != nil { flags.insert(.fog) }
         params.flags = flags.rawValue
 
         let w = Int(params.traceSize.x), h = Int(params.traceSize.y)
@@ -117,10 +124,12 @@ public final class ReflectionPass: RenderPass {
                              r.texture(.linearDepthPyramid), r.texture(.velocity), r.texture(.sceneColorHistory),
                              r.texture(.gbufferEmissive), sky ?? blueNoise, blueNoise, raw, guide,
                              r.texture(.giDiffuse)], startingAt: 0)
+            if let fogVolume { enc.setTexture(fogVolume, index: 12) }
             enc.setValue(params, index: NFBufferIndex.pass)
             enc.setBuffer(r.buffer(.rtCacheProbes), offset: 0, index: NFBufferIndex.pass + 1)
             enc.setBuffer(r.buffer(.rtCacheParams), offset: 0, index: NFBufferIndex.pass + 2)
             enc.setBuffer(r.buffer(.rtCacheVisibility), offset: 0, index: NFBufferIndex.pass + 3)
+            enc.setBuffer(lighting ?? r.buffer(.rtCacheParams), offset: 0, index: NFBufferIndex.pass + 4)
         }
 
         let target = r.texture(.reflections)

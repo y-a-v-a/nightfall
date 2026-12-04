@@ -411,6 +411,27 @@ public final class SceneGPU {
         residency = set
     }
 
+    /// NIGHTFALL_RT_EXCLUDE=prefix,prefix: leave instances whose name starts with a
+    /// prefix out of ray tracing (to measure what a content change would save).
+    static let rtExcludedPrefixes: [String] = (ProcessInfo.processInfo.environment["NIGHTFALL_RT_EXCLUDE"] ?? "")
+        .split(separator: ",").map(String.init)
+
+    /// NIGHTFALL_RT_STATS=1: triangles per ray-traced instance (TLAS contents), largest first.
+    private func printRayTracingStats(scene: Scene, meshes: [MeshEntry]) {
+        var rows: [(name: String, tris: Int)] = []
+        for inst in scene.instances where inst.flags.contains(.rayTraced) {
+            let mesh = meshes[inst.mesh.index]
+            guard mesh.blasIndex != nil, let lod0 = mesh.lods.first else { continue }
+            var tris = 0
+            for k in 0..<lod0.submeshCount { tris += Int(submeshes[lod0.firstSubmesh + k].indexCount) / 3 }
+            rows.append((inst.name.isEmpty ? "mesh \(inst.mesh.index)" : inst.name, tris))
+        }
+        rows.sort { $0.tris > $1.tris }
+        let total = rows.reduce(0) { $0 + $1.tris }
+        print("Ray tracing: \(rows.count) instances, \(total) triangles")
+        for r in rows { print(String(format: "  %9d  %5.1f%%  %@", r.tris, 100 * Double(r.tris) / Double(max(total, 1)), r.name)) }
+    }
+
     /// `NF_RT_MASK_*` bit for a material: glass (alpha blend), water (shading model), else opaque.
     static func rayMask(_ m: NFMaterial) -> UInt32 {
         if m.alphaMode == AlphaMode.blend.rawValue { return NFConstants.rtMaskGlass }
@@ -426,8 +447,13 @@ public final class SceneGPU {
             MTLPackedFloat3Make(m.columns.1.x, m.columns.1.y, m.columns.1.z),
             MTLPackedFloat3Make(m.columns.2.x, m.columns.2.y, m.columns.2.z),
             MTLPackedFloat3Make(m.columns.3.x, m.columns.3.y, m.columns.3.z)))
-        d.options = .opaque
-        d.mask = (inst.flags.contains(.rayTraced) && blasIndex != nil) ? mask : 0
+        // No instance-level opacity override: glass geometry is marked non-opaque
+        // in the BLAS, so ray queries can cull it (opacity_cull_mode::non_opaque).
+        // Queries that use force_opacity(opaque) still see everything as before.
+        // The instance mask (NF_RT_MASK_*) selects by kind; see RayTracing.h.
+        d.options = []
+        let excluded = rtExcludedPrefixes.contains { inst.name.hasPrefix($0) }
+        d.mask = (inst.flags.contains(.rayTraced) && blasIndex != nil && !excluded) ? mask : 0
         d.intersectionFunctionTableOffset = 0
         d.accelerationStructureIndex = UInt32(blasIndex ?? 0)
         return d
@@ -452,7 +478,9 @@ public final class SceneGPU {
                 g.indexBufferOffset = Int(s.indexOffset) * 4
                 g.indexType = .uint32
                 g.triangleCount = Int(s.indexCount) / 3
-                g.opaque = true
+                // Blend (glass) materials are non-opaque so rays can skip them cheaply.
+                let mat = Int(s.materialIndex)
+                g.opaque = mat >= materials.count || materials[mat].alphaMode != AlphaMode.blend.rawValue
                 geometries.append(g)
             }
             // Keep geometry indices equal to submesh indices: empty submeshes still get a slot.
@@ -507,6 +535,9 @@ public final class SceneGPU {
         cb2.waitUntilCompleted()
         if let error = cb2.error { throw NightfallError.resourceCreationFailed("BLAS compaction: \(error)") }
         blas = compacted
+        if ProcessInfo.processInfo.environment["NIGHTFALL_RT_STATS"] == "1" {
+            printRayTracingStats(scene: scene, meshes: mutableMeshes)
+        }
 
         // Instance descriptors (one ring buffer per frame in flight) and the TLAS.
         let stride = MemoryLayout<MTLAccelerationStructureInstanceDescriptor>.stride

@@ -48,11 +48,22 @@ enum NFBufferIndex {
 // Linear depth written for sky pixels in linearDepthPyramid.
 #define NF_SKY_LINEAR_DEPTH 1.0e8f
 
-// TLAS instance masks (SceneGPU sets one per instance from its LOD 0
-// materials; a ray hits an instance when (rayMask & instanceMask) != 0).
-// An instance mixing kinds (a window frame and its pane in one mesh) gets
-// every bit that applies, so masking it out removes all of it. Instances
-// without the ray-traced flag get mask 0 and are never hit.
+// Choosing what a ray sees. Two mechanisms, at different levels:
+//
+//  1. TLAS instance masks (whole instances). SceneGPU sets one per instance
+//     from its LOD 0 materials; a ray hits an instance when
+//     (rayMask & instanceMask) != 0. An instance mixing kinds (a window frame
+//     and its pane in one mesh) gets every bit that applies, so masking it out
+//     removes all of it. Instances without the ray-traced flag, or excluded by
+//     NIGHTFALL_RT_EXCLUDE, get mask 0 and are never hit.
+//  2. BLAS geometry opacity (single submeshes). Alpha-blend (glass) submeshes
+//     are built non-opaque, everything else opaque, and instances carry no
+//     opacity override. A query with opacity_cull_mode::non_opaque skips just
+//     the glass panes in one traversal (GI, cache and shadow rays do this);
+//     a query with force_opacity(opaque) (nf_trace_closest / nf_trace_occluded)
+//     sees glass as ordinary geometry, as before.
+//
+// Use 2 to see through glass; use 1 to leave out whole kinds of instances.
 #define NF_RT_MASK_OPAQUE 0x01u   // opaque or alpha-tested submeshes
 #define NF_RT_MASK_GLASS  0x02u   // alpha-blend submeshes (glass, transmission tint)
 #define NF_RT_MASK_WATER  0x04u   // water-proxy geometry (shading model water)
