@@ -196,6 +196,56 @@ got it there from a first version that cost about 2 ms on interior:
 | Cutting the glass motion-vector pass or the exposure meter (per-encoder timings showed 2.2 ms and 0.6 ms) | no change in whole-frame time: the GPU already runs them alongside other work. Per-encoder times overlap; only whole-frame A/B counts |
 | Controller aiming at 90 % of the target instead of 95 % | settled lower than the old controller on still views (terrace 0.47 against 0.52): 95 % kept |
 | MetalFX temporal upscaling instead of TAA at 0.5 | 0.4 ms slower and further from the 0.67 reference (shulman 32.2 vs 36.1 dB still, terrace 28.2 vs 32.2 dB): TAA stays the default |
+| MetalFX temporal upscaling, for stability at 0.4 | 4–9× more flicker with a still camera on floors, ceilings and water (it does not smooth the GI and reflection noise); less on city lights while panning (shulman 0.78 vs 1.27 levels). TAA stays the default |
+| Blending far procedural windows into their flat average | stopped the blinking, but turned distant buildings into pale glowing slabs. Replaced by averaging four samples per pixel |
+| Denser glass and water reflections (2×2 blocks) in `high` | +0.6 ms; crisper ladder reflection at dusk, no measurable flicker gain |
+| Fixed rotation of the glossy-reflection spatial filter | small gain (fire 0.41 → 0.39 levels while panning); not kept, the film tier relies on the per-frame rotation |
+
+## Temporal stability
+
+`Scripts/stability.sh <out-dir>` renders each camera headless with `high`
+at render scale 0.4, once standing still and once panning slowly (2 output
+pixels per frame). It writes flicker maps (`flicker.png`) and one table.
+The number is the average flicker in 8-bit levels of brightness: how much a
+pixel jumps up and down from frame to frame (second difference in time). A
+smooth change, like a slow pan, scores almost nothing. Fire, twinkle, grain
+and dither are switched off (`--set freeze=1 --set grain=0 --set dither=0`)
+so only the renderer's own flicker is left. While panning, the earlier
+frames are rotated onto the current one before comparing. That resampling
+leaves a floor of about 1 level on dense fields of tiny lights, so read
+moving numbers as before/after, not as absolute values.
+
+Before and after the stability work (flicker, levels):
+
+| Camera, crop | Still before | Still after | Panning before | Panning after |
+|---|---|---|---|---|
+| shulman, whole frame | 0.264 | 0.039 | 0.588 | 0.376 |
+| shulman, city through the glass | 1.181 | 0.120 | 3.071 | 1.274 |
+| shulman, window frames on the left | 1.324 | 0.090 | 1.984 | 1.368 |
+| interior, city | 0.835 | 0.099 | 1.622 | 0.956 |
+| interior, globe lamps | 0.370 | 0.061 | 0.760 | 0.418 |
+| interior, fire and hearth | 0.024 | 0.022 | 0.411 | 0.347 |
+| terrace, city | 1.245 | 0.120 | 2.237 | 1.079 |
+
+What caused it, and what fixed it:
+
+- City lights flickered with a still camera. Their depth test and haze read
+  the jittered depth buffer, so each light's brightness followed the jitter.
+  Now a tent-filtered depth test with a short per-light history, and haze
+  from the closed-form fog per tile.
+- Window frames against the city flickered. The double exposure (extra stops
+  for the far field) was applied after TAA and read the jittered depth at
+  the wrong place. It is now applied to each render pixel before TAA.
+- Far buildings blinked while the camera moved. Their windows are drawn by a
+  shader and were sampled once per pixel; now four samples per pixel.
+- The fire's reflection on the hearth boiled while the camera moved. The
+  glossy-reflection filter restarted its history after big corrections; it
+  now does that only on near-mirrors.
+
+Cost: about 0.1–0.2 ms in total (window averaging 0.05–0.1 ms in the
+G-buffer). Still open: while moving forward, the city lights' total light
+jitters by about 0.2 % per frame, which is near window frames passing in
+front; the panning numbers are still several times the still ones.
 
 ## Dynamic resolution
 
@@ -278,6 +328,7 @@ Measured with `--flythrough --drawable 2560x1440` on the M2, display at
 |---|---|---|---|---|---|
 | 1600×900 window, 50 s | 35 (steady) | 7 of 1684, all at start-up | 15–23 ms | 2.2–2.9 ms | 0.67 |
 | 2560×1440 drawable, 75 s | 35 (steady) | 21 of 2546 (0.8 %): start-up and scale changes | 19–28 ms | 2.2–3.4 ms | 0.40–0.52 |
+| 1600×900 window, 46 s, after the stability work | 35 (steady) | 8 of 1557, at start-up | 16–21 ms | 2.4–3.4 ms | 0.57–0.67 |
 | 2560×1440 drawable, 75 s, render into part of textures | 35 (steady) | 22 of 2550 (0.9 %): 14 at start-up, 7 at one moment when the CPU time per frame jumped to 10 ms (probably the path wrapping around); none at scale changes | 18–28 ms | 1.8–3.0 ms | 0.40–0.64 |
 
 Screen captures with the Metal HUD (35 fps, GPU 26.6 ms, frame interval
