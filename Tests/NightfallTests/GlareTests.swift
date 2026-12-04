@@ -24,12 +24,39 @@ final class GlareTests: XCTestCase {
         // Spikes of endless length hold all the light the straight edges diffract past the core.
         let spikes = GlareModel.spikeEnergy(coefficient: k, spikes: n, length: 1e9)
         let expected = o.straightFraction * GlareModel.diffractedBeyond(radius: GlareModel.spikeInnerRadius, o)
-        assertEqual(spikes, expected, accuracy: 1e-6)
-        // A shorter star holds less, and none at all inside the core.
+        assertEqual(spikes, expected, accuracy: 2e-3 * expected.max())
+        // A shorter star holds less, and next to nothing inside the core.
         XCTAssertLessThan(GlareModel.spikeEnergy(coefficient: k, spikes: n, length: 40).x, spikes.x)
-        XCTAssertEqual(GlareModel.spikeEnergy(coefficient: k, spikes: n, length: 1).x, 0)
+        XCTAssertLessThan(GlareModel.spikeEnergy(coefficient: k, spikes: n, length: 1).x, 1e-3 * spikes.x)
+        XCTAssertEqual(GlareModel.spikeEnergy(coefficient: k, spikes: n, length: 0.5).x, 0)
         // A round aperture has no spikes.
         XCTAssertEqual(GlareModel.spikeCoefficient(optics(roundness: 1), intensity: 1), .zero)
+    }
+
+    /// The share the shader takes from a light's core is the integral of the profile it draws
+    /// (the 32-step integral matches a fine one), and past the cap the spikes are scaled down by
+    /// the same factor as that share, so core + spikes never hold more than the light.
+    func testStarBudgetMatchesTheDrawnProfileAndCapsBoth() {
+        for length: Float in [3, 6, 20, 77, 400] {
+            var fine: Double = 0
+            let steps = 200_000
+            for i in 0..<steps {
+                let r = (Float(i) + 0.5) * length / Float(steps)
+                fine += Double(GlareModel.spikeProfile(r, length: length)) * Double(length) / Double(steps)
+            }
+            XCTAssertEqual(Double(GlareModel.spikeProfileIntegral(length: length)), fine, accuracy: 1e-3 * fine, "length \(length)")
+        }
+        let o = optics()
+        let n = GlareModel.spikeCount(blades: o.blades)
+        let k = GlareModel.spikeCoefficient(o, intensity: 1)
+        let physical = GlareModel.starBudget(coefficient: k, spikes: n, length: 60)
+        XCTAssertEqual(physical.amplitudeScale, 1)
+        assertEqual(physical.share, k * Float(n) * GlareModel.spikeProfileIntegral(length: 60), accuracy: 1e-7)
+        // 400 times the physical strength: way past the cap.
+        let strong = GlareModel.starBudget(coefficient: k * 400, spikes: n, length: 60)
+        XCTAssertEqual(strong.share.max(), GlareModel.maxSpikeShare, accuracy: 1e-6)
+        let drawn = k * 400 * strong.amplitudeScale * Float(n) * GlareModel.spikeProfileIntegral(length: 60)
+        assertEqual(drawn, strong.share, accuracy: 1e-6)
     }
 
     func testBloomWeightsAddUpToTheLightTheyTake() {

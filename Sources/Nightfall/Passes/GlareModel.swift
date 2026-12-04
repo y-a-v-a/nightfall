@@ -93,10 +93,55 @@ public enum GlareModel {
         return intensity * o.straightFraction * 2 * diffractionScale(o) / (Float.pi * Float.pi * Float(n))
     }
 
-    /// Share of the light all spikes take between `spikeInnerRadius` and `length` pixels.
+    /// Largest share of a light's energy its spikes may take from its core
+    /// (per channel). Past it, the spikes are drawn fainter, not the core darker.
+    public static let maxSpikeShare: Float = 0.5
+
+    /// The profile of a drawn spike along its length, per unit of k: about 1/r², faded in around
+    /// `spikeInnerRadius` and out over the last 40 % of `length`. Scaled so that a spike of
+    /// unlimited length carries exactly k / spikeInnerRadius, what a hard 1/r² from
+    /// `spikeInnerRadius` outwards would. Same function as `dl_spike_radial` (DistantLights.metal).
+    public static func spikeProfile(_ r: Float, length: Float) -> Float {
+        func smoothstep(_ a: Float, _ b: Float, _ x: Float) -> Float {
+            let t = simd_clamp((x - a) / (b - a), 0, 1)
+            return t * t * (3 - 2 * t)
+        }
+        let inner = smoothstep(0.6 * spikeInnerRadius, 1.4 * spikeInnerRadius, r)
+        let outer = 1 - smoothstep(0.6, 1, r / max(length, 1e-3))
+        return spikeProfileScale * inner * outer / max(r * r, 0.5 * spikeInnerRadius * spikeInnerRadius)
+    }
+
+    /// Normalisation of `spikeProfile` (the unscaled profile integrates to 0.68941 at infinite length).
+    public static let spikeProfileScale: Float = 0.9670167
+
+    /// Integral of `spikeProfile` over one spike of `length` pixels: the energy one spike carries,
+    /// per unit of k. Midpoint rule in log r with `steps` steps (the shader uses 32, within 0.1 %).
+    public static func spikeProfileIntegral(length: Float, steps: Int = 32) -> Float {
+        let a = log(0.6 * spikeInnerRadius), b = log(max(length, 0.6 * spikeInnerRadius))
+        guard b > a else { return 0 }
+        let h = (b - a) / Float(steps)
+        var sum: Float = 0
+        for i in 0..<steps {
+            let r = exp(a + (Float(i) + 0.5) * h)
+            sum += spikeProfile(r, length: length) * r * h
+        }
+        return sum
+    }
+
+    /// Share of the light all spikes of `length` pixels carry, as drawn (`spikeProfile`).
     public static func spikeEnergy(coefficient k: SIMD3<Float>, spikes: Int, length: Float) -> SIMD3<Float> {
-        guard length > spikeInnerRadius else { return .zero }
-        return k * Float(spikes) * (1 / spikeInnerRadius - 1 / length)
+        guard length > 0.6 * spikeInnerRadius else { return .zero }
+        return k * Float(spikes) * spikeProfileIntegral(length: length, steps: 256)
+    }
+
+    /// What one light's star does, as DistantLights.metal (`dl_finish`) computes it: the spikes'
+    /// share of the light, after the cap, and the factor applied to the spike amplitude.
+    /// The core keeps 1 - share, so core + spikes always hold the light's energy.
+    public static func starBudget(coefficient k: SIMD3<Float>, spikes: Int, length: Float) -> (share: SIMD3<Float>, amplitudeScale: Float) {
+        let share = k * Float(spikes) * spikeProfileIntegral(length: length)
+        let most = share.max()
+        let scale: Float = most > maxSpikeShare ? maxSpikeShare / most : 1
+        return (share * scale, scale)
     }
 
     /// Radius (output pixels) of bloom level `level`: the levels are 2, 4, 8, … output pixels per texel.

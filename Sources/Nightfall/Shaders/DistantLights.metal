@@ -126,6 +126,28 @@ struct DLMirrors {
 #define DL_SPIKE_SIGMA 0.6f
 #define DL_SPIKE_HALF_WIDTH 2.5f
 #define DL_SPIKE_INNER 1.5f          // GlareModel.spikeInnerRadius
+#define DL_SPIKE_SCALE 0.9670167f    // GlareModel.spikeProfileScale
+#define DL_MAX_SPIKE_SHARE 0.5f      // GlareModel.maxSpikeShare
+
+// A spike along its length, per unit of k (GlareModel.spikeProfile): about 1/r^2, faded in
+// around the light's core and out over the last 40 % of its drawn length.
+inline float dl_spike_radial(float along, float len) {
+    float inner = smoothstep(0.6f * DL_SPIKE_INNER, 1.4f * DL_SPIKE_INNER, along);
+    float outer = 1.0f - smoothstep(0.6f, 1.0f, along / max(len, 1e-3f));
+    return DL_SPIKE_SCALE * inner * outer / max(along * along, 0.5f * DL_SPIKE_INNER * DL_SPIKE_INNER);
+}
+
+// Integral of dl_spike_radial over one spike (GlareModel.spikeProfileIntegral): the energy a
+// spike carries, per unit of k. 32 midpoint steps in log r, within 0.1 %.
+inline float dl_spike_integral(float len) {
+    float a = log(0.6f * DL_SPIKE_INNER), b = log(max(len, 0.6f * DL_SPIKE_INNER));
+    float h = (b - a) * (1.0f / 32.0f), sum = 0.0f;
+    for (uint i = 0; i < 32u; ++i) {
+        float r = exp(a + (float(i) + 0.5f) * h);
+        sum += dl_spike_radial(r, len) * r;
+    }
+    return sum * h;
+}
 
 struct DLStar {
     float4 centreLength;   // xy centre (output pixels), z spike length (px), w unused
@@ -533,11 +555,14 @@ static DLPoint dl_finish(DLLight l, float d, float2 px, float sigma, bool coreOn
             len = min(len, p.starColor.w);
             uint index = atomic_fetch_add_explicit(&args[DL_ARG_STAR + 1u], 1u, memory_order_relaxed);
             if (index < uint(p.starLimits.y)) {
+                // The spikes' share of the light, from the profile as drawn. Over the cap,
+                // the spikes are scaled down together with what they take from the core.
+                float3 share = fadeIn * p.star.x * p.starColor.rgb * p.starLimits.z * dl_spike_integral(len);
+                float most = max(share.r, max(share.g, share.b));
+                float cap = most > DL_MAX_SPIKE_SHARE ? DL_MAX_SPIKE_SHARE / most : 1.0f;
                 stars[index].centreLength = float4(px, len, 0.0f);
-                stars[index].amplitude = float4(amplitude * fadeIn, 0.0f);
-                float3 spikeShare = fadeIn * p.star.x * p.starColor.rgb * p.starLimits.z
-                                  * max(1.0f / DL_SPIKE_INNER - 1.0f / len, 0.0f);
-                e *= max(1.0f - spikeShare, 0.5f);
+                stars[index].amplitude = float4(amplitude * (fadeIn * cap), 0.0f);
+                e *= 1.0f - share * cap;
             }
         }
     }
@@ -631,10 +656,7 @@ fragment float4 dl_star_fragment(DLStarVarying in [[stage_in]]) {
     float along = abs(dot(offset, in.direction));
     float across = dot(offset, float2(-in.direction.y, in.direction.x));
     float cross = exp(-0.5f * across * across / (DL_SPIKE_SIGMA * DL_SPIKE_SIGMA)) * (0.39894228f / DL_SPIKE_SIGMA);
-    float inner = smoothstep(0.6f * DL_SPIKE_INNER, 1.4f * DL_SPIKE_INNER, along);
-    float outer = 1.0f - smoothstep(0.6f, 1.0f, along / max(in.length, 1e-3f));
-    float radial = inner * outer / max(along * along, 0.5f * DL_SPIKE_INNER * DL_SPIKE_INNER);
-    return float4(min(in.amplitude * (cross * radial), float3(60000.0f)), 0.0f);
+    return float4(min(in.amplitude * (cross * dl_spike_radial(along, in.length)), float3(60000.0f)), 0.0f);
 }
 
 // Halo, step 1: 4x4 box downsample of the halo light. Its colour is taken from the direct
