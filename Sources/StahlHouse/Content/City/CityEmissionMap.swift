@@ -19,6 +19,14 @@ import simd
 /// emission-only lights with the same convention. Dense LA then comes out at
 /// ~0.1–0.5 nits, which matches satellite night radiance of bright urban areas.
 ///
+/// **Colour.** By that split, about 80 % of the upward light (13.5 of 16.5 %) has
+/// bounced off the ground first, and takes on the ground's colour. Aged asphalt,
+/// concrete, roofs and dry soil reflect a little more red than blue (≈ 1.12 : 1 : 0.78
+/// in linear R : G : B), so the light going up is warmer than the lamps
+/// (`groundTint`). This is what turns the underside of the clouds, the haze and the
+/// sky glow a warm peach: with LA's lamp mix (4000 K LEDs, some sodium, warm
+/// windows) the lamps alone average about 3900 K.
+///
 /// The map covers X −52…52 km, Z −16…88 km (101.6 m texels at 1024²), which holds
 /// every light from Mt Wilson to Avalon. After splatting it is blurred (σ ≈ 150 m),
 /// since the passes use it for low-frequency glow.
@@ -27,6 +35,18 @@ enum CityEmissionMap {
     static let boundsMax = SIMD2<Float>(52_000, 88_000)
     static let resolution = 1024
     static let upwardFluxPerCandela: Float = 5
+    /// Share of the upward light that bounced off the ground (see the comment above).
+    static let groundBounceShare: Float = 0.8
+    /// Relative colour of urban ground reflectance (linear Rec.709), normalised to luminance 1.
+    static let groundReflectanceColour: SIMD3<Float> = {
+        let c = SIMD3<Float>(1.12, 1.0, 0.78)
+        return c / ColorMath.luminance(c)
+    }()
+    /// What the upward light is multiplied by: the direct share keeps the lamp colour, the
+    /// bounced share takes the ground's. Luminance is unchanged.
+    static var groundTint: SIMD3<Float> {
+        SIMD3(repeating: 1 - groundBounceShare) + groundBounceShare * groundReflectanceColour
+    }
 
     static func apply(to scene: Scene, lights: [DistantLight], extra: [DistantLight], config: StahlConfig) {
         let rgb = render(lights: lights + extra)
@@ -51,6 +71,7 @@ enum CityEmissionMap {
         let texel = size / Float(n)
         let area = texel.x * texel.y
         let k = upwardFluxPerCandela / (.pi * area)
+        let tint = groundTint
         // Splat in parallel into per-thread maps, then sum (deterministic: fixed chunking, summed in order).
         let chunks = 8
         var partial = [[SIMD3<Float>]](repeating: [], count: chunks)
@@ -63,7 +84,7 @@ enum CityEmissionMap {
                     let g = (SIMD2(l.position.x, l.position.z) - boundsMin) / texel - 0.5
                     let ix = Int(floor(g.x)), iz = Int(floor(g.y))
                     let f = g - SIMD2(Float(ix), Float(iz))
-                    let e = l.color * (l.intensity * k)
+                    let e = l.color * tint * (l.intensity * k)
                     for (dx, dz, w) in [(0, 0, (1 - f.x) * (1 - f.y)), (1, 0, f.x * (1 - f.y)), (0, 1, (1 - f.x) * f.y), (1, 1, f.x * f.y)] {
                         let x = min(n - 1, max(0, ix + dx)), z = min(n - 1, max(0, iz + dz))
                         map[z * n + x] += e * w
