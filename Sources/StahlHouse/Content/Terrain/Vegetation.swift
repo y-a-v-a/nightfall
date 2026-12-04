@@ -16,6 +16,7 @@ enum Vegetation {
         let bark: MaterialID
         let palmFrond: MaterialID
         let palmTrunk: MaterialID
+        let agave: MaterialID       // waxy blue-grey succulent leaves
 
         init(scene: Scene) {
             var f = Material(name: "veg.foliage", baseColor: SIMD3(0.045, 0.062, 0.035), roughness: 0.8)
@@ -31,6 +32,9 @@ enum Vegetation {
             p.doubleSided = true
             palmFrond = scene.add(p)
             palmTrunk = scene.add(Material(name: "veg.palm.trunk", baseColor: SIMD3(0.16, 0.13, 0.10), roughness: 0.9))
+            var a = Material(name: "veg.agave", baseColor: SIMD3(0.12, 0.15, 0.13), roughness: 0.55)
+            a.shadingModel = .foliage
+            agave = scene.add(a)
         }
     }
 
@@ -150,16 +154,19 @@ enum Vegetation {
         let lean = SIMD2(rng.range(-0.12, 0.12), rng.range(-0.12, 0.12))
         switch kind {
         case .pine:
+            if detail {
+                aleppoPine(at: p, height: height, rng: &rng, into: &batch, materials: materials)
+                break
+            }
             // Aleppo / stone pine: crooked trunk, broad irregular crown of several flattened masses.
             let trunkH = height * rng.range(0.55, 0.7)
             batch.add(trunk(base: p, height: trunkH, radius: height * 0.025, lean: lean * 2), materials.bark)
             let top = p + SIMD3(lean.x * 2, 0, lean.y * 2) * trunkH + SIMD3(0, trunkH, 0)
             let crown = height * rng.range(0.32, 0.42)
-            let clumps = detail ? 7 : 4
-            for _ in 0..<clumps {
+            for _ in 0..<4 {
                 let o = SIMD3(rng.range(-1, 1), rng.range(-0.25, 0.45), rng.range(-1, 1)) * crown * SIMD3(0.8, 1, 0.8)
                 batch.add(blob(center: top + o, radius: crown * rng.range(0.45, 0.65), squash: 0.5, roughness: 0.45,
-                               seed: UInt32(truncatingIfNeeded: rng.next()), detail: detail), materials.foliage)
+                               seed: UInt32(truncatingIfNeeded: rng.next()), detail: false), materials.foliage)
             }
         case .eucalyptus:
             let trunkH = height * 0.5
@@ -180,6 +187,113 @@ enum Vegetation {
             batch.add(b, materials.foliage)
         case .palm:
             palm(at: p, height: height, rng: &rng, into: &batch, materials: materials, detail: detail)
+        }
+    }
+
+    /// A near Aleppo pine, close enough to be seen against the city: a leaning, crooked trunk
+    /// that forks into bare limbs; each limb splits into twigs that end in small, flat tufts of
+    /// needles (0.3–0.7 m). The many gaps between tufts let the city lights through, so the
+    /// crown reads as a tree rather than a mound.
+    static func aleppoPine(at p: SIMD3<Float>, height: Float, rng: inout ContentRNG, into batch: inout MeshBatch, materials: Materials) {
+        let lean = SIMD3(rng.range(-0.18, 0.18), 0, rng.range(-0.18, 0.18))
+        let forkH = height * rng.range(0.5, 0.6)
+        let fork = p + SIMD3(0, forkH, 0) + lean * forkH
+        let r0 = height * 0.022
+        batch.add(Soft.tube([p, p + SIMD3(0, forkH * 0.5, 0) + lean * forkH * 0.35 + SIMD3(0.15, 0, -0.1), fork],
+                            radius: r0, bend: forkH * 0.3, sides: 8, caps: false, taper: 0.35), materials.bark)
+        var tuftCount = 0
+        func tuft(_ c: SIMD3<Float>, _ s: Float) {
+            batch.add(blob(center: c, radius: s, squash: rng.range(0.35, 0.5), roughness: 0.6,
+                           seed: UInt32(truncatingIfNeeded: rng.next()), detail: false, flatBottom: 0.25), materials.foliage)
+            tuftCount += 1
+        }
+        let limbs = 5 + rng.int(3)
+        for k in 0..<limbs {
+            let az = Float(k) / Float(limbs) * 2 * .pi + rng.range(-0.35, 0.35)
+            let out = SIMD3(cos(az), 0, sin(az))
+            let reach = height * rng.range(0.16, 0.3)
+            let rise = height * rng.range(0.14, 0.32)
+            let elbow = fork + out * reach * 0.5 + SIMD3(0, rise * 0.7, 0)
+            let end = fork + out * reach + SIMD3(0, rise, 0)
+            batch.add(Soft.tube([fork, elbow, end], radius: r0 * 0.5, bend: reach * 0.3, sides: 6, caps: false, taper: 0.7), materials.bark)
+            // Twigs fan out from the outer half of the limb; each ends in a small tuft cluster.
+            let twigs = 3 + rng.int(3)
+            for _ in 0..<twigs {
+                let f = rng.range(0.45, 1.0)
+                let s = elbow + (end - elbow) * f
+                let taz = az + rng.range(-1.2, 1.2)
+                let tlen = height * rng.range(0.05, 0.1)
+                let e = s + SIMD3(cos(taz), rng.range(0.15, 0.55), sin(taz)) * tlen
+                batch.add(Soft.tube([s, e], radius: r0 * 0.18, sides: 4, caps: false, taper: 0.5), materials.bark)
+                let cluster = 2 + rng.int(3)
+                for _ in 0..<cluster {
+                    tuft(e + SIMD3(rng.range(-1, 1), rng.range(-0.2, 0.35), rng.range(-1, 1)) * height * 0.025, height * rng.range(0.018, 0.035))
+                }
+            }
+        }
+        _ = tuftCount
+    }
+
+    /// An agave (Agave americana / attenuata) of overall `size` (rosette radius, m).
+    static func agave(at p: SIMD3<Float>, size: Float, rng: inout ContentRNG, into batch: inout MeshBatch, materials: Materials) {
+        batch.add(rosette(at: p, radius: size, height: size * 0.85, leaves: 20, rng: &rng), materials.agave)
+    }
+
+    /// An agave-like rosette: thick, tapering, channelled leaves rising and arching out from
+    /// the centre, each with a sharp tip.
+    static func rosette(at c: SIMD3<Float>, radius: Float, height: Float, leaves: Int, rng: inout ContentRNG) -> MeshGeometry {
+        var g = MeshGeometry()
+        let golden: Float = 2.39996
+        for k in 0..<leaves {
+            let t = Float(k) / Float(leaves)              // 0 = outer, oldest leaves
+            let az = Float(k) * golden + rng.range(-0.1, 0.1)
+            let elev = 0.25 + 1.0 * t + rng.range(-0.08, 0.08)   // outer leaves splay, inner ones stand up
+            let len = (radius * (1 - 0.45 * t)) / max(0.3, cos(elev * 0.85)) * rng.range(0.85, 1.05)
+            let width = radius * 0.22 * (1 - 0.4 * t)
+            let dir = SIMD3(cos(az), 0, sin(az)), side = SIMD3(-sin(az), 0, cos(az))
+            let steps = 5
+            let base = UInt32(g.vertices.count)
+            for s in 0...steps {
+                let u = Float(s) / Float(steps)
+                let angle = elev - u * u * 0.55               // arches over towards the tip
+                let along = dir * (cos(angle) * len * u) + SIMD3(0, sin(angle) * len * u * (height / max(radius, 1e-3)), 0)
+                let w = width * (1 - u) * (0.6 + 0.6 * sin(min(1, u * 2.2) * .pi * 0.5))
+                let up = simd_normalize(simd_cross(side, simd_normalize(SIMD3(cos(angle) * dir.x, sin(angle), cos(angle) * dir.z))))
+                let up2 = up.y < 0 ? -up : up
+                let centre = c + along
+                // Three points across: a shallow V channel (the middle sits lower).
+                for (j, k2) in [Float(-1), 0, 1].enumerated() {
+                    let pos = centre + side * (w * k2) - up2 * (k2 == 0 ? w * 0.25 : 0)
+                    let n = simd_normalize(up2 - side * k2 * 0.35)
+                    g.vertices.append(Vertex(position: pos, normal: n, tangent: SIMD4(side, 1), uv0: SIMD2(Float(j) * w, u * len)))
+                }
+                // Back face (the underside of the leaf), so it is solid from below too.
+                for (j, k2) in [Float(-1), 0, 1].enumerated() {
+                    let pos = centre + side * (w * k2) - up2 * (w * 0.55 + (k2 == 0 ? w * 0.15 : 0))
+                    g.vertices.append(Vertex(position: pos, normal: -up2, tangent: SIMD4(side, 1), uv0: SIMD2(Float(j) * w, u * len)))
+                }
+            }
+            for s in 0..<UInt32(steps) {
+                let r0 = base + s * 6, r1 = r0 + 6
+                // Top: two strips (left, right of the channel), facing up.
+                g.indices += [r0, r1, r1 + 1, r0, r1 + 1, r0 + 1, r0 + 1, r1 + 1, r1 + 2, r0 + 1, r1 + 2, r0 + 2]
+                // Underside, opposite winding.
+                g.indices += [r0 + 3, r1 + 4, r1 + 3, r0 + 3, r0 + 4, r1 + 4, r0 + 4, r1 + 5, r1 + 4, r0 + 4, r0 + 5, r1 + 5]
+                // Edges: join top and underside along both rims.
+                g.indices += [r0, r0 + 3, r1 + 3, r0, r1 + 3, r1, r0 + 2, r1 + 2, r1 + 5, r0 + 2, r1 + 5, r0 + 5]
+            }
+        }
+        fixWinding(&g)
+        return g
+    }
+
+    /// Makes each triangle's winding agree with its vertex normals (front faces CCW).
+    static func fixWinding(_ g: inout MeshGeometry) {
+        for t in stride(from: 0, to: g.indices.count - 2, by: 3) {
+            let a = Int(g.indices[t]), b = Int(g.indices[t + 1]), c = Int(g.indices[t + 2])
+            let n = simd_cross(g.vertices[b].position - g.vertices[a].position, g.vertices[c].position - g.vertices[a].position)
+            let vn = g.vertices[a].normal + g.vertices[b].normal + g.vertices[c].normal
+            if simd_dot(n, vn) < 0 { g.indices.swapAt(t + 1, t + 2) }
         }
     }
 

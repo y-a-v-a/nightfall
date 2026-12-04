@@ -23,8 +23,8 @@ import simd
 ///     on; the two over the living-wing terrace are off, so that terrace stays dark.
 ///   - Table lamps ×3: 60 W ≈ 800 lm, ~500 lm through the drum shade (0.15 m radius sphere
 ///     equivalent) ≈ 560 nits, 2,700 K. No shadows.
-///   - Fire: ~1,500 lm of flame from a 0.7 m × 0.07 m tube ≈ 1,300 nits, 1,900 K, flickering.
-///     Cached shadows (it does not move; the hood must block it).
+///   - Fire: see HouseFire (1,800 lm, ~1,950 K, flickering). Cached shadows (it does not
+///     move; the hood must block it).
 enum HouseLights {
     typealias L = HouseLayout
 
@@ -34,7 +34,6 @@ enum HouseLights {
     static let downlightCandela: Float = 250
     static let downlightNits: Float = downlightCandela / (Float.pi * 0.05 * 0.05)
     static let poolLightNits: Float = Photometry.panelLuminance(lumens: poolLightLumens, area: .pi * 0.14 * 0.14)
-    static let fireNits: Float = 1500 / (.pi * (2 * .pi * 0.07 * 0.7 + 4 * .pi * 0.07 * 0.07))
 
     /// Soffit downlight positions (reference frame, plan) and whether each is on.
     static let downlights: [(position: SIMD2<Float>, on: Bool)] = [
@@ -63,11 +62,7 @@ enum HouseLights {
         for z in L.globeZ {
             let c = SIMD3(L.globeX, L.globeCentreY, z)
             emissive.add(MeshBuilder.sphere(radius: L.globeRadius, segments: 40, rings: 20, center: c), m.globe)
-            let top = c.y + L.globeRadius
-            solid.add(Shapes.lathe([SIMD2(0, top - 0.02), SIMD2(0.045, top - 0.015), SIMD2(0.035, top + 0.03), SIMD2(0, top + 0.03)], segments: 16,
-                                   center: SIMD3(c.x, 0, c.z)), m.trim)
-            solid.add(Shapes.cylinder(from: SIMD3(c.x, top + 0.03, c.z), to: SIMD3(c.x, L.ceiling, c.z), radius: 0.006, segments: 8), m.darkMetal)
-            solid.add(Shapes.cylinder(from: SIMD3(c.x, L.ceiling - 0.03, c.z), to: SIMD3(c.x, L.ceiling, c.z), radius: 0.06, segments: 16), m.trim)
+            // Canopy, stem and fitter: HouseFurniture.pendantFittings (added by HouseInterior).
             scene.add(AreaLight(shape: .sphere(radius: L.globeRadius), transform: simd_float4x4(translation: w(c)),
                                 color: Photometry.warm2850, luminance: m.globeNits, range: 28, shadowMode: .cached))
         }
@@ -107,10 +102,8 @@ enum HouseLights {
                                 color: Photometry.incandescent2700, luminance: lampNits, range: 9, shadowMode: .none))
         }
 
-        // Fire.
-        let fireIndex = scene.areaLights.count
-        scene.add(AreaLight(shape: .tube(length: 0.7, radius: 0.07), transform: simd_float4x4(translation: w(spots.fire)),
-                            color: ColorMath.blackbody(kelvin: 1900), luminance: fireNits, range: 12, shadowMode: .cached))
-        return Handles(fireLight: fireIndex, fireLuminance: fireNits)
+        // Fire (photometry in HouseFire).
+        let fireIndex = HouseFire.addLight(scene: scene, at: spots.fire)
+        return Handles(fireLight: fireIndex, fireLuminance: HouseFire.nits)
     }
 }

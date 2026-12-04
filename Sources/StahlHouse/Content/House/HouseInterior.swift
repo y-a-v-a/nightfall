@@ -25,14 +25,17 @@ enum HouseInterior {
         var fire = SIMD3<Float>.zero
     }
 
-    static func build(_ out: inout Batches, _ m: HouseMaterials, rng: inout ContentRNG) -> LampSpots {
+    static func build(_ out: inout Batches, _ m: HouseMaterials, _ p: HouseProps.Materials, rng: inout ContentRNG) -> LampSpots {
         var spots = LampSpots()
-        spots.fire = fireplace(&out, m, rng: &rng)
+        spots.fire = fireplace(&out, m, p, rng: &rng)
         kitchen(&out, m, rng: &rng)
         dining(&out, m)
-        spots.livingLamp = living(&out, m, rng: &rng)
+        spots.livingLamp = living(&out, m, p, rng: &rng)
         (spots.masterLamp, spots.childLamp) = bedrooms(&out, m, rng: &rng)
-        terrace(&out, m)
+        terrace(&out, m, p, rng: &rng)
+        for z in L.globeZ {
+            out.solid.add(F.pendantFittings(centre: SIMD3(L.globeX, L.globeCentreY, z), radius: L.globeRadius, ceiling: L.ceiling, m, p))
+        }
         return spots
     }
 
@@ -40,33 +43,16 @@ enum HouseInterior {
 
     /// Freestanding, "framed with 4-inch steel angles", "open on four sides above a raised stone
     /// fire-box", gypsum-clad hood hanging from the ceiling to ~1.5 m. Returns the fire's centre.
-    static func fireplace(_ out: inout Batches, _ m: HouseMaterials, rng: inout ContentRNG) -> SIMD3<Float> {
+    static func fireplace(_ out: inout Batches, _ m: HouseMaterials, _ p: HouseProps.Materials, rng: inout ContentRNG) -> SIMD3<Float> {
         let lo = L.fireplaceMin, hi = L.fireplaceMax
         var b = MeshBatch()
         defer { out.solid.add(b) }
         // Raised stone fire-box with a slightly proud cap stone.
         b.add(HG.cbox(lo.x, 0, lo.y, hi.x, L.hearthTop - 0.05, hi.y, chamfer: 0.01), m.stone)
         b.add(HG.cbox(lo.x - 0.02, L.hearthTop - 0.05, lo.y - 0.02, hi.x + 0.02, L.hearthTop, hi.y + 0.02, chamfer: 0.008), m.stone)
-        // The fire bed: a shallow dark ash pan with glowing embers and logs.
+        // The fire: embers, charred logs and two soft flame cards (see HouseFire).
         let c = (lo + hi) * 0.5
-        b.add(HG.box(c.x - 0.7, L.hearthTop, c.y - 0.28, c.x + 0.7, L.hearthTop + 0.012, c.y + 0.28), m.darkMetal)
-        out.emissive.add(HG.flat(c.x - 0.45, c.y - 0.16, c.x + 0.45, c.y + 0.16, y: L.hearthTop + 0.014), m.ember)
-        for (dx, yaw) in [(-0.2, 0.15), (0.18, -0.2), (0.0, 1.45)] as [(Float, Float)] {
-            var log = Shapes.cylinder(from: SIMD3(-0.32, 0, 0), to: SIMD3(0.32, 0, 0), radius: 0.055, segments: 12)
-            log = log.transformed(by: simd_float4x4(translation: SIMD3(c.x + dx, L.hearthTop + 0.07 + (yaw > 1 ? 0.09 : 0), c.y),
-                                                    rotation: simd_quatf(angle: yaw, axis: SIMD3(0, 1, 0))))
-            b.add(log, m.soil)
-        }
-        // Flames: tapering lathe tongues of fire over the logs (animated as one instance).
-        for k in 0..<7 {
-            let x = c.x + Float(k - 3) * 0.11 + rng.range(-0.03, 0.03)
-            let z = c.y + rng.range(-0.08, 0.08)
-            let h = rng.range(0.22, 0.42) * (1 - abs(Float(k - 3)) * 0.1)
-            let r = rng.range(0.05, 0.08)
-            var flame = Shapes.lathe([SIMD2(0, 0), SIMD2(r, h * 0.12), SIMD2(r * 0.85, h * 0.4), SIMD2(r * 0.35, h * 0.8), SIMD2(0, h)], segments: 12)
-            flame = flame.transformed(by: simd_float4x4(translation: SIMD3(x, L.hearthTop + 0.08, z)))
-            out.flames.add(flame, m.fire)
-        }
+        let fireCentre = HouseFire.build(c: c, top: L.hearthTop, solid: &b, emissive: &out.emissive, flames: &out.flames, m, p.fire, rng: &rng)
         // 4-inch steel angles at the four corners, from the stone up into the hood.
         let a: Float = 0.1, t: Float = 0.008
         for (sx, sz) in [(Float(-1), Float(-1)), (1, -1), (1, 1), (-1, 1)] {
@@ -97,7 +83,7 @@ enum HouseInterior {
             let p = F.plant(height: 0.55 + Float(k) * 0.2, rng: &rng, m, pot: false)
             b.add(p, transform: simd_float4x4(translation: SIMD3(hi.x + 0.3 + Float(k) * 0.45, 0.42, c.y + (k == 0 ? -0.15 : 0.15))))
         }
-        return SIMD3(c.x, L.hearthTop + 0.2, c.y)
+        return fireCentre
     }
 
     // MARK: Kitchen
@@ -182,8 +168,10 @@ enum HouseInterior {
     // MARK: Dining
 
     static func dining(_ out: inout Batches, _ m: HouseMaterials) {
-        let c = SIMD3<Float>(L.globeX, 0, 13.0)
-        rug(&out.solid, m.flatRug, center: SIMD2(c.x, c.z), size: SIMD2(3.0, 2.4), height: 0.012)
+        // Set a little north-east of the globe so the west chairs stay just outside the left
+        // edge of Shulman's frame, which shows only the column and the fireplace hood there.
+        let c = SIMD3<Float>(L.globeX + 0.5, 0, 12.4)
+        rug(&out.solid, m.flatRug, center: SIMD2(c.x, c.z), size: SIMD2(2.3, 2.4), height: 0.012)
         out.solid.add(F.table(width: 0.95, depth: 1.8, height: 0.73, top: M.whiteOpal, m), transform: F.place(yaw: 0, at: c + SIMD3(0, 0.012, 0)))
         let colours = [M.sage, M.jamaicaBrown]
         // Three chairs on each long side, facing the table.
@@ -202,17 +190,26 @@ enum HouseInterior {
 
     // MARK: Living room
 
-    static func living(_ out: inout Batches, _ m: HouseMaterials, rng: inout ContentRNG) -> SIMD3<Float> {
+    static func living(_ out: inout Batches, _ m: HouseMaterials, _ p: HouseProps.Materials, rng: inout ContentRNG) -> SIMD3<Float> {
         // Dark shaggy rug under the low square white-framed coffee table (reference 2.8).
         let table = SIMD3<Float>(2.6, 0.03, 19.0)
         rug(&out.solid, m.shag, center: SIMD2(2.9, 19.0), size: SIMD2(3.3, 2.7), height: 0.03, wholeDesign: false)
         out.solid.add(F.coffeeTable(size: 1.2, height: 0.38, m), transform: F.place(yaw: 0, at: table))
         // Long low sofa with a dark seat along the south glass, facing the fireplace.
         out.solid.add(F.sofa(length: 3.0, m), transform: F.place(yaw: .pi, at: SIMD3(3.55, 0, 20.62)))
-        // Low black lacquer cabinet / planter against the south glass, west of the sofa.
-        out.solid.add(HG.tint(HG.cbox(0.25, 0.08, 20.92, 1.85, 0.46, 21.24, chamfer: 0.01), M.black), m.lacquer)
-        out.solid.add(HG.box(0.30, 0, 20.97, 1.80, 0.08, 21.19), m.darkMetal)
-        out.solid.add(F.plant(height: 0.55, rng: &rng, m), transform: simd_float4x4(translation: SIMD3(0.55, 0.46, 21.08)))
+        // Throw cushions on the sofa (sofa-local: front +Z, seat top ~0.38 m), leaning on the back.
+        let sofaAt = F.place(yaw: .pi, at: SIMD3(3.55, 0, 20.62))
+        for (x, yaw, colour) in [(Float(-1.22), Float(0.18), M.rust), (-0.66, -0.25, M.oatmeal), (1.2, -0.12, M.olive)] {
+            let tilt = simd_float4x4(translation: SIMD3(x, 0.6, -0.16)) * simd_float4x4(rotationAbout: SIMD3(0, 1, 0), angle: yaw)
+                * simd_float4x4(rotationAbout: SIMD3(1, 0, 0), angle: -0.32)
+            out.solid.add(HouseProps.throwCushion(color: colour).transformed(by: tilt), m.upholstery, transform: sofaAt)
+        }
+        // Walnut hi-fi console against the south glass, west of the sofa, its front to the room.
+        let consoleAt = F.place(yaw: .pi, at: SIMD3(1.05, 0, 21.11))
+        let (console, lid) = HouseProps.hifiConsole(width: 1.6, m, p)
+        out.solid.add(console, transform: consoleAt)
+        out.glass.add(lid, transform: consoleAt)
+        out.solid.add(F.books(count: 2, rng: &rng, m), transform: consoleAt * F.place(yaw: 0.1, at: SIMD3(-0.45, 0.56, 0.02)))
         // Two lounge chairs near the south-west glass corner, turned towards the table.
         out.solid.add(F.loungeChair(m, seat: M.oatmeal), transform: F.place(yaw: .pi / 2 + 0.35, at: SIMD3(1.05, 0, 18.35)))
         out.solid.add(F.loungeChair(m, seat: M.sage), transform: F.place(yaw: .pi / 2 - 0.25, at: SIMD3(1.05, 0, 19.75)))
@@ -224,15 +221,16 @@ enum HouseInterior {
             if mat == m.lampShade { out.emissive.add(lamp.parts[mat]!, mat, transform: simd_float4x4(translation: side + SIMD3(0, 0.48, 0))) }
             else { out.solid.add(lamp.parts[mat]!, mat, transform: simd_float4x4(translation: side + SIMD3(0, 0.48, 0))) }
         }
-        // On the coffee table: books, a bowl, two glasses and an ashtray.
+        // On the coffee table: an open book, a stack of two, a bowl, two glasses and an ashtray.
         let top = table.y + 0.38
-        out.solid.add(F.books(count: 3, rng: &rng, m), transform: F.place(yaw: 0.3, at: SIMD3(table.x - 0.3, top, table.z + 0.25)))
+        out.solid.add(HouseProps.openBook(cover: SIMD3(0.10, 0.20, 0.30), m), transform: F.place(yaw: 0.35, at: SIMD3(table.x - 0.12, top, table.z + 0.22)))
+        out.solid.add(F.books(count: 2, rng: &rng, m), transform: F.place(yaw: -0.15, at: SIMD3(table.x - 0.3, top, table.z - 0.25)))
         out.solid.add(F.bowl(radius: 0.13, height: 0.07, color: M.jamaicaBrown, m), transform: simd_float4x4(translation: SIMD3(table.x + 0.25, top, table.z - 0.2)))
-        out.solid.add(F.bowl(radius: 0.07, height: 0.03, color: M.whiteOpal, m), transform: simd_float4x4(translation: SIMD3(table.x - 0.35, top, table.z - 0.32)))
-        out.glass.add(F.stemGlass(m), transform: simd_float4x4(translation: SIMD3(table.x + 0.1, top, table.z + 0.32)))
-        out.glass.add(F.tumbler(m), transform: simd_float4x4(translation: SIMD3(table.x + 0.32, top, table.z + 0.18)))
-        // Magazines on the cabinet.
-        out.solid.add(F.books(count: 2, rng: &rng, m), transform: F.place(yaw: -0.2, at: SIMD3(1.35, 0.46, 21.08)))
+        out.solid.add(HouseProps.ashtray(m), m.lacquer, transform: simd_float4x4(translation: SIMD3(table.x + 0.33, top, table.z + 0.36)))
+        out.glass.add(F.stemGlass(m), transform: simd_float4x4(translation: SIMD3(table.x + 0.12, top, table.z + 0.4)))
+        out.glass.add(F.tumbler(m), transform: simd_float4x4(translation: SIMD3(table.x + 0.4, top, table.z + 0.12)))
+        // A magazine rack between the lounge chairs by the west glass.
+        out.solid.add(HouseProps.magazineRack(rng: &rng, m), transform: F.place(yaw: .pi / 2, at: SIMD3(0.42, 0, 19.05)))
         // A floor plant by the west glass, behind the lounge chairs.
         out.solid.add(F.plant(height: 1.1, rng: &rng, m), transform: simd_float4x4(translation: SIMD3(0.45, 0, 17.2)))
         return side + SIMD3(0, 0.48 + shadeY, 0)
@@ -304,14 +302,32 @@ enum HouseInterior {
 
     // MARK: Terrace furniture
 
-    static func terrace(_ out: inout Batches, _ m: HouseMaterials) {
+    static func terrace(_ out: inout Batches, _ m: HouseMaterials, _ p: HouseProps.Materials, rng: inout ContentRNG) {
         // Slatted chaise longues on the terrace that juts into the pool, feet towards the view to the
         // south-west. Kept out of the Shulman frame (more than 33° right of its heading).
-        out.solid.add(F.chaise(m), transform: F.place(yaw: -.pi / 4, at: SIMD3(-4.7, 0, 14.0)))
-        out.solid.add(F.chaise(m), transform: F.place(yaw: -.pi / 4 + 0.15, at: SIMD3(-3.5, 0, 14.5)))
+        let chaise1 = F.place(yaw: -.pi / 4, at: SIMD3(-4.7, 0, 14.0))
+        let chaise2 = F.place(yaw: -.pi / 4 + 0.15, at: SIMD3(-3.5, 0, 14.5))
+        out.solid.add(F.chaise(m), transform: chaise1)
+        out.solid.add(F.chaise(m), transform: chaise2)
+        // Towels: a folded striped one at the foot of the first, a rolled one on the second.
+        out.solid.add(HouseProps.foldedTowel(color: SIMD3(0.62, 0.60, 0.55), stripe: SIMD3(0.10, 0.22, 0.38)), m.upholstery,
+                      transform: chaise1 * F.place(yaw: 0.1, at: SIMD3(0, 0.352, 0.62)))
+        out.solid.add(HouseProps.rolledTowel(color: SIMD3(0.55, 0.12, 0.08)), m.upholstery, transform: chaise2 * F.place(yaw: 0.05, at: SIMD3(0, 0.352, 0.05)))
+        // A round side table between their heads with a drink and a paperback.
+        let sideAt = SIMD3<Float>(-3.4, 0, 13.25)
+        out.solid.add(HouseProps.roundSideTable(m), transform: simd_float4x4(translation: sideAt))
+        out.glass.add(F.tumbler(m), transform: simd_float4x4(translation: sideAt + SIMD3(0.08, 0.44, -0.05)))
+        out.solid.add(F.books(count: 1, rng: &rng, m), transform: F.place(yaw: 0.6, at: sideAt + SIMD3(-0.06, 0.44, 0.07)))
         // Lounge chairs and a low table on the west terrace beyond the pool.
         out.solid.add(F.loungeChair(m, seat: M.whiteOpal), transform: F.place(yaw: .pi * 0.85, at: SIMD3(-16.6, 0, 11.6)))
         out.solid.add(F.loungeChair(m, seat: M.whiteOpal), transform: F.place(yaw: .pi * 1.1, at: SIMD3(-15.2, 0, 11.4)))
         out.solid.add(F.table(width: 0.6, depth: 0.6, height: 0.4, top: M.whiteOpal, m), transform: F.place(yaw: 0, at: SIMD3(-15.9, 0, 12.6)))
+        out.glass.add(F.tumbler(m), transform: simd_float4x4(translation: SIMD3(-15.8, 0.4, 12.5)))
+        out.solid.add(HouseProps.ashtray(m), m.lacquer, transform: simd_float4x4(translation: SIMD3(-16.0, 0.4, 12.7)))
+        // Bowl planters on the south-west terrace: an agave and a dish of echeverias, against the view.
+        out.solid.add(HouseProps.bowlPlanter(radius: 0.48, height: 0.42, succulents: false, rng: &rng, m, p),
+                      transform: simd_float4x4(translation: SIMD3(-15.4, 0, 16.9)))
+        out.solid.add(HouseProps.bowlPlanter(radius: 0.36, height: 0.30, succulents: true, rng: &rng, m, p),
+                      transform: simd_float4x4(translation: SIMD3(-14.2, 0, 17.7)))
     }
 }
