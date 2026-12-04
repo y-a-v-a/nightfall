@@ -10,6 +10,7 @@ let sceneRegistry: [String: () -> SceneProvider] = [
     "post": { PostTestScene() },
     "stahl": { StahlScene() },
     "lighting": { LightingTestScene() },
+    "forward": { ForwardTestScene() },
 ]
 
 /// The scene used when none is named.

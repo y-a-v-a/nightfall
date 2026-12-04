@@ -81,6 +81,11 @@ public struct Material: Sendable {
     /// Use a planar mirror instead of traced reflections (ReflectionPass).
     public var planarMirror = false
     public var proceduralWindows: ProceduralWindows?
+    /// Skin only (`shadingModel == .skin`): how far light spreads under the surface, in metres. This is the
+    /// width of the widest lobe of the skin diffusion profile; SkinPass blurs diffuse light over about this
+    /// distance. Human skin ≈ 0.012 (1.2 cm). 0 means "use `RenderSettings.skin.defaultScatterWidth`".
+    /// Ignored by every other shading model. Read on the CPU per draw; it does not change `NFMaterial`.
+    public var subsurfaceWidth: Float = 0
 
     public init(name: String, baseColor: SIMD3<Float> = SIMD3(0.8, 0.8, 0.8), metallic: Float = 0, roughness: Float = 0.5) {
         self.name = name

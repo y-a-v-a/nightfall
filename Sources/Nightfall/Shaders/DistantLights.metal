@@ -1,17 +1,364 @@
 // DistantLights.metal — DistantLightsPass. Not in the article: modelled on
 // GTA V's distant light LODs, needed for a city at night.
 //
-// STUB. Target: millions of city lights (scene distantLights, culled per
-// tile with distantLightTiles) drawn as energy-conserving HDR point sprites
-// with atmospheric extinction and twinkle, depth-tested against `depth`.
+// Millions of city lights (scene distantLights, sorted into 250 m tiles,
+// distantLightTiles) are drawn as energy-conserving HDR points.
 //
-// Inputs:  distantLights, distantLightTiles, depth, environment
-// Outputs: sceneColor (additive)
+// Energy model. A light of luminous intensity I (cd) at distance d delivers
+// illuminance E = I * T / d^2 (lux) at the camera, T being haze
+// transmittance. A pixel stores radiance, which is the illuminance landing in
+// it divided by the pixel's solid angle. Each light spreads E over a Gaussian
+// footprint whose weights sum to 1 over the pixel grid, and every fragment
+// divides by its own pixel's solid angle. The total light in the picture is
+// therefore independent of render resolution and of footprint size.
 //
-// The stub draws nothing.
+// Frame:
+//   dl_reset            zero the indirect draw arguments
+//   dl_cull_tiles       one thread per tile: frustum and distance cull, choose
+//                       how many of the tile's lights to draw (thinning), emit
+//                       32-light chunks for the view and for the panorama
+//   dl_view_vertex      one point per light, vertex-pulled from the chunks:
+//                       project, near fade, twinkle/flicker, haze, 2x2 depth
+//                       test; point size = 6 sigma of the footprint
+//   dl_point_fragment   exact normalised Gaussian / pixel solid angle, added
+//                       (blending in tile memory) into the pass's `direct`
+//                       target; alpha carries the luminance of the light the
+//                       haze scatters out of each beam
+//   dl_halo_*           that scattered light: 4x4 downsample, separable blur
+//   dl_composite        sceneColor += direct + halo
+//   dl_panorama_vertex  the same lights, thinned for a 1024x512
+//                       equirectangular map around the camera, read by water
+//                       and glass when a reflection leaves the screen
+//
+// Inputs:  distantLights, distantLightTiles, depth, environment fog
+// Outputs: sceneColor (additive), distantLightsPanorama
 
 #include "Common.h"
+#include "Fullscreen.h"
+#include "ForwardFog.h"
+#include "ForwardPanorama.h"
 
-kernel void distant_lights_reserved(texture2d<float, access::read_write> sceneColor [[texture(0)]],
-                                    uint2 gid [[thread_position_in_grid]]) {
+#define DL_CHUNK 32u
+
+// Keep in sync with DistantLightsPass.swift (DLParams).
+struct DLParams {
+    float4 planes[6];      // frustum planes (xyz normal pointing inside, w distance), un-jittered
+    float4 camera;         // xyz camera position, w = radians per render pixel at the image centre
+    float4 thinning;       // x thinning start (m), y thinning fully on (m), z max lights per pixel, w pixel solid angle at centre (sr)
+    float4 fade;           // x near fade start (m), y near fade end (m), z max distance (m), w smallest footprint sigma (px)
+    float4 twinkle;        // x amount, y start distance (m), z full distance (m), w flicker fraction
+    float4 misc;           // x largest point size (px), y fog applied later (1/0), z time (s), w halo strength
+    float4 panorama;       // xy panorama size (texels), z max lights per texel, w 1 = panorama enabled
+    float4 halo;           // xy halo target size (texels), z halo blur sigma (texels), w 0
+    uint4 counts;          // x tile count, y chunk capacity per list, z 0, w 0
+};
+
+// Indirect argument layout (uint words): two draw-primitives argument blocks.
+#define DL_ARG_VIEW 0u     // vertexCount, instanceCount, vertexStart, baseInstance
+#define DL_ARG_PANO 4u
+
+kernel void dl_reset(device uint* args [[buffer(NFBufferIndexPass)]], uint tid [[thread_position_in_grid]]) {
+    if (tid != 0) return;
+    args[0] = DL_CHUNK; args[1] = 0; args[2] = 0; args[3] = 0;
+    args[4] = DL_CHUNK; args[5] = 0; args[6] = 0; args[7] = 0;
+    args[8] = 0; args[9] = 0;     // lights kept (view, panorama), for statistics
+}
+
+// Number of a tile's lights to draw so that it puts at most `maxPerUnit` lights in each
+// unit of solid angle `unitSolidAngle` (a pixel or a panorama texel). Returns a real
+// number k: floor(k) lights are drawn fully, one more with weight frac(k), all boosted by n/k.
+static float dl_tile_keep(NFDistantLightTile tile, float3 camera, float distance, float unitSolidAngle,
+                          float maxPerUnit, float startDistance, float fullDistance) {
+    float n = float(tile.lightCount);
+    float3 extent = max(tile.boundsMax.xyz - tile.boundsMin.xyz, float3(1.0f));
+    // Solid angle of the tile from the camera: ground area foreshortened by the elevation
+    // angle, plus the vertical extent (towers) seen side-on.
+    float3 centre = 0.5f * (tile.boundsMin.xyz + tile.boundsMax.xyz);
+    float sinElevation = clamp(abs(camera.y - centre.y) / max(distance, 1.0f), 0.02f, 1.0f);
+    float area = extent.x * extent.z * sinElevation + extent.y * max(extent.x, extent.z);
+    float solidAngle = area / max(distance * distance, 1.0f);
+    float perUnit = n * unitSolidAngle / max(solidAngle, 1e-12f);
+    float keep = n * min(1.0f, maxPerUnit / max(perUnit, 1e-9f));
+    float t = smoothstep(startDistance, fullDistance, distance);
+    return max(mix(n, keep, t), min(n, 1.0f));
+}
+
+static void dl_emit_chunks(device uint* args, uint argBase, device uint2* work, uint capacity, uint tileIndex, uint lightCount) {
+    uint chunks = (lightCount + DL_CHUNK - 1u) / DL_CHUNK;
+    if (chunks == 0u) return;
+    atomic_fetch_add_explicit((device atomic_uint*)&args[8u + argBase / 4u], lightCount, memory_order_relaxed);
+    device atomic_uint* counter = (device atomic_uint*)&args[argBase + 1u];   // instanceCount
+    uint base = atomic_fetch_add_explicit(counter, chunks, memory_order_relaxed);
+    for (uint c = 0; c < chunks; ++c) {
+        if (base + c < capacity) work[base + c] = uint2(tileIndex, c * DL_CHUNK);
+    }
+}
+
+// tileInfo[i] = (lights to draw incl. the partial one, weight of the last one, energy boost, 0).
+kernel void dl_cull_tiles(constant DLParams& p [[buffer(NFBufferIndexPass)]],
+                          device uint* args [[buffer(NFBufferIndexPass + 1)]],
+                          device uint2* viewWork [[buffer(NFBufferIndexPass + 2)]],
+                          device float4* viewTileInfo [[buffer(NFBufferIndexPass + 3)]],
+                          device uint2* panoWork [[buffer(NFBufferIndexPass + 4)]],
+                          device float4* panoTileInfo [[buffer(NFBufferIndexPass + 5)]],
+                          constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
+                          uint tid [[thread_position_in_grid]]) {
+    if (tid >= p.counts.x) return;
+    NFDistantLightTile tile = scene.distantLightTiles[tid];
+    float3 lo = tile.boundsMin.xyz - 1.0f, hi = tile.boundsMax.xyz + 1.0f;
+    float3 camera = p.camera.xyz;
+    float nearest = length(clamp(camera, lo, hi) - camera);
+    float3 farCorner = select(lo, hi, camera < 0.5f * (lo + hi));
+    float farthest = length(farCorner - camera);
+    viewTileInfo[tid] = float4(0.0f);
+    panoTileInfo[tid] = float4(0.0f);
+    if (nearest > p.fade.z || farthest < p.fade.x) return;
+    float distance = max(length(0.5f * (lo + hi) - camera), nearest);
+    float n = float(tile.lightCount);
+
+    // Panorama: every direction.
+    if (p.panorama.w > 0.0f) {
+        float texelSolidAngle = (2.0f * NF_PI / p.panorama.x) * (NF_PI / p.panorama.y);
+        float keep = dl_tile_keep(tile, camera, distance, texelSolidAngle, p.panorama.z, 0.0f, 1.0f);
+        uint count = uint(ceil(keep));
+        panoTileInfo[tid] = float4(float(count), keep - float(count - 1u), n / keep, 0.0f);
+        dl_emit_chunks(args, DL_ARG_PANO, panoWork, p.counts.y, tid, count);
+    }
+
+    // View: AABB against the frustum planes (the infinite far plane always passes).
+    for (uint i = 0; i < 6; ++i) {
+        float4 pl = p.planes[i];
+        float3 v = select(lo, hi, pl.xyz >= 0.0f);
+        if (dot(pl.xyz, v) + pl.w < 0.0f) return;
+    }
+    float keep = dl_tile_keep(tile, camera, distance, p.thinning.w, p.thinning.z, p.thinning.x, p.thinning.y);
+    uint count = uint(ceil(keep));
+    viewTileInfo[tid] = float4(float(count), keep - float(count - 1u), n / keep, 0.0f);
+    dl_emit_chunks(args, DL_ARG_VIEW, viewWork, p.counts.y, tid, count);
+}
+
+// Smooth, zero-mean noise in about [-1, 1]: three incommensurate sines per light.
+static float dl_scintillation(float seed, float time) {
+    float a = sin(6.2831853f * (0.9f + 1.7f * seed) * time + 40.0f * seed);
+    float b = sin(6.2831853f * (2.3f + 1.3f * fract(seed * 7.13f)) * time + 17.0f * seed);
+    float c = sin(6.2831853f * (0.37f + 0.4f * fract(seed * 3.71f)) * time + 5.0f * seed);
+    return (a + 0.6f * b + 0.8f * c) * (1.0f / 2.4f);
+}
+
+// Intensity multiplier: twinkle growing with distance, and rare failing-lamp flicker.
+static float dl_temporal(float seed, float distance, float time, constant DLParams& p) {
+    float amount = p.twinkle.x * smoothstep(p.twinkle.y, p.twinkle.z, distance);
+    float m = 1.0f + amount * dl_scintillation(seed, time);
+    if (nf_random(uint(seed * 16777216.0f) ^ 0x5bd1e995u) < p.twinkle.w) {
+        float s = sin(6.2831853f * 0.31f * time + 50.0f * seed) + 0.7f * sin(6.2831853f * 1.7f * time + 21.0f * seed);
+        m *= mix(0.12f, 1.0f, smoothstep(-0.4f, 0.2f, s));
+    }
+    return max(m, 0.0f);
+}
+
+struct DLLight {
+    float3 position;
+    float3 intensity;     // cd, colour applied
+    float size;           // emitter radius (m)
+    float seed;
+    float weight;         // thinning weight x boost
+};
+
+static bool dl_fetch(constant NFSceneResources& scene, device const uint2* work, device const float4* tileInfo,
+                     uint chunk, uint lane, uint capacity, thread DLLight& out) {
+    if (chunk >= capacity) return false;
+    uint2 item = work[chunk];
+    float4 info = tileInfo[item.x];
+    uint k = item.y + lane;
+    uint count = uint(info.x);
+    if (k >= count) return false;
+    NFDistantLightTile tile = scene.distantLightTiles[item.x];
+    NFDistantLight l = scene.distantLights[tile.firstLight + k];
+    out.position = l.positionSize.xyz;
+    out.size = l.positionSize.w;
+    out.intensity = l.colorSeed.rgb;
+    out.seed = l.colorSeed.w;
+    out.weight = info.z * (k + 1u == count ? info.y : 1.0f);
+    return true;
+}
+
+// Pixel solid angle (sr) at pixel position `px` of a perspective target: pitch^2 * cos^3.
+inline float dl_pixel_solid_angle(float2 px, constant NFFrameUniforms& frame) {
+    float pitch = 2.0f * frame.tanHalfFovY * frame.invRenderSize.y;
+    float2 ndc = nf_uv_to_ndc(px * frame.invRenderSize);
+    float2 t = ndc * float2(frame.tanHalfFovY * frame.aspect, frame.tanHalfFovY);
+    float cosTheta = rsqrt(1.0f + dot(t, t));
+    return pitch * pitch * cosTheta * cosTheta * cosTheta;
+}
+
+struct DLPoint {
+    float4 position [[position]];
+    float size [[point_size]];
+    float2 centre [[flat]];          // target pixels
+    float invTwoSigma2 [[flat]];     // 1 / (2 sigma^2)
+    float3 energy [[flat]];          // illuminance (lux) x footprint normalisation
+    float haloRatio [[flat]];        // luminance of the haze-scattered light / luminance of the direct light
+};
+
+inline DLPoint dl_culled() {
+    DLPoint o;
+    o.position = float4(2.0f, 2.0f, -1.0f, 1.0f);     // outside the clip volume
+    o.size = 1.0f;
+    o.centre = 0.0f;
+    o.invTwoSigma2 = 0.0f;
+    o.energy = 0.0f;
+    o.haloRatio = 0.0f;
+    return o;
+}
+
+// One point per light, vertex-pulled from the chunk list. Writes into the pass's own
+// `direct` target: rgb = radiance, a = luminance of the haze-scattered (halo) light.
+vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                              constant DLParams& p [[buffer(NFBufferIndexPass)]],
+                              device const uint2* work [[buffer(NFBufferIndexPass + 1)]],
+                              device const float4* tileInfo [[buffer(NFBufferIndexPass + 2)]],
+                              depth2d<float> depth [[texture(0)]],
+                              constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
+                              constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
+    DLLight l;
+    if (!dl_fetch(scene, work, tileInfo, iid, vid, p.counts.y, l)) return dl_culled();
+    float d = length(l.position - p.camera.xyz);
+    float nearFade = smoothstep(p.fade.x, p.fade.y, d);
+    if (nearFade <= 0.0f || d > p.fade.z) return dl_culled();
+
+    float4 clip = frame.viewProj * float4(l.position, 1.0f);
+    if (clip.w <= frame.nearPlane) return dl_culled();
+    float2 size = frame.renderSize;
+    float2 px = nf_ndc_to_uv(clip.xy / clip.w) * size;
+    // Footprint: never narrower than the minimum; wider when the emitter itself covers pixels.
+    float sigma = min(max(p.fade.w, 0.5f * l.size / (d * p.camera.w)), p.misc.x / 6.0f);
+    float margin = 3.0f * sigma + 1.0f;
+    if (px.x < -margin || px.y < -margin || px.x > size.x + margin || px.y > size.y + margin) return dl_culled();
+    float lightDepth = clip.z / clip.w;
+
+    // Depth test against the opaque scene: bilinear 2x2 gather, soft at silhouettes.
+    float2 uv = clamp(px, float2(0.5f), size - 0.5f) * frame.invRenderSize;
+    float2 f = fract(px - 0.5f);
+    float4 g = depth.gather(nf_point_clamp, uv);      // (u0,v1) (u1,v1) (u1,v0) (u0,v0)
+    float4 w = float4((1.0f - f.x) * f.y, f.x * f.y, f.x * (1.0f - f.y), (1.0f - f.x) * (1.0f - f.y));
+    float4 pass = select(float4(0.0f), float4(1.0f), lightDepth * 1.003f >= g);
+    float visibility = dot(w, pass);
+    if (visibility <= 0.0f) return dl_culled();
+    float behindDepth = 1.0f;
+    for (uint i = 0; i < 4; ++i) if (pass[i] > 0.0f) behindDepth = min(behindDepth, g[i]);
+
+    // Haze: the light's own extinction. When the fog pass will later fog the surface behind
+    // the light, divide that surface's extinction out so the product comes out right.
+    constant NFSceneUniforms& su = *scene.uniforms;
+    float tLight = fw_height_fog_transmittance(p.camera.xyz, l.position, su);
+    float compensation = 1.0f;
+    if (p.misc.y > 0.0f && behindDepth > 0.0f) {
+        float3 behind = nf_world_position(uv, behindDepth, frame);
+        compensation = min(1.0f / max(fw_height_fog_transmittance(p.camera.xyz, behind, su), 1e-4f), 64.0f);
+    }
+    float temporal = dl_temporal(l.seed, d, p.misc.z, p);
+    float3 e = l.intensity * (l.weight * nearFade * temporal * visibility * compensation / (d * d));
+    DLPoint o;
+    o.position = float4(nf_uv_to_ndc(px * frame.invRenderSize), 0.5f, 1.0f);
+    // The square covers pixel centres within +-3 sigma of the light.
+    o.size = ceil(6.0f * sigma);
+    o.centre = px;
+    o.invTwoSigma2 = 0.5f / (sigma * sigma);
+    // Normalised 2D Gaussian per unit pixel area; the +-3 sigma square holds 99.46% of it.
+    o.energy = e * tLight / (2.0f * NF_PI * sigma * sigma * 0.9946f);
+    o.haloRatio = p.misc.w * (1.0f - tLight) / max(tLight, 1e-4f);
+    return o;
+}
+
+fragment float4 dl_point_fragment(DLPoint in [[stage_in]], constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]]) {
+    float2 d = in.position.xy - in.centre;
+    float w = exp(-dot(d, d) * in.invTwoSigma2);
+    float omega = dl_pixel_solid_angle(in.position.xy, frame);
+    float3 radiance = min(in.energy * (w / omega), float3(60000.0f));
+    return float4(radiance, nf_luminance(radiance) * in.haloRatio);
+}
+
+// Halo, step 1: 4x4 box downsample of the halo light. Its colour is taken from the direct
+// light in the same pixels (rgb * a / luminance), since nearby lights share their haze.
+kernel void dl_halo_downsample(texture2d<float, access::read> direct [[texture(0)]],
+                               texture2d<float, access::write> halo [[texture(1)]],
+                               uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= halo.get_width() || gid.y >= halo.get_height()) return;
+    uint2 size = uint2(direct.get_width(), direct.get_height());
+    float3 sum = 0.0f;
+    for (uint y = 0; y < 4; ++y) {
+        for (uint x = 0; x < 4; ++x) {
+            uint2 c = min(gid * 4u + uint2(x, y), size - 1u);
+            float4 v = direct.read(c);
+            float lum = nf_luminance(v.rgb);
+            if (lum > 1e-8f) sum += v.rgb * (v.a / lum);
+        }
+    }
+    halo.write(float4(sum * (1.0f / 16.0f), 0.0f), gid);
+}
+
+// Halo, step 2: separable Gaussian blur (sigma = p.halo.z low-res texels).
+kernel void dl_halo_blur(constant DLParams& p [[buffer(NFBufferIndexPass)]],
+                         constant uint2& axis [[buffer(NFBufferIndexPass + 1)]],
+                         texture2d<float, access::read> src [[texture(0)]],
+                         texture2d<float, access::write> dst [[texture(1)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+    int2 size = int2(src.get_width(), src.get_height());
+    float sigma = p.halo.z;
+    int radius = int(ceil(3.0f * sigma));
+    float3 sum = 0.0f;
+    float wsum = 0.0f;
+    for (int i = -radius; i <= radius; ++i) {
+        float w = exp(-0.5f * float(i * i) / (sigma * sigma));
+        int2 c = clamp(int2(gid) + int2(axis) * i, int2(0), size - 1);
+        sum += w * src.read(uint2(c)).rgb;
+        wsum += w;
+    }
+    dst.write(float4(sum / wsum, 0.0f), gid);
+}
+
+// Step 3: sceneColor += direct lights + blurred halo (both radiance).
+fragment float4 dl_composite(NFFullscreenVaryings in [[stage_in]],
+                             texture2d<float> direct [[texture(0)]],
+                             texture2d<float> halo [[texture(1)]],
+                             constant DLParams& p [[buffer(NFBufferIndexPass)]]) {
+    float3 c = direct.read(uint2(in.position.xy)).rgb;
+    if (p.misc.w > 0.0f) c += halo.sample(nf_linear_clamp, in.uv, level(0)).rgb;
+    return float4(min(c, float3(60000.0f)), 0.0f);
+}
+
+// MARK: - Panorama
+
+vertex DLPoint dl_panorama_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                  constant DLParams& p [[buffer(NFBufferIndexPass)]],
+                                  device const uint2* work [[buffer(NFBufferIndexPass + 1)]],
+                                  device const float4* tileInfo [[buffer(NFBufferIndexPass + 2)]],
+                                  constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
+    DLLight l;
+    if (!dl_fetch(scene, work, tileInfo, iid, vid, p.counts.y, l)) return dl_culled();
+    float3 toLight = l.position - p.camera.xyz;
+    float d = length(toLight);
+    float nearFade = smoothstep(p.fade.x, p.fade.y, d);
+    if (nearFade <= 0.0f || d > p.fade.z) return dl_culled();
+    // Reflections are not fogged afterwards, so the light carries its full extinction here.
+    float t = fw_height_fog_transmittance(p.camera.xyz, l.position, *scene.uniforms);
+    float2 size = p.panorama.xy;
+    float2 px = fw_panorama_uv(toLight / d) * size;
+    float sigma = p.fade.w;
+    DLPoint o;
+    o.position = float4(nf_uv_to_ndc(px / size), 0.5f, 1.0f);
+    o.size = ceil(6.0f * sigma);
+    o.centre = px;
+    o.invTwoSigma2 = 0.5f / (sigma * sigma);
+    // Divide by the texel's solid angle here: it only depends on the row.
+    float omega = fw_panorama_texel_solid_angle(px.y, size);
+    o.energy = l.intensity * (l.weight * nearFade * t / (d * d)) / (2.0f * NF_PI * sigma * sigma * 0.9946f * omega);
+    return o;
+}
+
+fragment float4 dl_panorama_fragment(DLPoint in [[stage_in]]) {
+    float2 d = in.position.xy - in.centre;
+    float w = exp(-dot(d, d) * in.invTwoSigma2);
+    return float4(min(in.energy * w, float3(60000.0f)), 0.0f);
 }
