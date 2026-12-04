@@ -2,8 +2,10 @@ import Metal
 
 /// Stage 7 of the article: water.
 ///
-/// Plane water surfaces (`Scene.waterSurfaces`, `.plane` geometry) are drawn as
-/// a 128×128 grid moved by Gerstner waves, shaded per pixel in Water.metal:
+/// Water surfaces (`Scene.waterSurfaces`): `.plane` geometry is drawn as a
+/// 128×128 grid moved by Gerstner waves; `.mesh` geometry (a pool's outline) is
+/// drawn as the mesh itself, with the waves in the shading only. Both are
+/// shaded per pixel in Water.metal:
 /// refraction checked against depth, Beer–Lambert absorption and in-scattering
 /// (including the glow around underwater lamps), analytic caustics, exact
 /// Fresnel with total internal reflection from below, reflections
@@ -12,8 +14,6 @@ import Metal
 /// depth, then rebuilds `linearDepthPyramid` from the new depth, so
 /// TransparentPass, the temporal resolve (disocclusion test) and depth of field
 /// all see the water surface rather than the pool floor.
-///
-/// `.mesh` water surfaces are not drawn yet.
 ///
 /// Inputs:  water surfaces, sceneColor, linearDepthPyramid, scene BVH,
 ///          skyViewLUT, distantLightsPanorama, fogVolume, lightingResources.
@@ -26,6 +26,7 @@ public final class WaterPass: RenderPass {
     static let grid = 128
 
     private let pipeline: MTLRenderPipelineState
+    private let meshPipeline: MTLRenderPipelineState
     private let depthState: MTLDepthStencilState
     /// Rebuilds the depth pyramid after the water wrote depth.
     private let pyramid: DepthPyramidPass
@@ -34,6 +35,9 @@ public final class WaterPass: RenderPass {
         pipeline = try context.shaders.renderPipeline(RenderPipelineDescription(
             file: "Water.metal", vertex: "water_vertex", fragment: "water_fragment",
             colorFormats: [.rgba16Float, .rg16Float], depthFormat: .depth32Float, label: "Water"))
+        meshPipeline = try context.shaders.renderPipeline(RenderPipelineDescription(
+            file: "Water.metal", vertex: "water_mesh_vertex", fragment: "water_fragment",
+            colorFormats: [.rgba16Float, .rg16Float], depthFormat: .depth32Float, label: "Water.mesh"))
         let d = MTLDepthStencilDescriptor()
         d.depthCompareFunction = .greater          // reverse-Z
         d.isDepthWriteEnabled = true
@@ -93,8 +97,25 @@ public final class WaterPass: RenderPass {
         enc.setFragmentTextures([copy, r.texture(.linearDepthPyramid), r.texture(.skyViewLUT),
                                  r.texture(.distantLightsPanorama), r.texture(.fogVolume),
                                  r.texture(.fogFarScatter), r.texture(.fogFarTransmittance)], startingAt: 0)
-        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Self.grid * Self.grid * 6,
-                           instanceCount: scene.waterSurfaceCount)
+        // Plane surfaces: the grid (the vertex shader culls mesh surfaces).
+        let surfaces = frame.sceneModel.waterSurfaces
+        if surfaces.contains(where: { if case .plane = $0.geometry { return true } else { return false } }) {
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Self.grid * Self.grid * 6,
+                               instanceCount: scene.waterSurfaceCount)
+        }
+        // Mesh surfaces: their LOD 0 submeshes; baseInstance carries the surface index.
+        enc.setRenderPipelineState(meshPipeline)
+        for (i, surface) in surfaces.enumerated() {
+            guard case .mesh(let mesh, _) = surface.geometry, mesh.index < scene.meshes.count else { continue }
+            let lod = scene.meshes[mesh.index].lods[0]
+            for k in 0..<lod.submeshCount {
+                let sub = scene.submeshes[lod.firstSubmesh + k]
+                guard sub.indexCount > 0 else { continue }
+                enc.drawIndexedPrimitives(type: .triangle, indexCount: Int(sub.indexCount), indexType: .uint32,
+                                          indexBuffer: scene.indexBuffer, indexBufferOffset: Int(sub.indexOffset) * 4,
+                                          instanceCount: 1, baseVertex: Int(sub.vertexOffset), baseInstance: i)
+            }
+        }
         enc.endEncoding()
 
         try pyramid.execute(frame: frame)

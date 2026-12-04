@@ -1,7 +1,8 @@
 // Water.metal — WaterPass. Stage 7 of the article.
 //
-// Plane water surfaces (scene waterSurfaces) drawn as a displaced grid into
-// sceneColor, velocity and depth, after the opaque scene has been lit and fogged.
+// Water surfaces (scene waterSurfaces) drawn into sceneColor, velocity and
+// depth, after the opaque scene has been lit and fogged: planes as a displaced
+// grid (water_vertex), meshes as their own triangles (water_mesh_vertex).
 //
 // Waves: 6 Gerstner waves around the surface's dominant wavelength and
 // direction (they move the grid), plus 8 small ripples of 1.5–12 cm and
@@ -160,6 +161,24 @@ vertex WaterVaryings water_vertex(uint vid [[vertex_id]], uint iid [[instance_id
     return o;
 }
 
+// Mesh water (`WaterSurface.Geometry.mesh`): the mesh's top surface, vertex-pulled from
+// the scene buffers (drawn indexed with baseVertex = submesh vertex offset and
+// baseInstance = water surface index). The mesh is not displaced: waves are
+// shading-only here (normals, caustics), which suits pools whose waves are
+// millimetres high and whose outline must meet the walls exactly.
+vertex WaterVaryings water_mesh_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                       constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
+                                       constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
+    NFWaterSurface s = scene.waterSurfaces[iid];
+    float4 world = s.transform * float4(scene.vertices[vid].position, 1.0f);
+    WaterVaryings o;
+    o.surface = iid;
+    o.world = world.xyz;
+    o.restXZ = world.xz;
+    o.position = frame.viewProj * world;
+    return o;
+}
+
 struct WaterOut {
     float4 color [[color(0)]];
     float2 velocity [[color(1)]];
@@ -200,7 +219,8 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
     float3 V = toCam / distance;
     float2 uv = in.position.xy * frame.invRenderSize;
     float waterDepth = in.position.w;                       // linear view depth of the surface
-    float surfaceY = s.transform[3].y;
+    // Plane water lies at the transform's height; mesh water at its own (flat) surface.
+    float surfaceY = s.extent.z != 0.0f ? in.world.y : s.transform[3].y;
     bool fromAbove = cam.y >= surfaceY;
     float time = p.misc.x;
     float n = max(s.scattering.w, 1.0f);
@@ -283,8 +303,10 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
             NFAreaLight light = scene.areaLights[i];
             float3 c = light.position.xyz;
             if (c.y > surfaceY) continue;
-            float2 centre = s.transform[3].xz;
-            if (any(abs(c.xz - centre) > s.extent.xy + 1.0f)) continue;   // a lamp in some other pool
+            // A lamp in some other pool (plane water: outside its rectangle; mesh water: far away).
+            float2 reach = s.extent.z != 0.0f ? float2(20.0f) : s.extent.xy + 1.0f;
+            float2 centre = s.extent.z != 0.0f ? P.xz : s.transform[3].xz;
+            if (any(abs(c.xz - centre) > reach)) continue;
             float3 I = fw_area_light_intensity(light, normalize(P + Tdir * min(pathLength, 2.0f) - c));
             inScatter += water_lamp_glow(I, c, P, Tdir, pathLength, sigmaS, sigmaT);
         }
