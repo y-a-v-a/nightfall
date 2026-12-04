@@ -62,8 +62,28 @@ inline float fog_local_visibility(NFAreaLight light, depth2d<float> atlas, devic
     return 1.0f;
 }
 
+// Luminous intensity (cd) of the light towards `lightToPoint` (unit, from the
+// light to the point). Point-light approximation. (Kept here because
+// AreaLights.h no longer provides nf_area_light_intensity.)
 inline float3 fog_light_intensity(NFAreaLight light, float3 lightToPoint) {
-    return nf_area_light_intensity(light, lightToPoint);
+    float3 lum = light.luminance.rgb;
+    float cosE = dot(lightToPoint, light.forward.xyz);
+    if ((light.flags & NFLightFlagTwoSided) != 0u) cosE = abs(cosE);
+    switch (light.shape) {
+        case NFLightShapeRect: return lum * (4.0f * light.right.w * light.up.w) * saturate(cosE);
+        case NFLightShapeDisk: return lum * (NF_PI * light.right.w * light.right.w) * saturate(cosE);
+        case NFLightShapeTube: {
+            float r = light.up.w;
+            return lum * (2.0f * r * 2.0f * light.right.w + NF_PI * r * r);
+        }
+        case NFLightShapeSphere: return lum * (NF_PI * light.right.w * light.right.w);
+        case NFLightShapeSpot: {
+            float r = light.right.w;
+            float cone = smoothstep(light.forward.w, light.luminance.w, cosE);
+            return lum * (NF_PI * r * r) * saturate(cosE) * cone;
+        }
+        default: return float3(0.0f);
+    }
 }
 
 inline float fog_light_range_window(float distance, float range) {

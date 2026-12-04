@@ -23,6 +23,8 @@ public struct RTPassFlags: OptionSet, Sendable {
     public static let history = RTPassFlags(rawValue: 1 << 4)
     public static let denoise = RTPassFlags(rawValue: 1 << 5)
     public static let glass = RTPassFlags(rawValue: 1 << 6)
+    public static let shadowMaps = RTPassFlags(rawValue: 1 << 7)
+    public static let fog = RTPassFlags(rawValue: 1 << 8)
 }
 
 public struct RTCacheProbe {

@@ -33,6 +33,7 @@
 #include "Sky.h"
 #include "IrradianceCache.h"
 #include "RTSampling.h"
+#include "Shadows.h"
 
 #define RT_MAX_GLASS_LAYERS 3
 #define RT_RIS_CANDIDATES 8u
@@ -46,8 +47,12 @@ struct RTLightingContext {
     texture2d<float> skyLUT;
     bool hasCache;
     bool hasSkyLUT;
-    bool hasGlass;          // shadow rays must look through glass (slower)
+    bool hasGlass;          // closest-hit rays see glass panes (slower: one trace per pane)
     float emissiveClamp;    // emitted luminance a ray may return (nits)
+    // Shadow maps (DeferredLightingPass's argument buffer). When they cover a
+    // hit, light visibility comes from them instead of a shadow ray.
+    constant NFLightingResources* lighting;
+    bool hasShadowMaps;
 };
 
 // MARK: - Sky
@@ -74,7 +79,37 @@ inline bool rt_hit_is_glass(constant NFSceneResources& scene, NFRayHit h, thread
     return true;
 }
 
-// Closest opaque hit; glass in front multiplies `transmittance`.
+// Closest hit, ignoring glass entirely: glass geometry is non-opaque in the
+// acceleration structure and culled here, so this is one traversal no matter
+// how many panes the ray crosses (their tint is not applied).
+inline NFRayHit rt_trace_opaque(constant NFSceneResources& scene, float3 origin, float3 dir, float tMin, float tMax) {
+    NFRayHit r;
+    r.hit = false;
+    r.distance = tMax;
+    r.instanceIndex = 0; r.geometryIndex = 0; r.primitiveIndex = 0;
+    r.barycentrics = float2(0.0f);
+    r.frontFacing = true;
+    if (!nf_scene_has_ray_tracing(scene)) return r;
+    ray ry(origin, dir, tMin, tMax);
+    intersector<triangle_data, instancing> isect;
+    isect.assume_geometry_type(geometry_type::triangle);
+    isect.set_opacity_cull_mode(opacity_cull_mode::non_opaque);
+    auto result = isect.intersect(ry, scene.accelerationStructure, 0xFFu);
+    if (result.type == intersection_type::triangle) {
+        r.hit = true;
+        r.distance = result.distance;
+        r.instanceIndex = result.instance_id;
+        r.geometryIndex = result.geometry_id;
+        r.primitiveIndex = result.primitive_id;
+        r.barycentrics = result.triangle_barycentric_coord;
+        r.frontFacing = result.triangle_front_facing;
+    }
+    return r;
+}
+
+// Closest opaque hit; glass in front multiplies `transmittance`. Re-traces
+// once per pane (up to RT_MAX_GLASS_LAYERS): use only where glass matters
+// (mirror-like reflections).
 inline NFRayHit rt_trace_scene(constant NFSceneResources& scene, float3 origin, float3 dir, float tMin, float tMax,
                                thread float3& transmittance) {
     transmittance = 1.0f;
@@ -94,12 +129,13 @@ inline NFRayHit rt_trace_scene(constant NFSceneResources& scene, float3 origin, 
 
 // Any-hit shadow query with the smallest intersector: no triangle data (the
 // hit position and barycentrics are not needed), opaque, triangles only.
+// Glass is culled (non-opaque): light passes through windows untinted.
 inline bool rt_occluded(constant NFSceneResources& scene, float3 origin, float3 dir, float tMax) {
     if (!nf_scene_has_ray_tracing(scene)) return false;
     ray ry(origin, dir, 0.0f, tMax);
     intersector<instancing> isect;
     isect.assume_geometry_type(geometry_type::triangle);
-    isect.force_opacity(forced_opacity::opaque);
+    isect.set_opacity_cull_mode(opacity_cull_mode::non_opaque);
     isect.accept_any_intersection(true);
     return isect.intersect(ry, scene.accelerationStructure, 0xFFu).type != intersection_type::none;
 }
@@ -192,7 +228,7 @@ inline float3 rt_light_sample_point(NFAreaLight l, float3 P, float2 u) {
 // unshadowed irradiance divided by the selection probability (so the caller
 // multiplies it by visibility only), plus the direction and distance to trace.
 inline float3 rt_sample_area_light(constant NFSceneResources& scene, float3 P, float3 N, float2 u, uint seed,
-                                   thread float3& L, thread float& dist) {
+                                   thread float3& L, thread float& dist, thread uint& lightIndex) {
     constant NFSceneUniforms& su = *scene.uniforms;
     uint count = su.areaLightCount;
     dist = 0.0f;
@@ -216,6 +252,7 @@ inline float3 rt_sample_area_light(constant NFSceneResources& scene, float3 P, f
     float risWeight = wSum / wSel;
     if (count > RT_RIS_CANDIDATES) risWeight *= float(count) / float(M);
 
+    lightIndex = sel;
     NFAreaLight l = scene.areaLights[sel];
     float2 u2 = float2(fract(u.y + 0.5f * nf_random(seed ^ 0x68bc21ebu)), nf_random(seed ^ 0x2c1b3c6du));
     float3 X = rt_light_sample_point(l, P, u2);
@@ -261,8 +298,13 @@ inline float3 rt_directional_irradiance(constant NFSceneResources& scene, bool h
 // compete in one selection (the area lights through the RIS above), so a hit
 // needs a single shadow ray. Returns unshadowed irradiance divided by the
 // selection probability; trace L for `dist` and multiply by visibility.
+// `source`: which light was chosen (RT_LIGHT_MOON, RT_LIGHT_SUN or an area light index).
+#define RT_LIGHT_NONE (-1)
+#define RT_LIGHT_MOON (-2)
+#define RT_LIGHT_SUN  (-3)
 inline float3 rt_sample_direct(constant NFSceneResources& scene, float3 P, float3 N, float2 u, uint seed,
-                               thread float3& L, thread float& dist) {
+                               thread float3& L, thread float& dist, thread int& source) {
+    source = RT_LIGHT_NONE;
     constant NFSceneUniforms& su = *scene.uniforms;
     float3 Em = 0.0f, Es = 0.0f;
     float cm = dot(N, su.moonDirection.xyz);
@@ -273,15 +315,36 @@ inline float3 rt_sample_direct(constant NFSceneResources& scene, float3 P, float
 
     float3 La;
     float da;
-    float3 Ea = rt_sample_area_light(scene, P, N, u, seed, La, da);   // already divided by its RIS pdf
+    uint ai = 0u;
+    float3 Ea = rt_sample_area_light(scene, P, N, u, seed, La, da, ai);   // already divided by its RIS pdf
     float ta = nf_luminance(Ea);
     float total = tm + ts + ta;
     if (total <= 0.0f) { dist = 0.0f; return float3(0.0f); }
     float x = nf_random(seed ^ 0x3c6ef372u) * total;
-    if (x < tm) { L = su.moonDirection.xyz; dist = 1.0e4f; return Em * (total / tm); }
-    if (x < tm + ts) { L = su.sunDirection.xyz; dist = 1.0e4f; return Es * (total / ts); }
-    L = La; dist = da;
+    if (x < tm) { L = su.moonDirection.xyz; dist = 1.0e4f; source = RT_LIGHT_MOON; return Em * (total / tm); }
+    if (x < tm + ts) { L = su.sunDirection.xyz; dist = 1.0e4f; source = RT_LIGHT_SUN; return Es * (total / ts); }
+    L = La; dist = da; source = int(ai);
     return Ea * (total / ta);
+}
+
+// True when a shadow map covers this light at P (then rt_map_visibility is
+// valid and no shadow ray is needed). Shadowed area lights cover every point
+// they can light; the moon only inside its cascades.
+inline bool rt_map_covers(constant NFSceneResources& scene, RTLightingContext ctx, int source, float3 P) {
+    if (!ctx.hasShadowMaps || source == RT_LIGHT_NONE || source == RT_LIGHT_SUN) return false;
+    constant NFLightingResources& R = *ctx.lighting;
+    if ((R.flags & NFLightingFlagShadows) == 0u) return false;
+    if (source == RT_LIGHT_MOON) {
+        constant NFShadowData& data = *R.shadowData;
+        uint c; float blend;
+        return data.params.w != 0.0f && data.cascadeCount > 0u && nf_select_cascade(data, P, c, blend);
+    }
+    return scene.areaLights[source].shadowIndex >= 0;
+}
+
+inline float3 rt_map_visibility(constant NFSceneResources& scene, RTLightingContext ctx, int source, float3 P) {
+    if (source == RT_LIGHT_MOON) return nf_moon_visibility_fast(*ctx.lighting, P);
+    return nf_area_light_visibility_fast(*ctx.lighting, scene.areaLights[source], P);
 }
 
 // False when P lies inside an area light's emitter volume: that emissive
@@ -363,15 +426,20 @@ inline RTHitResult rt_shade_hit(constant NFSceneResources& scene, RTLightingCont
     if (!cached) Ec = scene.uniforms->ambient.rgb * NF_PI;
     float3 Ll;
     float ld;
-    float3 E = rt_sample_direct(scene, Pb, N, u, seed, Ll, ld);
-    if (any(E > 0.0f)) {
+    int source;
+    float3 E = rt_sample_direct(scene, Pb, N, u, seed, Ll, ld, source);
+    if (any(E > 0.0f) && rt_map_covers(scene, ctx, source, Pb)) {
+        // A shadow map lookup instead of a second traversal (tinted by glass casters).
+        E *= rt_map_visibility(scene, ctx, source, Pb);
+    } else if (any(E > 0.0f)) {
+        // Shadow rays always skip glass (one any-hit query; panes are not tinted).
         // A shadow ray is a second traversal. When the light sample is dim next
         // to the bounce light already here, trace it only with probability p and
         // divide by p (Russian roulette: same average, a little more noise).
         float p = saturate(nf_luminance(E) / max(RT_SHADOW_RR_RATIO * nf_luminance(Ec), 1e-6f));
         p = max(p, RT_SHADOW_RR_MIN);
         if (nf_random(seed ^ 0x9e3779b9u) < p) {
-            E *= rt_visibility(scene, ctx.hasGlass, Pb, Ll, ld) / p;
+            E *= rt_visibility(scene, false, Pb, Ll, ld) / p;
         } else {
             E = 0.0f;
         }

@@ -26,6 +26,7 @@ kernel void rt_cache_update(device RTCacheProbe* probes [[buffer(NFBufferIndexPa
                             constant RTCacheParams& cp [[buffer(NFBufferIndexPass + 1)]],
                             constant RTCacheUpdate& up [[buffer(NFBufferIndexPass + 2)]],
                             device half2* visibility [[buffer(NFBufferIndexPass + 3)]],
+                            constant NFLightingResources& lighting [[buffer(NFBufferIndexPass + 4)]],
                             texture2d<float> skyLUT [[texture(0)]],
                             constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                             constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
@@ -47,11 +48,23 @@ kernel void rt_cache_update(device RTCacheProbe* probes [[buffer(NFBufferIndexPa
     float3 probePos = float3(coord) * spacing;
     uint index = c * RT_CACHE_PROBES_PER_CASCADE + slot;
 
+    // coord.w: bits 0-3 state, bit 4 "far from surfaces", bits 8+ number of updates (capped).
+    RTCacheProbe old = probes[index];
+    int oldState = old.coord.w & 0x0F;
+    int oldCount = old.coord.w >> 8;
+    bool same = all(old.coord.xyz == coord) && oldState != RT_PROBE_EMPTY;
+    // Probes inside geometry or far from any surface are never used by surface
+    // lookups: refresh them only on one turn in eight.
+    bool idle = oldState == RT_PROBE_INSIDE || (old.coord.w & RT_PROBE_FAR_BIT) != 0;
+    if (same && idle && ((frame.frameIndex / up.period[c] + index) % 8u) != 0u) return;
+
     RTLightingContext ctx;
     ctx.probes = probes;
     ctx.cacheVisibility = visibility;
     ctx.cacheParams = &cp;
-    ctx.hasGlass = (cp.info.w & 2u) != 0u;
+    ctx.hasGlass = false;          // probe rays pass through glass
+    ctx.lighting = &lighting;
+    ctx.hasShadowMaps = (cp.info.w & 4u) != 0u;
     ctx.skyLUT = skyLUT;
     ctx.hasCache = cp.info.x != 0u;
     ctx.hasSkyLUT = (cp.info.w & 1u) != 0u;
@@ -66,13 +79,21 @@ kernel void rt_cache_update(device RTCacheProbe* probes [[buffer(NFBufferIndexPa
     float3 dir = normalize(rt_random_rotation(seed) * float3(r * cos(phi), r * sin(phi), z));
 
     float maxVis = spacing * 2.0f;
-    float3 T;
-    NFRayHit h = rt_trace_scene(scene, probePos, dir, 0.0f, cp.tuning.w, T);
+    // Probe rays stop after RT_CACHE_RAY_CELLS cells of their cascade; beyond
+    // that the coarser view (cache seen from the ray's end) or the sky stands in.
+    float rayLength = min(cp.tuning.w, spacing * RT_CACHE_RAY_CELLS);
+    float3 T = 1.0f;
+    NFRayHit h = rt_trace_opaque(scene, probePos, dir, 0.0f, rayLength);
     float3 radiance;
     float distance;
     float back = 0.0f;
+    float hitDistance = h.hit ? h.distance : 1.0e9f;
     if (!h.hit) {
-        radiance = rt_sky_radiance(scene, ctx, dir) * T;
+        float3 L;
+        float3 Pe = probePos + dir * rayLength;
+        bool far = rayLength < cp.tuning.w && c < 2u
+                   && rt_cache_radiance(probes, visibility, cp, Pe, -dir, -dir, dir, L);
+        radiance = far ? L : rt_sky_radiance(scene, ctx, dir) * T;
         distance = maxVis;
     } else {
         float2 u = rt_white_noise(uint2(index, lane), frame.frameIndex, 5u);
@@ -88,11 +109,7 @@ kernel void rt_cache_update(device RTCacheProbe* probes [[buffer(NFBufferIndexPa
     float4 shG = simd_sum(Y * radiance.g);
     float4 shB = simd_sum(Y * radiance.b);
     float backFraction = simd_sum(back) / float(RT_CACHE_RAYS);
-    RTCacheProbe old = probes[index];
-    // coord.w: low byte = state, the rest = number of updates so far (capped).
-    int oldState = old.coord.w & 0xFF;
-    int oldCount = old.coord.w >> 8;
-    bool same = all(old.coord.xyz == coord) && oldState != RT_PROBE_EMPTY;
+    bool farFromSurfaces = simd_min(hitDistance) > 2.5f * spacing;
 
     // Distance map: each lane filters two texels from the 32 rays (cosine-power lobe).
     device half2* vis = visibility + index * RT_CACHE_VIS_TEXELS;
@@ -128,6 +145,7 @@ kernel void rt_cache_update(device RTCacheProbe* probes [[buffer(NFBufferIndexPa
     p.shG = mix(shG, old.shG, hy);
     p.shB = mix(shB, old.shB, hy);
     int count = same ? min(oldCount + 1, 255) : 1;
-    p.coord = int4(coord, (backFraction > 0.25f ? RT_PROBE_INSIDE : RT_PROBE_VALID) | (count << 8));
+    p.coord = int4(coord, (backFraction > 0.25f ? RT_PROBE_INSIDE : RT_PROBE_VALID)
+                          | (farFromSurfaces ? RT_PROBE_FAR_BIT : 0) | (count << 8));
     probes[index] = p;
 }

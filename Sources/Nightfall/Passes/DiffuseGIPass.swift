@@ -41,26 +41,33 @@ public final class DiffuseGIPass: RenderPass {
     private let cache: IrradianceCache
     private let blueNoise: MTLTexture
     private let referenceMode: Bool
+    private let useScreenTrace: Bool
     private let debugMode: DebugMode
     private var referenceSamples: UInt32 = 0
+    private let statsKernel: ComputeKernel?
+    private var statsBuffers: [MTLBuffer] = []
+    private let statsEvery = max(ProcessInfo.processInfo.environment["NIGHTFALL_GI_STATS_EVERY"].flatMap(Int.init) ?? 32, 4)   // >= frames in flight
     /// Render pixels per trace pixel along x and y (from settings.gi.traceFraction).
     private var block = SIMD2<Int>(2, 2)
 
     /// Fixed tuning (metres, nits, frames).
     /// GI ray length (m). Beyond it the cache (seen from the ray's end) or the sky.
-    static let maxDistance: Float = 30
+    static let maxDistance: Float = 12
     static let aoRadius: Float = 0.5
     static let emissiveClamp: Float = 2000
     static let maxRadiance: Float = 4000
     static let screenIterations: Float = 40
     static let maxHistory: Float = 32
     static let fastHistory: Float = 4
+    /// History cap while the lights are changing (see IrradianceCache.lightsChanging).
+    static let changeHistory: Float = 6
     static let atrousSigmaL: Float = 4
     static let atrousIterations = 4
 
     public init(context: RenderContext) throws {
         let env = ProcessInfo.processInfo.environment
         referenceMode = env["NIGHTFALL_GI_REFERENCE"].map { $0 != "0" } ?? false
+        useScreenTrace = env["NIGHTFALL_GI_SCREEN"] == "1"
         debugMode = DebugMode(rawValue: env["NIGHTFALL_GI_DEBUG"] ?? "none") ?? .none
         let file = "DiffuseGI.metal"
         neutral = try ComputeKernel(context, file: file, function: "gi_neutral")
@@ -71,6 +78,12 @@ public final class DiffuseGIPass: RenderPass {
         debugCache = try ComputeKernel(context, file: file, function: "gi_debug_cache")
         reference = context.capabilities.supportsRayTracing ? try ComputeKernel(context, file: file, function: "gi_reference") : nil
         cache = try IrradianceCache(context: context)
+        if env["NIGHTFALL_GI_STATS"] == "1" {
+            statsKernel = try ComputeKernel(context, file: file, function: "gi_stats")
+            statsBuffers = try (0..<2).map { try context.makeBuffer(length: 6 * 4 * 4, label: "gi.stats\($0)") }
+        } else {
+            statsKernel = nil
+        }
         blueNoise = try BlueNoise.shared(context: context)
     }
 
@@ -112,10 +125,17 @@ public final class DiffuseGIPass: RenderPass {
         params.emissiveClamp = Self.emissiveClamp
         params.maxRadiance = Self.maxRadiance
         let prevOffset = RTPixelPattern.offset(frame: frame.frameIndex - 1, block: block)
-        params.tuning = SIMD4(Self.screenIterations, Self.maxHistory, Self.fastHistory, Self.atrousSigmaL)
+        // A light changed in the last few frames: keep the history short, so the
+        // new bounce light shows within about ten frames.
+        let historyCap = cache.lightsChanging ? Self.changeHistory : Self.maxHistory
+        params.tuning = SIMD4(Self.screenIterations, historyCap, Self.fastHistory, Self.atrousSigmaL)
         params.tuning2 = SIMD4(Float(prevOffset.x), Float(prevOffset.y), 1, Float(max(1, settings.raysPerPixel)))
         var flags: RTPassFlags = []
-        if r.isHistoryValid(.sceneColorHistory) && !frame.historyInvalid { flags.insert(.screenTrace) }
+        // No screen trace for GI: on the test room its hits came out up to 40 %
+        // darker than BVH hits (last frame's image carries the GI's own error and
+        // TAA clipping back in), and on the Stahl House it saved no time.
+        // NIGHTFALL_GI_SCREEN=1 turns it back on for comparison.
+        if useScreenTrace && r.isHistoryValid(.sceneColorHistory) && !frame.historyInvalid { flags.insert(.screenTrace) }
         if hasRT { flags.insert(.rayTrace) }
         if cacheValid { flags.insert(.cache) }
         let sky = r.textureIfPresent(.skyViewLUT)
@@ -123,6 +143,10 @@ public final class DiffuseGIPass: RenderPass {
         if r.isHistoryValid("gi.accum") && !frame.historyInvalid { flags.insert(.history) }
         if settings.denoise { flags.insert(.denoise) }
         if frame.scene.hasGlass { flags.insert(.glass) }
+        let lighting = r.bufferIfPresent(.lightingResources)
+        if lighting != nil { flags.insert(.shadowMaps) }
+        let fogVolume = r.textureIfPresent(.fogVolume)
+        if fogVolume != nil { flags.insert(.fog) }
         params.flags = flags.rawValue
         let probes = r.buffer(.rtCacheProbes)
         let cacheParams = r.buffer(.rtCacheParams)
@@ -130,6 +154,7 @@ public final class DiffuseGIPass: RenderPass {
 
         if referenceMode, let reference, hasRT {
             try runReference(frame: frame, kernel: reference, params: params, sky: sky)
+            try recordStats(frame: frame)
             return
         }
         referenceSamples = 0
@@ -150,10 +175,12 @@ public final class DiffuseGIPass: RenderPass {
             enc.setTextures([r.texture(.depth), r.texture(.gbufferNormal), r.texture(.gbufferMaterial),
                              r.texture(.linearDepthPyramid), r.texture(.velocity), r.texture(.sceneColorHistory),
                              r.texture(.gbufferEmissive), sky ?? blueNoise, blueNoise, traceTexture, guide], startingAt: 0)
+            if let fogVolume { enc.setTexture(fogVolume, index: 11) }
             enc.setValue(params, index: NFBufferIndex.pass)
             enc.setBuffer(probes, offset: 0, index: NFBufferIndex.pass + 1)
             enc.setBuffer(cacheParams, offset: 0, index: NFBufferIndex.pass + 2)
             enc.setBuffer(cacheVisibility, offset: 0, index: NFBufferIndex.pass + 3)
+            enc.setBuffer(lighting ?? cacheParams, offset: 0, index: NFBufferIndex.pass + 4)
         }
 
         var result = traceTexture
@@ -197,11 +224,15 @@ public final class DiffuseGIPass: RenderPass {
             enc.setTextures([input, guide, r.texture(.depth), r.texture(.gbufferNormal), target], startingAt: 0)
             enc.setValue(params, index: NFBufferIndex.pass)
         }
+        try recordStats(frame: frame)
     }
 
     static func block(for gi: RenderSettings.GI) -> SIMD2<Int> {
-        guard gi.halfResolution else { return SIMD2(1, 1) }
-        switch gi.traceFraction {
+        // NIGHTFALL_GI_FRACTION=16|4|2|1 overrides the setting (for measuring).
+        var fraction = gi.halfResolution ? gi.traceFraction : .full
+        if let v = ProcessInfo.processInfo.environment["NIGHTFALL_GI_FRACTION"].flatMap(Int.init),
+           let f = RenderSettings.GITraceFraction(rawValue: v) { fraction = f }
+        switch fraction {
         case .sixteenth: return SIMD2(4, 4)
         case .quarter: return SIMD2(2, 2)
         case .half: return SIMD2(2, 1)
@@ -217,6 +248,33 @@ public final class DiffuseGIPass: RenderPass {
         return SIMD2(UInt32(max(w, 1)), UInt32(max(h, 1)))
     }
 
+    /// NIGHTFALL_GI_STATS=1: every `statsEvery` frames (NIGHTFALL_GI_STATS_EVERY,
+    /// default 32), prints the per-region means of giDiffuse measured one interval
+    /// earlier (two buffers, so the CPU never reads one the GPU is writing).
+    private func recordStats(frame: FrameContext) throws {
+        let n = statsEvery
+        guard let statsKernel, frame.frameIndex % n == n - 1 else { return }
+        let slot = (frame.frameIndex / n) % 2
+        let ready = statsBuffers[1 - slot]
+        if frame.frameIndex >= 2 * n - 1 {
+            let v = ready.contents().bindMemory(to: Float.self, capacity: 24)
+            let names = ["whole", "floor", "redwall", "ceiling", "backwall", "leftwall"]
+            var line = "GI stats (frame \(frame.frameIndex - n)):"
+            for i in 0..<6 {
+                let n = max(v[i * 4 + 3], 1)
+                line += String(format: " %@=(%.4f,%.4f,%.4f)", names[i], v[i * 4] / n, v[i * 4 + 1] / n, v[i * 4 + 2] / n)
+            }
+            print(line)
+        }
+        let buffer = statsBuffers[slot]
+        memset(buffer.contents(), 0, buffer.length)
+        let target = frame.resources.texture(.giDiffuse)
+        try statsKernel.dispatch(frame, width: target.width, height: target.height, label: "stats") { enc in
+            enc.setTexture(target, index: 0)
+            enc.setBuffer(buffer, offset: 0, index: NFBufferIndex.pass)
+        }
+    }
+
     public func writeNeutral(frame: FrameContext) throws {
         IrradianceCache.writeDisabled(frame.resources)
         let target = frame.texture(.giDiffuse)
@@ -230,6 +288,9 @@ public final class DiffuseGIPass: RenderPass {
         if frame.historyInvalid { referenceSamples = 0 }
         var p = params
         p.sampleCount = referenceSamples
+        // NIGHTFALL_GI_REFERENCE_BOUNCES=n: stop paths after n hits (default 8).
+        let bounces = ProcessInfo.processInfo.environment["NIGHTFALL_GI_REFERENCE_BOUNCES"].flatMap(Int.init) ?? 8
+        p.tuning.x = Float(min(max(bounces, 1), 8))
         let target = r.texture(.giDiffuse)
         try kernel.dispatch(frame, width: target.width, height: target.height, label: "reference") { enc in
             enc.setTextures([r.texture(.depth), r.texture(.gbufferNormal), sky ?? blueNoise, r.texture("gi.reference"), target], startingAt: 0)

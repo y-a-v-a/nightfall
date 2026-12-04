@@ -35,6 +35,7 @@
 #define REFL_NOT_TRACED (-2.0f)
 #define REFL_MIRROR_ROUGHNESS 0.05f
 #define REFL_HALF_RATE_ROUGHNESS 0.35f
+#define REFL_MIRROR_RAY_LENGTH 80.0f
 
 // Dominant direction of the GGX lobe (Frostbite): bends the mirror direction
 // towards the normal as roughness grows.
@@ -57,10 +58,12 @@ kernel void refl_trace(depth2d<float, access::read> depth [[texture(0)]],
                        texture2d<float, access::write> outRaw [[texture(9)]],
                        texture2d<float, access::write> outGuide [[texture(10)]],
                        texture2d<float> giDiffuse [[texture(11)]],
+                       texture3d<float> fogVolume [[texture(12)]],
                        constant RTPassParams& params [[buffer(NFBufferIndexPass)]],
                        device const RTCacheProbe* probes [[buffer(NFBufferIndexPass + 1)]],
                        constant RTCacheParams& cp [[buffer(NFBufferIndexPass + 2)]],
                        device const half2* cacheVisibility [[buffer(NFBufferIndexPass + 3)]],
+                       constant NFLightingResources& lighting [[buffer(NFBufferIndexPass + 4)]],
                        constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                        constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
                        uint2 gid [[thread_position_in_grid]]) {
@@ -87,10 +90,14 @@ kernel void refl_trace(depth2d<float, access::read> depth [[texture(0)]],
     ctx.cacheVisibility = cacheVisibility;
     ctx.cacheParams = &cp;
     ctx.skyLUT = skyLUT;
-    ctx.hasGlass = (params.flags & RT_FLAG_GLASS) != 0u;
+    // Reflection rays pass through glass: tracing each pane costs a full
+    // traversal, and the glass pass draws the panes' own reflections.
+    ctx.hasGlass = false;
     ctx.hasCache = (params.flags & RT_FLAG_CACHE) != 0u;
     ctx.hasSkyLUT = (params.flags & RT_FLAG_SKY_LUT) != 0u;
     ctx.emissiveClamp = params.emissiveClamp;
+    ctx.lighting = &lighting;
+    ctx.hasShadowMaps = (params.flags & RT_FLAG_SHADOW_MAPS) != 0u;
 
     float maxRoughness = params.tuning.y;
     float2 u = rt_blue_noise(blueNoise, gid, frame.frameIndex, 1u);
@@ -139,6 +146,8 @@ kernel void refl_trace(depth2d<float, access::read> depth [[texture(0)]],
     tr.gEmissive = gEmissive;
     tr.velocity = velocity;
     tr.colorHistory = colorHistory;
+    tr.fogVolume = fogVolume;
+    tr.unfog = (params.flags & RT_FLAG_FOG) != 0u;
     tr.useScreen = (params.flags & RT_FLAG_SCREEN_TRACE) != 0u;
     tr.useBVH = (params.flags & RT_FLAG_RAY_TRACE) != 0u;
     tr.screen.maxDistance = min(params.maxDistance, 50.0f);
@@ -148,7 +157,10 @@ kernel void refl_trace(depth2d<float, access::read> depth [[texture(0)]],
     tr.screen.minHitDistance = 2.0f * lin * rt_pixel_angle(frame);
     // Rough lobes blur the far field anyway: shorter rays, then the cache.
     bool mirror = roughness < REFL_MIRROR_ROUGHNESS;
-    tr.maxDistance = mirror ? params.maxDistance : mix(params.maxDistance, 20.0f, saturate(roughness / maxRoughness));
+    // The far city is sprites (not in the BVH), so long rays only find terrain:
+    // mirrors stop at REFL_MIRROR_RAY_LENGTH, rough lobes sooner, then cache or sky.
+    tr.maxDistance = mirror ? min(params.maxDistance, REFL_MIRROR_RAY_LENGTH)
+                            : mix(REFL_MIRROR_RAY_LENGTH, 20.0f, saturate(roughness / maxRoughness));
     tr.farIsSky = mirror;
 
     float3 origin = P + N * (0.005f + 0.001f * lin);

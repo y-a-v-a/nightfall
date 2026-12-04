@@ -19,6 +19,7 @@
 
 #include "HitLighting.h"
 #include "ScreenTrace.h"
+#include "Fog.h"
 
 #define RT_SOURCE_SCREEN    0u   // answered from last frame's image
 #define RT_SOURCE_BVH       1u   // BVH hit, lit by rt_shade_hit
@@ -32,7 +33,10 @@ struct RTHybridTrace {
     texture2d<float> gNormal;        // gbufferNormal (screen-hit validity)
     texture2d<float> gEmissive;      // gbufferEmissive (screen-hit emission rules)
     texture2d<float> velocity;
-    texture2d<float> colorHistory;   // sceneColorHistory
+    texture2d<float> colorHistory;   // sceneColorHistory: last frame's resolved image, before
+                                     // exposure but after volumetric fog (and glass)
+    texture3d<float> fogVolume;      // last frame's near fog (not yet overwritten when we run)
+    bool unfog;                      // remove last frame's fog from screen hits
     bool useScreen;                  // also requires a valid colour history
     bool useBVH;
     RTScreenTraceParams screen;
@@ -67,6 +71,14 @@ inline RTHybridResult rt_trace_hybrid(constant NFSceneResources& scene, RTLighti
                 float2 prevUV = r.uv - t.velocity.read(hp).xy;
                 if (all(prevUV > 0.0f) && all(prevUV < 1.0f)) {
                     float3 c = t.colorHistory.sample(nf_linear_clamp, prevUV, level(0)).rgb;
+                    if (t.unfog) {
+                        // The history was fogged along last frame's camera ray: undo
+                        // color = surface * T + S to get the light leaving the surface.
+                        float3 hitP = origin + dir * r.distance;
+                        float prevLin = -(frame.prevView * float4(hitP, 1.0f)).z;
+                        float4 f = nf_sample_fog(t.fogVolume, prevUV, prevLin, scene.uniforms->fogAlbedo.w);
+                        c = max(c - f.rgb, 0.0f) / max(f.a, 0.05f);
+                    }
                     float3 e = t.gEmissive.read(hp).rgb;
                     if (any(e > 0.0f)) {
                         float3 hitP = origin + dir * r.distance;
@@ -87,8 +99,9 @@ inline RTHybridResult rt_trace_hybrid(constant NFSceneResources& scene, RTLighti
     }
 
     if (t.useBVH) {
-        float3 T;
-        NFRayHit h = rt_trace_scene(scene, origin, dir, tStart, t.maxDistance, T);
+        float3 T = 1.0f;
+        NFRayHit h = ctx.hasGlass ? rt_trace_scene(scene, origin, dir, tStart, t.maxDistance, T)
+                                  : rt_trace_opaque(scene, origin, dir, tStart, t.maxDistance);
         if (!h.hit) {
             if (!t.farIsSky) {
                 res.radiance = T;      // transmittance through glass, for the caller's fallback
