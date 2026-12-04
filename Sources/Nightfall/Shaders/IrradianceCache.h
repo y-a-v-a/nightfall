@@ -96,11 +96,11 @@ inline bool rt_cache_gather(device const RTCacheProbe* probes, device const half
         if ((p.coord.w & 0x0F) != RT_PROBE_VALID || any(p.coord.xyz != coord)) continue;
         float3 probePos = float3(coord) * s;
         float3 tri = select(1.0f - f, f, o != 0);
-        float w = tri.x * tri.y * tri.z;
-        // Back-face weight: probes behind the surface plane barely count.
+        // Visibility part of the weight (back face, distance map); the
+        // trilinear part is applied after the crush below.
         float3 toProbe = normalize(probePos - P);
         float wb = (dot(toProbe, N) + 1.0f) * 0.5f;
-        w *= wb * wb + 0.02f;
+        float w = wb * wb + 0.02f;
         // Chebyshev visibility from the probe's distance map: is the point
         // farther from the probe than what the probe sees in that direction?
         float3 fromProbe = Pb - probePos;
@@ -114,9 +114,13 @@ inline bool rt_cache_gather(device const RTCacheProbe* probes, device const half
             float cheb = var / (var + dd * dd);
             w *= cheb * cheb * cheb;
         }
-        // Crush tiny weights (DDGI) so far-off leaking probes vanish.
+        // Crush tiny visibility weights (DDGI) so leaking probes vanish. Only
+        // the visibility part: crushing the trilinear part too made the lookup
+        // nearly nearest-probe, which showed as 0.5 m blocks on every wall and
+        // in rough reflections.
         const float crush = 0.2f;
         if (w < crush) w *= (w * w) / (crush * crush);
+        w *= tri.x * tri.y * tri.z;
         out.r += p.shR * w; out.g += p.shG * w; out.b += p.shB * w;
         out.weight += w;
     }

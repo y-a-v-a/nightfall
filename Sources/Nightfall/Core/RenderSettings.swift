@@ -6,6 +6,9 @@ import simd
 public struct RenderSettings: Equatable, Sendable {
     public enum Quality: String, CaseIterable, Sendable {
         case low, medium, high, ultra
+        /// Stills (headless renders): not time-bound. GI on every pixel with
+        /// more rays, full-resolution reflections, long accumulation.
+        case film
     }
 
     public struct Shadows: Equatable, Sendable {
@@ -37,6 +40,8 @@ public struct RenderSettings: Equatable, Sendable {
         /// Share of pixels that trace a ray each frame (see GITraceFraction).
         public var traceFraction: GITraceFraction = .quarter
         public var raysPerPixel = 1
+        /// Longest temporal history of the GI filter (frames). Film uses more.
+        public var maxHistory = 32
         /// World-space irradiance cache (camera-centred SH clipmap) for further bounces.
         public var irradianceCache = true
         public var denoise = true
@@ -48,6 +53,9 @@ public struct RenderSettings: Equatable, Sendable {
         public var rayTraced = true
         /// Trace a quarter of the pixels (2x2 blocks, rotating), then upsample.
         public var halfResolution = true
+        /// Trace one pixel in 16 (4x4 blocks). Wins over `halfResolution`.
+        /// Used by the real-time tier on GPUs without hardware ray tracing.
+        public var quarterResolution = false
         /// Above this roughness, reflections fall back to the GI / probe term.
         public var maxRoughness: Float = 0.6
         public var denoise = true
@@ -316,6 +324,29 @@ public struct RenderSettings: Equatable, Sendable {
 
     public init() {}
 
+    /// The settings to use on this device. Presets assume hardware ray tracing
+    /// (the article's settings: GI on 1/4 of the pixels, half-resolution
+    /// reflections). On GPUs that trace rays in software (before Apple9: M1, M2,
+    /// A16 and older) the real-time presets trace 1/16 of the pixels for GI and
+    /// reflections at quarter resolution; the denoiser uses the irradiance cache
+    /// as the smooth base, so the sparse rays only add contact detail. `film` is
+    /// the same everywhere: it is for stills and is not time-bound.
+    public static func recommended(for capabilities: Capabilities, quality: Quality) -> RenderSettings {
+        var s = preset(quality)
+        guard !capabilities.hasHardwareRayTracing else { return s }
+        switch quality {
+        case .medium, .high:
+            s.gi.traceFraction = .sixteenth
+            s.reflections.quarterResolution = true
+        case .ultra:
+            s.gi.traceFraction = .quarter
+            s.reflections.halfResolution = true
+        case .low, .film:
+            break
+        }
+        return s
+    }
+
     public static func preset(_ quality: Quality) -> RenderSettings {
         var s = RenderSettings()
         s.quality = quality
@@ -363,7 +394,7 @@ public struct RenderSettings: Equatable, Sendable {
             s.skin.samples = 9
         case .high:
             break
-        case .ultra:
+        case .ultra, .film:
             s.shadows.localUpdatesPerFrame = 16
             s.gi.traceFraction = .half
             s.reflections.halfResolution = false
@@ -376,6 +407,13 @@ public struct RenderSettings: Equatable, Sendable {
             s.water.reflectionSteps = 64
             s.transparents.reflectionSteps = 56
             s.skin.samples = 15
+        }
+        if quality == .film {
+            // Stills: every pixel traces two GI rays, long histories, full resolution.
+            s.gi.traceFraction = .full
+            s.gi.raysPerPixel = 2
+            s.gi.maxHistory = 128
+            s.upscaling.renderScale = 1
         }
         return s
     }

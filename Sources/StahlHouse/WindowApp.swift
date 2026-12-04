@@ -91,7 +91,8 @@ final class ViewController: NSObject, MTKViewDelegate {
     init(context: RenderContext, options: Options) throws {
         self.context = context
         scene = try provider.makeScene()
-        renderer = try Renderer(context: context, settings: .preset(options.preset))
+        renderer = try Renderer(context: context,
+                                settings: .recommended(for: context.capabilities, quality: options.preset ?? .high))
         renderer.debugView = options.view
         camera = namedCamera(options.camera)
         super.init()
@@ -169,10 +170,10 @@ final class ViewController: NSObject, MTKViewDelegate {
         case "p": screenshotRequested = true
         case "t": print(renderer.timings.table)
         case "r": resetCamera()
-        case "1": renderer.settings = .preset(.low)
-        case "2": renderer.settings = .preset(.medium)
-        case "3": renderer.settings = .preset(.high)
-        case "4": renderer.settings = .preset(.ultra)
+        case "1": renderer.settings = .recommended(for: context.capabilities, quality: .low)
+        case "2": renderer.settings = .recommended(for: context.capabilities, quality: .medium)
+        case "3": renderer.settings = .recommended(for: context.capabilities, quality: .high)
+        case "4": renderer.settings = .recommended(for: context.capabilities, quality: .ultra)
         default: pressed.insert(key)
         }
     }
