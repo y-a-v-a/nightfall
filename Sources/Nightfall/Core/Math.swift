@@ -287,20 +287,13 @@ public extension Float {
 public enum ColorMath {
     /// Approximate linear sRGB colour of a black body (Kelvin), normalised so max channel = 1.
     public static func blackbody(kelvin: Float) -> SIMD3<Float> {
-        // Tanner Helland's fit, converted to linear.
-        let t = kelvin / 100
-        var r: Float, g: Float, b: Float
-        if t <= 66 {
-            r = 255
-            g = 99.4708025861 * log(t) - 161.1195681661
-            b = t <= 19 ? 0 : 138.5177312231 * log(t - 10) - 305.0447927307
-        } else {
-            r = 329.698727446 * pow(t - 60, -0.1332047592)
-            g = 288.1221695283 * pow(t - 60, -0.0755148492)
-            b = 255
-        }
-        let srgb = simd_clamp(SIMD3(r, g, b) / 255, SIMD3(repeating: 0), SIMD3(repeating: 1))
-        let lin = SIMD3(srgbToLinear(srgb.x), srgbToLinear(srgb.y), srgbToLinear(srgb.z))
+        // The CIE Planckian locus (the same curve white balance uses), turned into
+        // linear Rec.709. A lamp of K kelvin is then exactly neutral under a white
+        // balance of K. (The Tanner Helland fit used before was 6–8 % short of green
+        // at 2700–4000 K, so warm lamps turned magenta after white balance.)
+        let xy = ColorGrading.planckianXY(kelvin: kelvin)
+        let xyz = SIMD3(xy.x / xy.y, 1, (1 - xy.x - xy.y) / xy.y)
+        let lin = simd_max(ColorGrading.xyzToRGB * xyz, SIMD3(repeating: 0))
         return lin / Swift.max(lin.max(), 1e-6)
     }
 

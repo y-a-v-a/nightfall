@@ -120,6 +120,9 @@ public final class Visibility {
     public var frustum = Frustum(viewProjection: matrix_identity_float4x4)
     public var visibleInstanceCount = 0
     public var culledInstanceCount = 0
+    /// Mirror planes chosen for this frame (flat glass covering most of the screen), for the mirrored
+    /// city lights. Empty when `settings.distantLights.mirrors` is off.
+    public var planarMirrors: [PlanarMirrors.Selection] = []
 
     public init() {}
 }

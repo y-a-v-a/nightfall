@@ -36,7 +36,8 @@
 
 // Keep in sync with TransparentPass.swift (TransparentParams).
 struct TransparentParams {
-    float4 settings;   // unused (kept for layout)
+    float4 settings;   // x = 1 when fw.mirrorRaw holds this frame's mirror mask (PlanarMirrors.h),
+                       // y = roughest glass that counts as a mirror, zw unused
     float4 misc;       // x frame index, y largest copy mip, z pixel angle (rad), w 1 when ForwardReflections ran
 };
 
@@ -122,6 +123,7 @@ fragment GlassOut transparent_fragment(GlassVaryings in [[stage_in]],
                                        depth2d<float, access::read> frontDepth [[texture(6)]],
                                        texture2d<float> reflAccum [[texture(7)]],
                                        texture2d<float> reflGuide [[texture(8)]],
+                                       texture2d<float> mirrorRaw [[texture(9)]],
                                        constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                                        constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
     constant NFSceneUniforms& su = *scene.uniforms;
@@ -146,9 +148,18 @@ fragment GlassOut transparent_fragment(GlassVaryings in [[stage_in]],
         // pixel's own mirror direction and rebuilt as sharp points (ForwardPanorama.h), because a
         // flat pane is a mirror: clean glass shows faint, sharp reflections of the lights only.
         float4 t = fw_front_reflection(reflAccum, reflGuide, in.position.xy, paneDepth, frame.invRenderSize);
-        float3 lights = fw_distant_light_mirror(panorama, Rdir, fw_pixel_angle(frame));
+        // A pane in one of this frame's mirror planes: DistantLightsPass draws each city light here as an
+        // exact mirrored point (weighted by the same reflectance and miss fraction), so leave them out.
+        bool mirrored = p.settings.x > 0.0f && mirrorRaw.read(uint2(in.position.xy)).g > 0.5f;
+        float3 lights = mirrored ? float3(0.0f) : fw_distant_light_mirror(panorama, Rdir, fw_pixel_angle(frame));
         reflected = t.w >= 0.0f ? t.rgb + lights * fw_front_miss_fraction(t.w)
                                 : nf_sample_sky(skyViewLUT, Rdir) + lights;
+    } else if (p.settings.x > 0.0f && roughness <= p.settings.y) {
+        // A smooth pane behind the front one (seen through it). Its mirror image of the city is second
+        // order: it is seen through another pane, and it mostly looks back into the lit room, which the
+        // panorama cannot see blocking it (it drew the city there as soft blobs). The mirrored lights
+        // stand for the front pane only, so leave the city out here and keep the sky.
+        reflected = nf_sample_sky(skyViewLUT, Rdir);
     } else {
         reflected = fw_sky_radiance(skyViewLUT, panorama, Rdir);
     }

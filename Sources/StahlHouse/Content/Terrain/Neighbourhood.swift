@@ -14,7 +14,11 @@ import simd
 ///   - 100 W HPS (9,500 lm, sodium era): ~1,200 cd. 1960: 2,500 lm incandescent
 ///     (~250 cd) or 175 W mercury (7,000 lm, ~700 cd).
 ///   - Porch / garden light, 60 W-equivalent (800 lm) in a lantern: ~60 cd.
-///   - Lit window seen from outside: 20–45 nits (a lit room through clear glass).
+///   - Lit window seen from outside: 3–15 nits typical, a few up to ~25. A living
+///     room lit to 50–100 lux with walls of reflectance ~0.5 is 8–16 nits; seen
+///     through glass, from an angle, past furniture and curtains, less. The
+///     materials give the mean (6–10 nits); nf_procedural_windows spreads each
+///     window over 0.2–2x and gives it its own bulb colour and curtains.
 ///   - Headlight low beam: ~1,000 lm per lamp, but the hot spot points down the road;
 ///     seen obliquely from above ~150–400 cd. Tail light ~10–25 cd (red).
 ///   - Lit pool: ~10 nits turquoise (two 300 W pool lamps under ~30 m² of water).
@@ -48,9 +52,9 @@ enum Neighbourhood {
                 return scene.add(m)
             }
             windows = [
-                windowMaterial("hills.windows.warm", kelvin: 2700, nits: 32, lit: 0.34, seed: 11),
-                windowMaterial("hills.windows.soft", kelvin: 3000, nits: 45, lit: 0.22, seed: 23),
-                windowMaterial("hills.windows.cool", kelvin: era == .shulman1960 ? 3200 : 4300, nits: 22, lit: 0.12, seed: 37),
+                windowMaterial("hills.windows.warm", kelvin: 2700, nits: 8, lit: 0.34, seed: 11),
+                windowMaterial("hills.windows.soft", kelvin: 3000, nits: 10, lit: 0.22, seed: 23),
+                windowMaterial("hills.windows.cool", kelvin: era == .shulman1960 ? 3200 : 3600, nits: 6, lit: 0.12, seed: 37),
             ]
             roofGravel = scene.add(Material(name: "hills.roof.gravel", baseColor: SIMD3(0.20, 0.19, 0.18), roughness: 0.95))
             roofTile = scene.add(Material(name: "hills.roof.tile", baseColor: SIMD3(0.20, 0.075, 0.045), roughness: 0.8))
@@ -426,10 +430,11 @@ enum Neighbourhood {
             result.distantLights.append(DistantLight(position: pp, color: era == .led && rng.chance(0.3) ? Photometry.warm3000 : Photometry.incandescent2700,
                                                      intensity: rng.range(35, 80), size: 0.12, flickerSeed: rng.unit()))
         }
-        // The lit windows' total, for the emission map: ~30 nits over ~25 % of the facade area.
+        // The lit windows' total, for the emission map: ~8 nits over ~12 % of the facade area
+        // (a quarter of the windows lit, glass about half of each cell).
         let facade = 2 * (size.x + size.y) * height
         result.emissionOnlyLights.append(DistantLight(position: world + SIMD3(0, floorY + 1.5, 0), color: Photometry.incandescent2700,
-                                                      intensity: 30 * facade * 0.25 * 0.5, size: 5))
+                                                      intensity: 8 * facade * 0.25 * 0.5, size: 5))
 
         // A garden tree.
         if rng.chance(0.7) {

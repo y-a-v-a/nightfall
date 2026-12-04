@@ -145,6 +145,24 @@ slivers. A tile-based GPU pays a lot for that: about 10 ms in the water pass
 and the forward-reflection pre-pass. Such planes are now drawn flat; the
 waves stay in the pixel shader's normals, so the picture is the same.
 
+**Mirrored city lights in flat glass.** `DistantLightsPass` draws the city a
+second time across each mirror plane (up to 4), and `ForwardReflectionsPass`
+writes the mirror mask they are weighted by. Whole-frame A/B in one binary
+(`--set dlMirrors=0` against `1`, `high`, 2560×1440, dynamic resolution off,
+5 alternating runs of 150 frames, medians): shulman 31.28 → 31.70 ms (+0.42),
+pool 32.25 → 32.40 ms (+0.15), interior 32.57 → 32.94 ms (+0.37). Three things
+got it there from a first version that cost about 2 ms on interior:
+
+- The mirrored lights are listed one per entry, not in the view's chunks of
+  32 per tile. A far tile keeps only 1–3 lights and is seen in up to four
+  mirrors, so the chunks ran 1.26 M vertices for 134 k lights on interior.
+- The real-time tiers draw mirrored lights at a quarter of the view's density
+  (`distantLights.mirrorDensity`, 0.25; `film` uses 1). The thinning keeps the
+  energy, and a reflection is only 5–10 % as bright as the view.
+- The mask's resolve stops at once where none of its four samples is a
+  mirror, reads its 4×4 neighbourhood with gathers, and the raw mask no longer
+  samples the fog (the haze comes from the mirrored path).
+
 ## Things tried and not kept
 
 | Idea | Result |

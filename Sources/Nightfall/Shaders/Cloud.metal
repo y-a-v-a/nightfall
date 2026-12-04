@@ -25,8 +25,10 @@ constexpr sampler cloud_repeat(filter::linear, mip_filter::linear, address::repe
 #define CLOUD_MAX_DISTANCE 60000.0f
 // Scale on the city light reflected by the cloud base (1 = the two-stream
 // reflectance alone). Above 1 to stand in for the light that bounces between
-// the deck and the lit ground, and for the low cloud seen at a slant.
-#define CLOUD_CITY_GAIN 4.0f
+// the deck and the lit ground, and for the low cloud seen at a slant. Raised
+// from 4 to 5 for look, not physics: the lit deck should read a little more
+// clearly over the city (it still stays well below the city's lights).
+#define CLOUD_CITY_GAIN 5.0f
 
 struct CloudTraceParams {
     float4 sizes;      // xy trace size, zw render size
@@ -138,6 +140,41 @@ inline float cloud_density(float3 p, float y, constant AtmosphereParams& a, Clou
 
 inline float cloud_phase(float cosTheta) {
     return mix(atmo_hg_phase(cosTheta, 0.8f), atmo_hg_phase(cosTheta, -0.25f), 0.3f);
+}
+
+// The glow of the air between the camera and a cloud: the city light under each point
+// (and the moon), scattered towards the camera. Same terms as the sky-view LUT
+// (Sky.metal), but only over this stretch. The sky's own radiance in this direction
+// also holds the air above and beyond the cloud, where the city's light is scattered
+// mostly by molecules and so is much bluer than the lamps; the low air in front of a
+// low deck is lit like the haze, in the lamps' own colour.
+static float3 cloud_near_air_glow(texture2d<float> cityPyramid, constant AtmosphereParams& a, float3 dir,
+                                  float distM, float3 moonE, float cosMoon) {
+    float g = a.mieExtinction.w;
+    float hemiM = atmo_hemi_phase_from_below(g, dir.y);
+    float ringM = atmo_ring_phase(g, dir.y);
+    float ringR = atmo_ring_phase_rayleigh(dir.y);
+    float moonR = atmo_rayleigh_phase(cosMoon), moonM = atmo_hg_phase(cosMoon, g);
+    float tKm = distM * 0.001f;
+    float3 L = 0.0f, T = 1.0f;
+    const int steps = 6;
+    for (int i = 0; i < steps; ++i) {
+        // Quadratic spacing, as in the sky LUT: the near air is resolved best.
+        float f0 = float(i) / float(steps), f1 = float(i + 1) / float(steps);
+        float ta = tKm * f0 * f0, tb = tKm * f1 * f1;
+        float dt = tb - ta;
+        float3 p = a.camera.xyz + dir * (0.5f * (ta + tb) * 1000.0f);
+        AtmoMedium m = atmo_medium(a, atmo_altitude_km(a, p.y));
+        AtmoCityLight city = atmo_city_light(cityPyramid, a, p);
+        float3 S = city.up * (m.scatterR * 0.5f + m.scatterM * hemiM)
+                 + city.side * (m.scatterR * ringR + m.scatterM * ringM)
+                 + moonE * (m.scatterR * moonR + m.scatterM * moonM);
+        float3 ext = max(m.extinction, 1e-7f);
+        float3 sampleT = exp(-ext * dt);
+        L += T * (S - S * sampleT) / ext;
+        T *= sampleT;
+    }
+    return L;
 }
 
 kernel void cloud_trace(depth2d<float, access::read> depth [[texture(0)]],
@@ -297,12 +334,15 @@ kernel void cloud_trace(depth2d<float, access::read> depth [[texture(0)]],
             cloudDist = wSum > 1e-4f ? wDist / wSum : t0;
             float Tc = T.g;
             // Aerial perspective between the camera and the cloud: the air in
-            // front still glows (approximated by the sky radiance) and dims the cloud.
+            // front dims the cloud and glows. With a city map the glow is worked
+            // out over just this stretch (cloud_near_air_glow); without one it is
+            // approximated by the sky radiance.
             float camAltKm = a.camera.w;
             float3 tauAir = atmo_segment_optical_depth(a, camAltKm, dir.y, cloudDist * 0.001f);
             float3 Tair = exp(-tauAir);
-            float3 sky = nf_sample_sky(skyView, dir);
-            L = L * Tair + sky * (1.0f - Tair) * (1.0f - Tc);
+            float3 glow = a.city.w > 0.0f ? cloud_near_air_glow(cityPyramid, a, dir, cloudDist, moonE, cosMoon)
+                                          : nf_sample_sky(skyView, dir) * (1.0f - Tair);
+            L = L * Tair + glow * (1.0f - Tc);
             result = float4(L, Tc);
         }
     }

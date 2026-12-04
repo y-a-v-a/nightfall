@@ -33,22 +33,89 @@ struct NFSurface {
     uint shadingModel;
 };
 
+// Shifts a lamp colour along the black-body line by `dMired` (1/K, warmer when
+// positive) and keeps its luminance. Wien's approximation: a black body's
+// radiance at wavelength λ goes as exp(-c2 / (λ T)), so changing 1/T by d
+// multiplies each channel by exp(-c2/λ · d). The constants are c2 = 1.4388e-2 m·K
+// over rough effective wavelengths of the linear Rec.709 primaries (600, 550, 465 nm).
+inline float3 nf_shift_mired(float3 color, float dMired) {
+    float3 tinted = color * exp(-float3(23980.0f, 26160.0f, 30940.0f) * dMired);
+    return tinted * (nf_luminance(color) / max(nf_luminance(tinted), 1e-6f));
+}
+
 // Procedural lit windows on facades (Material.proceduralWindows).
-// uv is in metres. Returns emitted luminance and darkens the frame/glass in albedo.
+// uv is in metres (v up). Returns emitted luminance and darkens the frame/glass in albedo.
+//
+// Which windows are lit depends only on the cell's hash, as before. Each lit
+// window is then its own room:
+//   - brightness spread evenly in log between 0.2x and 2x (rooms differ in lamps,
+//     wall colour and how deep the room is),
+//   - colour moved along the black-body line by up to ±55 mired around the
+//     material's colour (a 2700 K material gives 2400–3100 K bulbs),
+//   - an open room is brighter at the top (the lit ceiling) and darker near the
+//     frame (the window reveal), and some show a lamp as a soft bright spot;
+//   - about a fifth have the curtains closed (dim, uniform, warmer) and some have
+//     them half drawn,
+//   - about one in twenty is lit only by a TV: dim and blue.
+// The factors are scaled so that the average lit window still has the
+// material's luminance (`windowEmission`, nits).
 inline float3 nf_procedural_windows(NFMaterial m, float2 uv, thread float3& albedo, thread float& roughness) {
     float2 cells = uv * m.windowParams.xy;
     float2 cell = floor(cells);
     float2 f = fract(cells);
     float frame = m.windowEmission.w * 0.5f;
-    bool inWindow = all(f > frame) && all(f < 1.0f - frame);
+    float2 q = (f - frame) / max(1.0f - 2.0f * frame, 1e-3f);   // 0..1 across the glass
+    bool inWindow = all(q > 0.0f) && all(q < 1.0f);
     if (!inWindow) return float3(0.0f);
     uint h = nf_hash(uint3(uint(int(cell.x) + 65536), uint(int(cell.y) + 65536), uint(m.windowParams.w * 977.0f)));
     float r = float(h & 0xFFFFu) / 65535.0f;
     albedo *= 0.25f;
     roughness = 0.05f;
     if (r > m.windowParams.z) return float3(0.0f);
-    float variation = 0.5f + float((h >> 16) & 0xFFu) / 255.0f;
-    return m.windowEmission.rgb * variation;
+
+    uint h2 = nf_hash(uint3(h, 0x51EDu, 0x2701u));
+    float uBright = float((h >> 16) & 0xFFu) / 255.0f;
+    float uColour = float(h2 & 0xFFu) / 255.0f;
+    float uKind = float((h2 >> 8) & 0xFFu) / 255.0f;
+    float uA = float((h2 >> 16) & 0xFFu) / 255.0f;
+    float uB = float(h2 >> 24) / 255.0f;
+
+    // Log-uniform on [0.2, 2]: mean (2 - 0.2) / ln 10 = 0.78.
+    float brightness = exp2(mix(-2.3219f, 1.0f, uBright));
+    float dMired = (uColour - 0.5f) * 110e-6f;
+    float shape;
+    float3 tint = float3(1.0f);
+    // An open room: ceiling-bright gradient times the reveal's falloff at the frame.
+    float edge = min(min(q.x, 1.0f - q.x), min(q.y, 1.0f - q.y));
+    float room = mix(0.7f, 1.25f, q.y) * mix(0.6f, 1.0f, smoothstep(0.0f, 0.18f, edge));
+    if (uKind < 0.05f) {
+        // TV: a dim cold flicker-free glow, a little brighter low in the room.
+        brightness *= 0.35f;
+        dMired = -150e-6f;
+        tint = float3(0.85f, 0.95f, 1.25f);
+        shape = mix(1.15f, 0.85f, q.y);
+    } else if (uKind < 0.27f) {
+        // Curtains closed: light through fabric, even and warmer.
+        shape = 0.45f * mix(0.8f, 1.0f, smoothstep(0.0f, 0.1f, edge));
+        dMired += 40e-6f;
+    } else if (uKind < 0.41f) {
+        // Curtain drawn over part of the window, from one side.
+        float split = mix(0.3f, 0.6f, uA);
+        float x = uB < 0.5f ? q.x : 1.0f - q.x;
+        shape = x < split ? 0.45f : room;
+    } else {
+        shape = room;
+        if (uB > 0.6f) {
+            // A lamp in view: a soft spot low in the room.
+            float2 lamp = float2(mix(0.2f, 0.8f, uA), mix(0.15f, 0.5f, uB));
+            float2 d = q - lamp;
+            shape += 0.8f * exp(-dot(d, d) / 0.02f);
+        }
+    }
+    // Mean of brightness x shape over all lit windows: 0.78 from the spread times
+    // 0.72 for the mix of rooms above (Monte Carlo; 0.563).
+    float3 color = nf_shift_mired(m.windowEmission.rgb, dMired) * tint;
+    return color * (brightness * shape / 0.563f);
 }
 
 // Evaluates a material. `vertexColor` multiplies base colour. Pass lod < 0 to

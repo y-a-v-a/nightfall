@@ -26,6 +26,21 @@ public final class Scene {
     public var distantLights: [DistantLight] = [] { didSet { revision &+= 1 } }
     public var waterSurfaces: [WaterSurface] = [] { didSet { revision &+= 1 } }
     public var environment = Environment()
+    /// Flat, smooth glass that DistantLightsPass may draw the city lights mirrored in (sharp reflections).
+    /// nil (the default): found automatically from the static glass instances (`PlanarMirrors.find`), once
+    /// per revision. Set a list to choose the planes yourself, or [] to turn mirrored lights off for this
+    /// scene. Changing it needs no re-upload.
+    public var planarMirrors: [PlanarMirror]?
+    private var automaticMirrors: (revision: Int, mirrors: [PlanarMirror])?
+
+    /// `planarMirrors`, or the automatic list when it is nil.
+    public var resolvedPlanarMirrors: [PlanarMirror] {
+        if let planarMirrors { return planarMirrors }
+        if let cached = automaticMirrors, cached.revision == revision { return cached.mirrors }
+        let found = PlanarMirrors.find(in: self)
+        automaticMirrors = (revision, found)
+        return found
+    }
 
     /// Incremented by every structural change.
     public private(set) var revision: Int = 0

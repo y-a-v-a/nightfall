@@ -20,7 +20,7 @@ import Nightfall
 // edr, headroom, passTiming (0 = one command buffer per frame, for honest totals).
 // Feature switches of the other groups (1/0): shadows, pcss, contactShadows, halfResShadows, gi, ignoreFlicker, reflections, fog, fogGrid (WxHxD), farFog, fogRTShadows,
 // clouds, distantLights, dlHalo (distant-light halo strength, a number), dlDensity (lights per output pixel),
-// dlFootprint (smallest light width, output px), dlAureole (haze glow multiplier), panorama, water, glass, skin,
+// dlFootprint (smallest light width, output px), dlAureole (haze glow multiplier), panorama, dlMirrors (mirrored city lights in flat glass), dlMirrorDensity (their density relative to the view), water, glass, skin,
 // waterRT, caustics (1/0) and waterSSR (screen-space reflection steps, a number).
 
 /// Names of the flags main.swift should collect (each takes one value).
@@ -136,6 +136,8 @@ private func applySetting(_ name: String, _ v: String, _ s: inout RenderSettings
     case "distantLights": s.distantLights.enabled = b()
     case "dlHalo": s.distantLights.haloStrength = f()
     case "panorama": s.distantLights.panorama = b()
+    case "dlMirrors": s.distantLights.mirrors = b()
+    case "dlMirrorDensity": s.distantLights.mirrorDensity = f()
     case "dlDensity": s.distantLights.maxLightsPerPixel = f()
     case "dlFootprint": s.distantLights.minFootprintPixels = f()
     case "dlAureole": s.distantLights.aureole = f()

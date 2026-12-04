@@ -45,6 +45,9 @@ public final class ForwardReflectionsPass: RenderPass {
     static let accumPrevKey: TextureKey = "fw.reflAccumPrev"
     static let countKey: TextureKey = "fw.reflCount"
     static let countPrevKey: TextureKey = "fw.reflCountPrev"
+    /// This frame's mirror mask at the jittered pixels (rg16Float: value, plane id). TransparentPass reads it.
+    static let mirrorRawKey: TextureKey = "fw.mirrorRaw"
+    static let mirrorHistoryKey: TextureKey = "fw.mirrorMaskPrev"
 
     /// Trace only where the reflection adds at least this much to the exposed
     /// image (1 = display white): about 1/300 of white, under one 8-bit step.
@@ -60,6 +63,8 @@ public final class ForwardReflectionsPass: RenderPass {
     private let depthState: MTLDepthStencilState
     private let trace: ComputeKernel
     private let temporal: ComputeKernel
+    private let mirrorRaw: ComputeKernel
+    private let mirrorResolve: ComputeKernel
     /// The water's ripple texture. Filled here, first thing each frame, because the
     /// pre-pass below already needs the water's normals; WaterPass reads it later.
     private let ripples: WaterRipples
@@ -89,6 +94,8 @@ public final class ForwardReflectionsPass: RenderPass {
         depthState = state
         trace = try ComputeKernel(context, file: "ForwardReflections.metal", function: "fwr_trace")
         temporal = try ComputeKernel(context, file: "ForwardReflections.metal", function: "fwr_temporal")
+        mirrorRaw = try ComputeKernel(context, file: "MirrorMask.metal", function: "fwr_mirror_raw")
+        mirrorResolve = try ComputeKernel(context, file: "MirrorMask.metal", function: "fwr_mirror_resolve")
         ripples = try WaterRipples(context: context)
     }
 
@@ -111,6 +118,8 @@ public final class ForwardReflectionsPass: RenderPass {
         try resources.register(Self.guideKey, TextureSpec(.rg32Float, reduced))   // linear depth, roughness
         try resources.registerHistory(Self.accumKey, history: Self.accumPrevKey, TextureSpec(.rgba16Float, reduced))
         try resources.registerHistory(Self.countKey, history: Self.countPrevKey, TextureSpec(.r16Float, reduced))
+        try resources.register(Self.mirrorRawKey, TextureSpec(.rg16Float))
+        try resources.registerHistory(.mirrorMask, history: Self.mirrorHistoryKey, TextureSpec(.rg16Float))
         try WaterRipples.register(resources)
     }
 
@@ -119,6 +128,7 @@ public final class ForwardReflectionsPass: RenderPass {
         if Self.hasWater(frame) { try ripples.update(frame: frame) }
         try drawFront(frame: frame)
         try traceAndAccumulate(frame: frame)
+        try writeMirrorMask(frame: frame)
     }
 
     /// Nothing reads this pass's output while it is idle; its history goes stale.
@@ -126,7 +136,56 @@ public final class ForwardReflectionsPass: RenderPass {
     public func writeNeutral(frame: FrameContext) throws {
         frame.resources.discardHistory(Self.accumKey)
         frame.resources.discardHistory(Self.countKey)
+        frame.resources.discardHistory(.mirrorMask)
         if Self.hasWater(frame) { try ripples.update(frame: frame) }
+    }
+
+    /// Whether this frame's `mirrorMask` and `fw.mirrorRaw` were written (otherwise they are stale).
+    static func hasMirrorMask(_ frame: FrameContext) -> Bool {
+        isActive(frame) && !frame.visibility.planarMirrors.isEmpty
+    }
+
+    /// The chosen mirror planes in their GPU layout (`NFMirrorPlanes`, PlanarMirrors.h).
+    static func mirrorPlanes(_ frame: FrameContext) -> PlanarMirrorsGPU {
+        var g = PlanarMirrorsGPU()
+        let chosen = frame.visibility.planarMirrors.prefix(PlanarMirrors.maxPlanes)
+        g.count = SIMD4(UInt32(chosen.count), 0, 0, 0)
+        withUnsafeMutableBytes(of: &g.planes) { raw in
+            let planes = raw.bindMemory(to: PlanarMirrorGPU.self)
+            for (i, s) in chosen.enumerated() {
+                planes[i] = PlanarMirrorGPU(plane: s.plane, boundsMin: SIMD4(s.bounds.min, Float(s.id)),
+                                            boundsMax: SIMD4(s.bounds.max, 0))
+            }
+        }
+        return g
+    }
+
+    /// The mirror mask (PlanarMirrors.h): this frame's raw mask at the jittered pixels, then the
+    /// un-jittered, temporally resolved `mirrorMask` that DistantLightsPass draws the mirrored lights with.
+    private func writeMirrorMask(frame: FrameContext) throws {
+        let r = frame.resources
+        guard Self.hasMirrorMask(frame) else {
+            r.discardHistory(.mirrorMask)
+            return
+        }
+        let raw = r.texture(Self.mirrorRawKey)
+        let mask = r.texture(.mirrorMask)
+        var p = MirrorMaskParams()
+        p.maxRoughness = PlanarMirrors.maxRoughness + 0.005
+        p.historyWeight = Self.historyWeight
+        p.historyValid = r.isHistoryValid(.mirrorMask) && !frame.historyInvalid ? 1 : 0
+        let params = p
+        let planes = Self.mirrorPlanes(frame)
+        try mirrorRaw.dispatch(frame, width: raw.width, height: raw.height, label: "mirrorRaw") { enc in
+            enc.setTextures([r.texture(Self.frontKey), r.texture(Self.frontDepthKey), r.texture(Self.accumKey),
+                             r.texture(Self.guideKey), raw], startingAt: 0)
+            enc.setValue(params, index: NFBufferIndex.pass)
+            enc.setValue(planes, index: NFBufferIndex.pass + 1)
+        }
+        try mirrorResolve.dispatch(frame, width: mask.width, height: mask.height, label: "mirrorResolve") { enc in
+            enc.setTextures([raw, r.texture(Self.frontDepthKey), r.texture(Self.mirrorHistoryKey), mask], startingAt: 0)
+            enc.setValue(params, index: NFBufferIndex.pass)
+        }
     }
 
     static func hasWater(_ frame: FrameContext) -> Bool {
@@ -235,4 +294,25 @@ struct FWRParams {
     var historyWeight: Float = 0
     var screenSteps: UInt32 = 0
     var block: UInt32 = 2
+}
+
+/// Parameters of MirrorMask.metal (`MirrorMaskParams`).
+struct MirrorMaskParams {
+    var maxRoughness: Float = 0
+    var historyWeight: Float = 0
+    var historyValid: UInt32 = 0
+    var pad: UInt32 = 0
+}
+
+/// `NFMirrorPlane` in PlanarMirrors.h (48 bytes).
+struct PlanarMirrorGPU {
+    var plane = SIMD4<Float>()
+    var boundsMin = SIMD4<Float>()
+    var boundsMax = SIMD4<Float>()
+}
+
+/// `NFMirrorPlanes` in PlanarMirrors.h (16 + 4 × 48 = 208 bytes).
+struct PlanarMirrorsGPU {
+    var count = SIMD4<UInt32>()
+    var planes = (PlanarMirrorGPU(), PlanarMirrorGPU(), PlanarMirrorGPU(), PlanarMirrorGPU())
 }
