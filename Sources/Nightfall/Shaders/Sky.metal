@@ -168,10 +168,9 @@ kernel void sky_view_lut(texture2d<float, access::write> out [[texture(0)]],
     SkyLight sun = { a.sunDir.xyz, a.sunE.rgb };
     bool sunOn = a.sunE.w > 0.0f;
     float g = a.mieExtinction.w;
-    float sheetAlt = atmo_altitude_km(a, a.city.x);
     bool cityOn = a.city.w > 0.0f;
     float hemiM = atmo_hemi_phase_from_below(g, dir.y);
-    float fogCeiling = atmo_fog_ceiling(a);
+    float ringM = atmo_ring_phase(g, dir.y);
 
     float3 L = 0.0f, T = 1.0f;
     // Segment 0: the first 60 km, where the city light lives (32 steps,
@@ -199,16 +198,13 @@ kernel void sky_view_lut(texture2d<float, access::write> out [[texture(0)]],
                 // air and fog between the ground and here, scattered by the
                 // molecules (isotropic-ish) and aerosols (forward-peaked) into
                 // the view ray.
-                float hM = (alt - sheetAlt) * 1000.0f;
+                // The same function the fog uses (Atmosphere.h atmo_city_light):
+                // upward light plus the lamps' sideways light.
                 float2 xz = a.camera.xz + dir.xz * (t * 1000.0f);
-                float3 Lup = atmo_city_upwelling(cityPyramid, a, xz, hM);
-                if (any(Lup > 0.0f)) {
-                    float worldY = (alt - a.planet.z) * 1000.0f;
-                    float tauFog = atmo_fog_vertical_optical_depth(a, a.city.x, clamp(worldY, a.city.x, fogCeiling)) * 1.5f
-                                 * (1.0f - 0.5f * a.fog.w);
-                    float3 tauAir = atmo_vertical_optical_depth(a, sheetAlt, max(alt, sheetAlt)) * 1.5f;
-                    S += Lup * exp(-tauFog - tauAir) * (m.scatterR * 0.5f + m.scatterM * hemiM);
-                }
+                float worldY = (alt - a.planet.z) * 1000.0f;
+                AtmoCityLight city = atmo_city_light(cityPyramid, a, float3(xz.x, worldY, xz.y));
+                S += city.up * (m.scatterR * 0.5f + m.scatterM * hemiM)
+                   + city.side * (m.scatterR * atmo_ring_phase_rayleigh(dir.y) + m.scatterM * ringM);
             }
             float3 ext = max(m.extinction, 1e-7f);
             float3 sampleT = exp(-ext * dt);

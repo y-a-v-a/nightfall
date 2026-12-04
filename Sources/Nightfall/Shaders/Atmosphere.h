@@ -46,6 +46,7 @@ struct AtmosphereParams {
     float4 cloudShape;      // x type (0 stratus .. 1 cumulus), y feature size (m), zw = wind offset (m, world XZ)
     float4 camera;          // xyz camera world position, w = camera altitude above sea level (km)
     float4 misc;            // x time (s), y frame index, z = 1 when a sky-view LUT is valid, w = 0
+    float4 citySide;        // x sideways lamp intensity per m² / map luminance (Environment.cityHorizontalEmission), yzw = 0
 };
 
 #define ATMO_TRANSMITTANCE_W 256
@@ -323,6 +324,73 @@ inline float3 atmo_city_light_at(texture2d<float> pyramid, constant AtmospherePa
     float hKm = max(p.y - a.city.x, 0.0f) * 0.001f;
     float3 tauAir = (a.rayleigh.rgb + a.mieExtinction.rgb * exp(-atmo_altitude_km(a, a.city.x) / a.mie.w)) * hKm * 1.5f;
     return L * exp(-tauFog - tauAir);
+}
+
+// Complete elliptic integral of the second kind, E(m) (Hastings, error < 4e-5).
+inline float atmo_ellip_e(float m) {
+    float m1 = max(1.0f - m, 1e-6f);
+    return 1.0f + m1 * (0.4630151f + 0.1077812f * m1) + m1 * (0.2452727f + 0.0412496f * m1) * log(1.0f / m1);
+}
+
+// Henyey-Greenstein phase (1/sr) for light arriving horizontally from every
+// compass direction equally, seen along a view ray with vertical component
+// dirY. Exact (closed form of the average over azimuth). For g = 0.7 it is
+// 2.2x isotropic for a horizontal view and 0.28x looking straight up, which
+// is why lamp-lit haze glows on the horizon and not overhead.
+inline float atmo_ring_phase(float g, float dirY) {
+    float cosE = sqrt(saturate(1.0f - dirY * dirY));
+    float A = 1.0f + g * g, B = 2.0f * abs(g) * cosE;
+    float m = 2.0f * B / (A + B);
+    return (1.0f - g * g) * NF_INV_PI * 0.25f * 2.0f * atmo_ellip_e(m) / (NF_PI * max(A - B, 1e-4f) * sqrt(A + B));
+}
+
+// Rayleigh phase (1/sr) for light arriving horizontally from every compass
+// direction, seen along a view ray with vertical component dirY.
+inline float atmo_ring_phase_rayleigh(float dirY) {
+    return 3.0f / (16.0f * NF_PI) * (1.0f + 0.5f * saturate(1.0f - dirY * dirY));
+}
+
+// City light arriving at a point in the air, in two parts:
+//   up    radiance (nits) of the city below, seen through the haze and air
+//         between it and the point (what the emission map describes);
+//   side  illuminance (lux) from the lamps all around, arriving almost
+//         horizontally. A lamp field of intensity k·L per m² (k =
+//         citySide.x, L = map luminance) at height h below the point gives
+//         2π·k·L·ln(1 + 0.15/τ), τ being the optical depth of haze and air
+//         between the lamps and the point: the haze both carries the light
+//         (lamps up to h/τ away contribute) and hides it (above a thick
+//         layer, little arrives).
+// In-scattered radiance per unit scattering coefficient is then
+//   up · atmo_hemi_phase_from_below(g, dirY) + side · atmo_ring_phase(g, dirY).
+struct AtmoCityLight {
+    float3 up;
+    float3 side;
+};
+
+inline AtmoCityLight atmo_city_light(texture2d<float> pyramid, constant AtmosphereParams& a, float3 p) {
+    AtmoCityLight o = { float3(0.0f), float3(0.0f) };
+    if (a.city.w <= 0.0f) return o;
+    float h = max(p.y - a.city.x, 0.0f);
+    float tauFogCol = atmo_fog_vertical_optical_depth(a, a.city.x, max(p.y, a.city.x));
+    float hKm = h * 0.001f;
+    float3 tauAirCol = (a.rayleigh.rgb + a.mieExtinction.rgb * exp(-atmo_altitude_km(a, a.city.x) / a.mie.w)) * hKm;
+    // Upward light: slant paths average 1.5x the vertical depth; forward
+    // scattering in the haze puts part of the light back on track.
+    float3 Lup = atmo_city_upwelling(pyramid, a, p.xz, h);
+    o.up = Lup * exp(-tauFogCol * 1.5f * (1.0f - 0.5f * a.fog.w) - tauAirCol * 1.5f);
+    if (a.citySide.x > 0.0f) {
+        float tau = max(tauFogCol + dot(tauAirCol, float3(0.2126f, 0.7152f, 0.0722f)), 1e-3f);
+        // The lamps that matter lie within about h/tau (where the slant
+        // optical depth reaches 1); average the map over that radius.
+        float radius = clamp(max(h, 30.0f) / tau, 500.0f, 15000.0f);
+        float3 Lwide = atmo_city_ground(pyramid, a, p.xz, 2.0f * radius) * a.cityGlow.rgb;
+        // Lamps are shielded: they send their light out sideways, up to about
+        // 15° above the horizontal. A point at height h is reached only by
+        // lamps beyond h·cot(15°) = 3.73·h, which turns the ln(1 + 0.56/tau)
+        // of an unshielded field into ln(1 + 0.15/tau).
+        o.side = Lwide * (2.0f * NF_PI * a.citySide.x * log(1.0f + 0.15f / tau));
+    }
+    return o;
 }
 
 // Average sky radiance from the upper hemisphere, from five taps of the

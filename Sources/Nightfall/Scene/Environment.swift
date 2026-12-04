@@ -142,6 +142,16 @@ public struct Environment: Sendable {
     /// Artistic multiplier on all city light scattered by the sky, haze and
     /// clouds (1 = physical). Keep it at 1 unless the map is known to be off.
     public var cityGlowStrength: Float = 1
+    /// How much light the city's lamps send sideways, relative to the map
+    /// (unitless). The map only describes light going up (what a satellite
+    /// sees). The lamps we see from the hills also shine sideways, and that
+    /// light lights the low haze over the city much more than the upward light
+    /// does. The sideways lamp intensity per square metre of city is taken as
+    /// `cityHorizontalEmission × map luminance` (cd/m² per nit).
+    /// For a map built with "upward flux = k × lamp intensity" this is π / k:
+    /// the stahl map uses k = 5, so 0.63. 0 turns the effect off.
+    /// (Added by the atmosphere group.)
+    public var cityHorizontalEmission: Float = 0.63
 
     public init() {}
 

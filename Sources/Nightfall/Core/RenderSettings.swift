@@ -217,10 +217,11 @@ public struct RenderSettings: Equatable, Sendable {
     /// DistantLightsPass: millions of far city lights drawn as energy-conserving points.
     public struct DistantLights: Equatable, Sendable {
         public var enabled = true
-        /// Width at half maximum of the smallest footprint a light is drawn with, in render pixels.
-        /// Lights smaller than this are spread over this footprint with their total energy kept, which stops shimmer.
-        public var minFootprintPixels: Float = 1.5
-        /// Largest sprite drawn for one light, in render pixels (the Gaussian's ±3 sigma square), with its energy
+        /// Width at half maximum of the smallest footprint a light is drawn with, in pixels. The lights are drawn
+        /// at output resolution after the temporal resolve (round 2), so these are output pixels; the footprint is
+        /// integrated over each pixel's square, so the light keeps its exact energy at any width.
+        public var minFootprintPixels: Float = 1.05
+        /// Largest sprite drawn for one light, in output pixels (the Gaussian's ±3 sigma square), with its energy
         /// kept. Close lights seen through a long lens would otherwise become wide soft balls that read as bokeh;
         /// at these distances real geometry shows the fixture and the sprite only needs to be its bright core.
         public var maxPointSizePixels: Float = 12
@@ -230,10 +231,11 @@ public struct RenderSettings: Equatable, Sendable {
         public var nearFadeEnd: Float = 250
         /// Lights farther than this (m) are culled.
         public var maxDistance: Float = 80_000
-        /// Beyond `thinningStartDistance` (m), a tile keeps at most `maxLightsPerPixel` lights per pixel of its
-        /// screen area; the lights it keeps are made brighter so the total energy stays the same.
+        /// Beyond `thinningStartDistance` (m), a tile keeps at most `maxLightsPerPixel` lights per (output) pixel
+        /// of its screen area; the lights it keeps are made brighter so the total energy stays the same.
+        /// 1 per output pixel is the old 2 per render pixel at the default 0.67 render scale.
         public var thinningStartDistance: Float = 1500
-        public var maxLightsPerPixel: Float = 2
+        public var maxLightsPerPixel: Float = 1
         /// Scintillation: relative intensity swing, growing from 0 at `twinkleStartDistance` to `twinkle` at
         /// `twinkleFullDistance` (m). Slow (about 0.5 to 3 Hz) so the temporal resolve keeps it.
         public var twinkle: Float = 0.3
@@ -245,6 +247,11 @@ public struct RenderSettings: Equatable, Sendable {
         /// (0 = off). The fog pass already adds the city light scattered by haze (from the emission map), so this
         /// is an artistic extra on top of a physically complete picture, not part of its energy budget.
         public var haloStrength: Float = 0
+        /// Multiplier on the physical haze aureole around each light: the light its own beam scatters forward
+        /// into a small cone around it (fog albedo × the fog phase function's share of that cone). The fog
+        /// owns the light scattered at larger angles, so 1 keeps the energy consistent; 0 turns it off.
+        /// (Added by the atmosphere group, round 2.)
+        public var aureole: Float = 1
         /// Also splat the lights into a small panorama around the camera, used by water and glass for reflections
         /// that leave the screen (`distantLightsPanorama`).
         public var panorama = true
