@@ -560,6 +560,18 @@ enum Neighbourhood {
             Vegetation.tree(kind, at: SIMD3(p.x, ground(p.x, p.y) - 0.2, p.y), height: h, rng: &rng, into: &b, materials: veg, detail: true)
             for mat in b.order { out.add(b.parts[mat]!, mat, at: p) }
         }
+        // Agaves on the slope just past the south and west pad edges: their spiky rosettes
+        // break the line of the terrace edge against the city in the terrace and pool views.
+        let plo = TerrainModel.padMin, phi = TerrainModel.padMax
+        var edge: [SIMD2<Float>] = []
+        for x in stride(from: plo.x - 1, through: phi.x - 2, by: 3.4) { edge.append(SIMD2(x, phi.y + 1.6)) }
+        for z in stride(from: plo.y + 4, through: phi.y, by: 3.4) { edge.append(SIMD2(plo.x - 1.6, z)) }
+        for q0 in edge where rng.chance(0.55) {
+            let q = q0 + SIMD2(rng.range(-0.9, 0.9), rng.range(-0.5, 0.7))
+            var b = MeshBatch()
+            Vegetation.agave(at: SIMD3(q.x, ground(q.x, q.y) - 0.1, q.y), size: rng.range(0.7, 1.25), rng: &rng, into: &b, materials: veg)
+            for mat in b.order { out.add(b.parts[mat]!, mat, at: q) }
+        }
         // The narrow terraced gardens stepping down the south and west slopes below the pad
         // (reference 2.6): rows of shrubs 3, 7 and 12 m out from the pad edge.
         let lo = TerrainModel.padMin, hi = TerrainModel.padMax
