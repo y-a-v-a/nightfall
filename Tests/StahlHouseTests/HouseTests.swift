@@ -38,7 +38,9 @@ final class HouseTests: XCTestCase {
             XCTAssertTrue(names.contains(n), n)
         }
         let draws = scene.instances.reduce(0) { $0 + scene.meshes[$1.mesh.index].submeshes.count }
-        XCTAssertLessThanOrEqual(draws, 40)
+        // ~46 today: one draw per material per instance (props and fire added brass, char, embers,
+        // succulent, concrete and vinyl).
+        XCTAssertLessThanOrEqual(draws, 52)
         XCTAssertGreaterThanOrEqual(scene.areaLights.count, 12)
         XCTAssertLessThanOrEqual(scene.areaLights.count, 25)
         let tris = scene.meshes.reduce(0) { $0 + $1.triangleCount }
