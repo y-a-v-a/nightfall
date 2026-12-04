@@ -130,11 +130,12 @@ inline GlassShading tr_shade(GlassVaryings in, bool frontFacing, constant Transp
         front.radiance = stored.rgb;
         front.distance = 10.0f;
     } else {
-        front = fw_reflection(scene, env, P + N * 0.005f, Rdir, uint(p.settings.x), lod, p.settings.y > 0.0f, jitter, frame);
+        front = fw_reflection(scene, env, P + N * 0.005f, Rdir, fw_reflection_steps(p.settings.x, Rtotal), lod,
+                              p.settings.y > 0.0f && Rtotal > 0.12f, jitter, frame);
     }
     float3 reflected = R * front.radiance;
     float backWeight = Rtotal - R;                    // light that bounced off the back face
-    if (p.settings.z > 0.0f && backWeight > 1e-4f) {
+    if (p.settings.z > 0.0f && backWeight > 0.02f) {
         // The back face's image is shifted sideways by 2 t tan(theta_t) along the surface.
         float3 along = normalize(-V - N * dot(-V, N) + 1e-5f);
         float shift = 2.0f * p.settings.w * sqrt(max(1.0f - cosT * cosT, 0.0f)) / cosT;

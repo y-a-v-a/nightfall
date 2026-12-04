@@ -104,9 +104,11 @@ inline void fw_eval_local_lights(constant NFSceneResources& scene, FWLightLists 
     }
 }
 
+// Moon shadow at P. Returns 1 (unshadowed) for now. A ray per pixel (nf_trace_occluded)
+// costs several ms at 1440p on GPUs without ray-tracing hardware (M1/M2). Once Shadows.h
+// settles, call nf_directional_shadow here; nothing else needs to change.
 inline float fw_moon_visibility(constant NFSceneResources& scene, float3 P, float3 N) {
-    float3 L = scene.uniforms->moonDirection.xyz;
-    return nf_trace_occluded(scene, P + N * 0.02f, L, 0.0f, 1.0e4f) ? 0.0f : 1.0f;
+    return 1.0f;
 }
 
 // Moon specular (BRDF.h) at P, shadowed. Rays are slow without ray-tracing hardware, so
@@ -234,6 +236,14 @@ inline FWReflection fw_trace_reflection(constant NFSceneResources& scene, FWRefl
     }
     r.radiance = fw_sky_radiance(in.skyViewLUT, in.panorama, R);
     return r;
+}
+
+// Screen-space march steps for a pixel that reflects `reflectance` of the light. Where little
+// is reflected (looking steeply down at water or glass) a coarse march is enough, and the
+// full step count is kept for grazing views where the reflection is most of the picture.
+inline uint fw_reflection_steps(float maxSteps, float reflectance) {
+    if (maxSteps <= 0.0f) return 0u;
+    return uint(max(maxSteps * saturate(reflectance * 8.0f), min(maxSteps, 8.0f)));
 }
 
 // Full chain: SSR, then BVH, then sky.

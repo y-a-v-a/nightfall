@@ -72,10 +72,10 @@ public extension TextureKey {
     static let fogVolume: TextureKey = "fogVolume"
     /// rg11b10Float, output/2. Lens streaks, ghosts and glare, added by OutputPass. LensPass.
     static let lensFlare: TextureKey = "lensFlare"
-    /// rgba16Float 1024×512, equirectangular around the camera: u = azimuth (0 towards −Z, increasing towards
-    /// +X), v = polar angle from +Y (0 = straight up). Radiance (nits) of the distant city lights with their own
-    /// haze extinction, splatted every frame; zero when the pass is off. For reflections that leave the screen
-    /// (`fw_distant_light_panorama` in ForwardShading.h). DistantLightsPass.
+    /// rgba16Float 1024×512, equirectangular around the camera: u = atan2(x, −z) / 2π + 0.5 (−Z is the centre
+    /// column, the seam is at +Z), v = polar angle from +Y / π (0 = straight up). Radiance (nits) of the distant
+    /// city lights with their own haze extinction, drawn every frame; zero when the pass is off. For reflections
+    /// that leave the screen (`fw_distant_light_panorama` in ForwardPanorama.h). DistantLightsPass.
     static let distantLightsPanorama: TextureKey = "distantLightsPanorama"
 }
 

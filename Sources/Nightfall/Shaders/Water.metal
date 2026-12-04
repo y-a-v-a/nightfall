@@ -292,7 +292,7 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
         Rdir = normalize(Rdir);
         // Blur the screen-space reflection by the roughness cone: lod = log2(cone width / pixel size at the hit).
         float coneLod = log2(max(1.0f, alpha * 4.0f / max(p.misc.z, 1e-6f) / max(distance, 1.0f)));
-        FWReflection refl = fw_reflection(scene, env, P + N * 0.01f, Rdir, uint(p.settings.x), min(coneLod, 5.0f), p.settings.y > 0.0f,
+        FWReflection refl = fw_reflection(scene, env, P + N * 0.01f, Rdir, fw_reflection_steps(p.settings.x, F), min(coneLod, 5.0f), p.settings.y > 0.0f && F > 0.05f,
                                           jitter, frame);
         float3 f0 = float3((n - 1.0f) * (n - 1.0f) / ((n + 1.0f) * (n + 1.0f)));
         float3 diffuse = 0.0f, specular = 0.0f;

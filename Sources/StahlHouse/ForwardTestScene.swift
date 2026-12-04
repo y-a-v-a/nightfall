@@ -50,6 +50,9 @@ struct ForwardTestScene: SceneProvider {
             "skin": camera(eye: SIMD3(0.9, 1.25, 7.0), target: SIMD3(0.5, 1.12, 6.0), focal: 50, iso: 400),
             "single": camera(eye: SIMD3(-2, 1.6, -5.5), target: lone, focal: 100, iso: 800),
             "single400": camera(eye: SIMD3(-2, 1.6, -5.5), target: lone, focal: 400, iso: 800),
+            // Very dark exposures so nothing clips: for measuring energy across resolutions.
+            "citydim": camera(eye: SIMD3(-2, 1.6, -5.5), target: SIMD3(-2, -150, -3000), focal: 28, iso: 25),
+            "single400dim": camera(eye: SIMD3(-2, 1.6, -5.5), target: lone, focal: 400, iso: 6),
         ]
     }
 
