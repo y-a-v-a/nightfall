@@ -72,6 +72,26 @@ public extension TextureKey {
     static let fogVolume: TextureKey = "fogVolume"
     /// rg11b10Float, output/2. Lens streaks, ghosts and glare, added by OutputPass. LensPass.
     static let lensFlare: TextureKey = "lensFlare"
+
+    // Added by the atmosphere group (SkyPass, CloudPass, VolumetricFogPass).
+    /// rgba16Float 512×512, full mips. City emission map resampled to nits (texel × cityEmissionScale);
+    /// coarser mips are what a point higher above the city sees. SkyPass. Zero without a map.
+    static let cityLightPyramid: TextureKey = "cityLightPyramid"
+    /// rgba16Float, render/4 (render/2 without quarterResolution). The clouds along each view ray,
+    /// temporally resolved: rgb = cloud radiance (nits, already dimmed by the air in front),
+    /// a = transmittance. Written by CloudPass. VolumetricFogPass upsamples it depth-aware and
+    /// composites it under the fog. Cleared to (0,0,0,1).
+    static let cloudLayer: TextureKey = "cloudLayer"
+    /// rg32Float, same size as cloudLayer: x = mean distance to the clouds along the ray (m),
+    /// y = linear scene depth the trace stopped at (NF_SKY_LINEAR_DEPTH for sky). CloudPass.
+    static let cloudLayerDepth: TextureKey = "cloudLayerDepth"
+    /// rgba16Float, render/2. Far fog beyond the froxel range up to the opaque surface (or
+    /// Environment.fog.maxDistance for sky): rgb = in-scattered radiance (nits), a = segment end
+    /// (linear depth, m; negated for sky pixels). VolumetricFogPass. Cleared to (0,0,0,0). Use Fog.h `nf_apply_fog`.
+    static let fogFarScatter: TextureKey = "fogFarScatter"
+    /// rgba16Float, render/2. Transmittance of the same far segment: rgb (chromatic, includes
+    /// aerial perspective of the air for geometry), a = grey. VolumetricFogPass. Cleared to 1.
+    static let fogFarTransmittance: TextureKey = "fogFarTransmittance"
 }
 
 public extension BufferKey {

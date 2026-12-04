@@ -1,16 +1,316 @@
-// Cloud.metal — CloudPass. Stage 5 of the article.
+// Cloud.metal — CloudPass. Stage 5 of the article: volumetric clouds.
 //
-// STUB. Target: procedural volumetric clouds raymarched at quarter
-// resolution, temporally reprojected, lit by the moon and by the city from
-// below (cityEmissionMap), composited over sky pixels of sceneColor.
+//   cloud_trace     trace resolution (render/2 per axis by default, a quarter of
+//                   the pixels): raymarch the cloud layer on a curved planet,
+//                   Perlin-Worley shapes eroded by Worley detail, lit by the moon
+//                   from above (light march, dual-lobe phase, multiple-scattering
+//                   octaves, powder), by the city from below (the same emission
+//                   pyramid that lights the sky glow and the haze) and by the
+//                   sky; aerial perspective towards the camera.
+//   cloud_temporal  reprojects last frame's clouds by the cloud distance,
+//                   clamps them to this frame's neighbourhood, blends.
+// The depth-aware upsample and the composite happen in fog_composite
+// (VolumetricFog.metal), which reads cloudLayer directly: one full-screen
+// pass for clouds and fog instead of two.
 //
-// Inputs:  environment (clouds, wind, moon), depth, skyViewLUT, skyTransmittanceLUT
-// Outputs: sceneColor at sky pixels (blended)
-//
-// The stub draws nothing (no clouds is the neutral result).
+// Inputs:  AtmosphereParams (buffer 2), depth, skyViewLUT, cityLightPyramid, noise
+// Outputs: cloudLayer, cloudLayerDepth (trace resolution)
 
-#include "Common.h"
+#include "Sky.h"
+#include "Atmosphere.h"
 
-kernel void cloud_reserved(texture2d<float, access::read_write> sceneColor [[texture(0)]],
+constexpr sampler cloud_repeat(filter::linear, mip_filter::linear, address::repeat);
+
+#define CLOUD_PLANET_RADIUS 6360000.0f
+#define CLOUD_MAX_DISTANCE 60000.0f
+
+struct CloudTraceParams {
+    float4 sizes;      // xy trace size, zw render size
+    uint maxSteps;
+    uint lightSteps;
+    float temporalBlend;
+    uint traceScale;   // render pixels per trace pixel along each axis
+};
+
+inline float cloud_remap(float v, float l0, float h0, float l1, float h1) {
+    return l1 + (v - l0) * (h1 - l1) / max(h0 - l0, 1e-5f);
+}
+
+// Height of a point at distance t along a ray (start height y0, direction
+// cosine dy) above the curved ground, relative to the flat world y.
+inline float cloud_height(float y0, float dy, float t) {
+    return y0 + t * dy + t * t * (1.0f - dy * dy) / (2.0f * CLOUD_PLANET_RADIUS);
+}
+
+// Distance along the ray to world height H for a ray starting below H.
+inline float cloud_distance_up(float y0, float dy, float H) {
+    float a = (1.0f - dy * dy) / (2.0f * CLOUD_PLANET_RADIUS);
+    float c = H - y0;
+    return 2.0f * c / (dy + sqrt(max(dy * dy + 4.0f * a * c, 0.0f)));
+}
+
+// Entry and exit distances of the cloud slab. Returns false when missed.
+inline bool cloud_slab(float y0, float dy, float base, float top, thread float& t0, thread float& t1) {
+    if (y0 < base) {
+        t0 = cloud_distance_up(y0, dy, base);
+        t1 = cloud_distance_up(y0, dy, top);
+    } else if (y0 < top) {
+        t0 = 0.0f;
+        if (dy >= 0.0f) {
+            t1 = cloud_distance_up(y0, dy, top);
+        } else {
+            float a = (1.0f - dy * dy) / (2.0f * CLOUD_PLANET_RADIUS);
+            float disc = dy * dy - 4.0f * a * (y0 - base);
+            t1 = disc >= 0.0f ? (-dy - sqrt(disc)) / (2.0f * a) : cloud_distance_up(y0, 0.0f, top) * 2.0f;
+        }
+    } else {
+        if (dy >= 0.0f) return false;
+        float a = (1.0f - dy * dy) / (2.0f * CLOUD_PLANET_RADIUS);
+        float discT = dy * dy - 4.0f * a * (y0 - top);
+        if (discT < 0.0f) return false;
+        t0 = (-dy - sqrt(discT)) / (2.0f * a);
+        float discB = dy * dy - 4.0f * a * (y0 - base);
+        t1 = discB >= 0.0f ? (-dy - sqrt(discB)) / (2.0f * a) : (-dy + sqrt(discT)) / (2.0f * a);
+    }
+    return t1 > t0 && t0 < CLOUD_MAX_DISTANCE;
+}
+
+struct CloudTextures {
+    texture3d<float> base;
+    texture3d<float> detail;
+    texture2d<float> weather;
+};
+
+// Cloud density in [0, 1] at world position p (y = height above the curved ground).
+inline float cloud_density(float3 p, float y, constant AtmosphereParams& a, CloudTextures tx, float lod, float detailLod, bool detailed) {
+    float base = a.clouds.y, thickness = a.clouds.z;
+    float h = (y - base) / thickness;
+    if (h <= 0.0f || h >= 1.0f) return 0.0f;
+    float size = a.cloudShape.y;
+    float2 wind = a.cloudShape.zw;
+    float4 weather = tx.weather.sample(cloud_repeat, (p.xz + wind) / (size * 12.0f), level(0));
+    float coverage = saturate(a.clouds.x + (weather.r - 0.5f) * 0.7f);
+    float type = saturate(a.cloudShape.x + (weather.g - 0.5f) * 0.5f);
+    // Height profiles: stratus fills the slab with soft edges; cumulus has a
+    // flat-ish base and a rounded, tapering top.
+    float stratus = smoothstep(0.0f, 0.18f, h) * (1.0f - smoothstep(0.55f, 1.0f, h));
+    float cumulus = smoothstep(0.0f, 0.08f, h) * (1.0f - smoothstep(0.35f, 1.0f, h));
+    float profile = mix(stratus, cumulus, type);
+
+    float3 q = (p + float3(wind.x, 0.0f, wind.y)) / (size * 2.0f);
+    q.y = (y + h * 200.0f * type) / (size * 1.2f);
+    float4 n = tx.base.sample(cloud_repeat, q, level(lod));
+    float lowFbm = n.g * 0.625f + n.b * 0.25f + n.a * 0.125f;
+    float shape = cloud_remap(n.r, lowFbm - 1.0f, 1.0f, 0.0f, 1.0f);
+    // Stratus decks are smoother: less of the Perlin-Worley breakup.
+    shape = mix(mix(0.55f, shape, 0.6f), shape, type);
+    shape *= profile;
+    float d = saturate(cloud_remap(shape, 1.0f - coverage, 1.0f, 0.0f, 1.0f)) * coverage;
+    if (!detailed || d <= 0.0f) return d;
+    float3 dq = (p + float3(wind.x, 0.0f, wind.y) * 1.3f) / 350.0f;
+    dq.y = y / 350.0f;
+    float3 dn = tx.detail.sample(cloud_repeat, dq, level(detailLod)).rgb;
+    float hf = dn.r * 0.625f + dn.g * 0.25f + dn.b * 0.125f;
+    hf = mix(hf, 1.0f - hf, saturate(h * 6.0f));
+    // Erode less where the detail is unresolved (far away) and on flat decks.
+    float erosion = 0.32f * (1.0f - saturate(detailLod / 4.0f)) * mix(0.6f, 1.0f, type);
+    return saturate(cloud_remap(d, hf * erosion, 1.0f, 0.0f, 1.0f));
+}
+
+inline float cloud_phase(float cosTheta) {
+    return mix(atmo_hg_phase(cosTheta, 0.8f), atmo_hg_phase(cosTheta, -0.25f), 0.3f);
+}
+
+kernel void cloud_trace(depth2d<float, access::read> depth [[texture(0)]],
+                        texture3d<float> noiseBase [[texture(1)]],
+                        texture3d<float> noiseDetail [[texture(2)]],
+                        texture2d<float> noiseWeather [[texture(3)]],
+                        texture2d<float> skyView [[texture(4)]],
+                        texture2d<float> cityPyramid [[texture(5)]],
+                        texture2d<float, access::write> outColor [[texture(6)]],
+                        texture2d<float, access::write> outDepth [[texture(7)]],
+                        constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
+                        constant AtmosphereParams& a [[buffer(NFBufferIndexPass)]],
+                        constant CloudTraceParams& cp [[buffer(NFBufferIndexPass + 1)]],
+                        uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= outColor.get_width() || gid.y >= outColor.get_height()) return;
+    CloudTextures tx = { noiseBase, noiseDetail, noiseWeather };
+
+    // Farthest scene depth under this trace pixel.
+    uint s = cp.traceScale;
+    float sceneDepth = 0.0f;
+    uint2 rsize = uint2(cp.sizes.zw);
+    for (uint y = 0; y < s; ++y)
+        for (uint x = 0; x < s; ++x) {
+            uint2 pxl = min(gid * s + uint2(x, y), rsize - 1u);
+            sceneDepth = max(sceneDepth, nf_linear_depth(depth.read(pxl), frame));
+        }
+
+    // Sub-pixel jitter of the trace position: the temporal blend turns it
+    // into supersampling of the low-resolution trace.
+    float2 sub = atmo_r2(frame.frameIndex) - 0.5f;
+    float2 uv = (float2(gid) + 0.5f + sub * 0.8f) / cp.sizes.xy;
+    float4 pw = frame.invViewProjNoJitter * float4(nf_uv_to_ndc(uv), 1.0f, 1.0f);
+    float3 cam = frame.cameraPosition.xyz;
+    float3 dir = normalize(pw.xyz / pw.w - cam);
+    float3 fwd = -frame.invView[2].xyz;
+    float sceneDist = sceneDepth >= NF_SKY_LINEAR_DEPTH * 0.5f ? 1e9f : sceneDepth / max(dot(dir, fwd), 1e-3f);
+
+    float base = a.clouds.y, top = a.clouds.y + a.clouds.z;
+    float t0, t1;
+    float4 result = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    float cloudDist = 0.0f;
+    if (a.clouds.x > 0.0f && cloud_slab(cam.y, dir.y, base, top, t0, t1)) {
+        t1 = min(min(t1, CLOUD_MAX_DISTANCE), sceneDist);
+        t0 = max(t0, 0.0f);
+        cloudDist = t0;
+        if (t1 > t0) {
+            uint steps = cp.maxSteps;
+            float pathLen = t1 - t0;
+            // Shorter paths need fewer steps; never step more finely than 1/40 of the slab.
+            steps = clamp(uint(pathLen / (a.clouds.z / 40.0f)), 12u, steps);
+            float dt = pathLen / float(steps);
+            float jitter = fract(atmo_ign(float2(gid)) + 0.61803398875f * float(frame.frameIndex % 64u));
+            float sigmaMax = 0.12f * a.clouds.w;           // extinction of fully dense cloud (1/m)
+            float3 moonE = a.moonGround.rgb;
+            float3 sunE = a.sunGround.rgb * a.sunE.w;
+            float cosMoon = dot(dir, a.moonDir.xyz);
+            float cosSun = dot(dir, a.sunDir.xyz);
+            float phaseMoon = cloud_phase(cosMoon);
+            float phaseSun = cloud_phase(cosSun);
+            float3 ambient = atmo_sky_ambient(skyView);
+            float pixelAngle = 2.0f * frame.tanHalfFovY / cp.sizes.y;
+            float3 T = 1.0f;
+            float3 L = 0.0f;
+            float wDist = 0.0f, wSum = 0.0f;
+            float lightStep = a.clouds.z * 0.08f;
+            float baseTexel = a.cloudShape.y * 2.0f / 128.0f;
+            float t = t0 + jitter * dt;
+            bool coarse = true;      // empty-space skipping: big cheap steps until cloud is found
+            uint fineLeft = 0;
+            for (uint i = 0; i < steps * 2u && t < t1; ++i) {
+                float footprint = max(t * pixelAngle, dt * 0.5f);
+                float lod = clamp(log2(footprint / baseTexel), 0.0f, 5.0f);
+                float detailLod = clamp(log2(footprint / (350.0f / 32.0f)), 0.0f, 5.0f);
+                float3 p = cam + dir * t;
+                float y = cloud_height(cam.y, dir.y, t);
+                if (coarse) {
+                    float probe = cloud_density(p, y, a, tx, lod + 0.5f, detailLod, false);
+                    if (probe <= 0.0f) { t += dt * 2.0f; continue; }
+                    coarse = false;
+                    fineLeft = 6u;
+                    t = max(t0, t - dt * 1.5f);         // step back so the cloud edge is not missed
+                    continue;
+                }
+                float dens = cloud_density(p, y, a, tx, lod, detailLod, true);
+                dens *= 1.0f - smoothstep(CLOUD_MAX_DISTANCE * 0.65f, CLOUD_MAX_DISTANCE, t);
+                if (dens <= 0.002f) {
+                    t += dt;
+                    if (fineLeft > 0u) --fineLeft; else coarse = true;
+                    continue;
+                }
+                fineLeft = 6u;
+                float sigmaT = dens * sigmaMax;
+                float sigmaS = sigmaT * 0.98f;
+
+                // Optical depth towards the moon (and the sun): short march up the light.
+                float tauMoon = 0.0f, tauSun = 0.0f;
+                float ls = lightStep;
+                float3 lp = p;
+                float3 sp = p;
+                for (uint k = 0; k < cp.lightSteps; ++k) {
+                    lp += a.moonDir.xyz * ls;
+                    tauMoon += cloud_density(lp, lp.y, a, tx, lod + 1.0f, 5.0f, false) * sigmaMax * ls;
+                    if (a.sunE.w > 0.0f) {
+                        sp += a.sunDir.xyz * ls;
+                        tauSun += cloud_density(sp, sp.y, a, tx, lod + 1.0f, 5.0f, false) * sigmaMax * ls;
+                    }
+                    ls *= 1.7f;
+                }
+                // Optical depth down to the cloud base (city light) and up to
+                // the top (sky light), estimated from the local density.
+                float below = max(y - base, 0.0f);
+                float tauDown = dens * sigmaMax * below * 0.6f;
+                float tauUp = dens * sigmaMax * max(top - y, 0.0f) * 0.5f;
+
+                // Multiple scattering approximated by octaves (Wrenninge 2013):
+                // each octave scatters less, sees less extinction and is more isotropic.
+                float3 moonS = 0.0f;
+                float citySc = 0.0f;
+                float aK = 1.0f, bK = 1.0f, cK = 1.0f;
+                for (int o = 0; o < 3; ++o) {
+                    float ph = mix(1.0f / (4.0f * NF_PI), phaseMoon, cK);
+                    moonS += moonE * aK * ph * exp(-bK * tauMoon);
+                    if (a.sunE.w > 0.0f) moonS += sunE * aK * mix(1.0f / (4.0f * NF_PI), phaseSun, cK) * exp(-bK * tauSun);
+                    citySc += aK * exp(-bK * tauDown);
+                    aK *= 0.5f; bK *= 0.4f; cK *= 0.5f;
+                }
+                // Powder: dark edges facing the light where few photons have scattered yet.
+                float powder = 1.0f - exp(-2.0f * sigmaT * 60.0f);
+                moonS *= mix(1.0f, powder, 0.5f * saturate(0.5f + 0.5f * cosMoon));
+                float3 cityL = atmo_city_light_at(cityPyramid, a, float3(p.x, base, p.z));
+                float3 S = sigmaS * (moonS + cityL * 0.5f * citySc * 1.6f + ambient * 0.5f * exp(-tauUp * 0.5f));
+
+                float3 sampleT = exp(-sigmaT * dt);
+                L += T * (S - S * sampleT) / sigmaT;
+                float3 Tnew = T * sampleT;
+                float dw = T.g - Tnew.g;
+                wDist += t * dw;
+                wSum += dw;
+                T = Tnew;
+                t += dt;
+                if (T.g < 0.01f) break;
+            }
+            cloudDist = wSum > 1e-4f ? wDist / wSum : t0;
+            float Tc = T.g;
+            // Aerial perspective between the camera and the cloud: the air in
+            // front still glows (approximated by the sky radiance) and dims the cloud.
+            float camAltKm = a.camera.w;
+            float3 tauAir = atmo_segment_optical_depth(a, camAltKm, dir.y, cloudDist * 0.001f);
+            float3 Tair = exp(-tauAir);
+            float3 sky = nf_sample_sky(skyView, dir);
+            L = L * Tair + sky * (1.0f - Tair) * (1.0f - Tc);
+            result = float4(L, Tc);
+        }
+    }
+    outColor.write(result, gid);
+    outDepth.write(float4(cloudDist, sceneDepth, 0.0f, 0.0f), gid);
+}
+
+kernel void cloud_temporal(texture2d<float> current [[texture(0)]],
+                           texture2d<float> currentDepth [[texture(1)]],
+                           texture2d<float> history [[texture(2)]],
+                           texture2d<float, access::write> outColor [[texture(3)]],
+                           constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
+                           constant CloudTraceParams& cp [[buffer(NFBufferIndexPass + 1)]],
+                           constant uint& historyValid [[buffer(NFBufferIndexPass + 2)]],
                            uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= outColor.get_width() || gid.y >= outColor.get_height()) return;
+    float4 c = current.read(gid);
+    int2 size = int2(current.get_width(), current.get_height());
+    float4 lo = c, hi = c;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            float4 n = current.read(uint2(clamp(int2(gid) + int2(x, y), int2(0), size - 1)));
+            lo = min(lo, n);
+            hi = max(hi, n);
+        }
+    float4 result = c;
+    if (historyValid != 0u) {
+        float2 uv = (float2(gid) + 0.5f) / cp.sizes.xy;
+        float4 pw = frame.invViewProjNoJitter * float4(nf_uv_to_ndc(uv), 1.0f, 1.0f);
+        float3 dir = normalize(pw.xyz / pw.w - frame.cameraPosition.xyz);
+        float dist = currentDepth.read(gid).x;
+        dist = dist > 0.0f ? dist : 20000.0f;
+        float3 P = frame.cameraPosition.xyz + dir * dist;
+        float4 prev = frame.prevViewProjNoJitter * float4(P, 1.0f);
+        float2 puv = nf_ndc_to_uv(prev.xy / prev.w);
+        if (prev.w > 0.0f && all(puv >= 0.0f) && all(puv <= 1.0f)) {
+            constexpr sampler s(filter::linear, address::clamp_to_edge);
+            float4 h = history.sample(s, puv);
+            h = clamp(h, lo, hi);
+            result = mix(c, h, cp.temporalBlend);
+        }
+    }
+    outColor.write(result, gid);
 }

@@ -1,50 +1,240 @@
 import Metal
+import simd
 
-/// Stage 5 of the article: froxel fog plus a far raymarch.
+/// Stage 5 of the article: froxel fog plus a far raymarch (RDR2's system).
 ///
-/// STUB — writes "no fog" (in-scatter 0, transmittance 1) into fogVolume and
-/// leaves sceneColor alone.
+/// Near the camera, a camera-aligned froxel grid (`settings.volumetrics.froxelGrid`,
+/// default 160×88×64, exponential slices to `froxelRange` = 160 m, layout in
+/// Fog.h). Each froxel evaluates, at a jittered position, the height fog,
+/// marine layer and 3D noise density, and the light scattered from the moon
+/// (cascade shadow visibility), from every volumetric local light in its
+/// cluster (shadow-map visibility, through the adapter in FogLights.h), from
+/// the city below (the emission pyramid also used by the sky glow) and from
+/// the sky. It is blended with last frame's grid, reprojected, then integrated
+/// front to back into `fogVolume`.
 ///
-/// Target: froxel grid (`settings.volumetrics.froxelGrid`, default 160×88×64
-/// to 160 m; layout in Fog.h), moon + clustered local lights with shadow-map
-/// visibility, temporal reprojection, front-to-back integration; then a
-/// half-resolution far raymarch that keeps local-light scattering by sampling
-/// the top-down city emission map. Applied to opaque pixels here.
+/// Beyond the grid, a half-resolution raymarch to the surface (or
+/// `Environment.fog.maxDistance` for sky) accumulates the fog, the marine
+/// layer and, for geometry, the air (aerial perspective), with local lights at
+/// distance coming from the city emission map. It is temporally filtered with
+/// a neighbourhood clamp and upsampled depth-aware in the composite.
 ///
-/// Inputs:  depth, environment fog, lightClusterGrid/Indices, shadow maps.
-/// Outputs: fogVolume, sceneColor (fogged). Debug view `fog` into `debug`.
+/// The composite applies, per pixel: the clouds (upsampled depth-aware from
+/// CloudPass's quarter-resolution `cloudLayer`), then near fog and far fog,
+/// to every pixel, sky included.
+///
+/// Inputs:  depth, environment, cloudLayer(Depth), skyViewLUT, cityLightPyramid,
+///          lightClusterGrid/Indices, shadowCascades/Atlas/Data, localShadows.
+/// Outputs: fogVolume, fogFarScatter, fogFarTransmittance, sceneColor (fogged),
+///          debug (view `fog`: left half in-scattering, right half transmittance).
 public final class VolumetricFogPass: RenderPass {
     public let name = "VolumetricFog"
     public var isEnabled = true
 
-    private let clear: ComputeKernel
-    private let debug: ComputeKernel
+    private let ambientKernel: ComputeKernel
+    private let injectKernel: ComputeKernel
+    private let integrateKernel: ComputeKernel
+    private let farMarchKernel: ComputeKernel
+    private let farTemporalKernel: ComputeKernel
+    private let compositeKernel: ComputeKernel
+    private let clearKernel: ComputeKernel
+    private let noise: AtmosphereNoise
+
+    // Stand-ins bound when another group's resource is not registered (a
+    // custom pass list without ShadowPass or LightClusterPass).
+    private let dummyCascades: MTLTexture
+    private let dummyAtlas: MTLTexture
+    private let dummyBuffer: MTLBuffer
+    private let ambientBuffer: MTLBuffer
+
+    private var farNeutral = false
+
+    private static let inject: TextureKey = "fog.inject"
+    private static let injectHistory: TextureKey = "fog.injectHistory"
+    private static let farRawScatter: TextureKey = "fog.farRawScatter"
+    private static let farRawTransmittance: TextureKey = "fog.farRawTransmittance"
+    private static let farScatterHistory: TextureKey = "fog.farScatterHistory"
+    private static let farTransmittanceHistory: TextureKey = "fog.farTransmittanceHistory"
+
+    /// Mirrors FogPassParams in VolumetricFog.metal.
+    struct PassParams {
+        var grid: SIMD4<UInt32>
+        var jitter: SIMD4<Float>
+        var sizes: SIMD4<Float>
+        var far: SIMD4<Float>
+    }
+
+    struct Flags: OptionSet {
+        let rawValue: UInt32
+        static let historyValid = Flags(rawValue: 1 << 0)
+        static let rayTracedShadows = Flags(rawValue: 1 << 1)
+        static let farEnabled = Flags(rawValue: 1 << 2)
+        static let farHistoryValid = Flags(rawValue: 1 << 3)
+        static let debug = Flags(rawValue: 1 << 4)
+        static let clouds = Flags(rawValue: 1 << 5)
+    }
 
     public init(context: RenderContext) throws {
-        clear = try ComputeKernel(context, file: "VolumetricFog.metal", function: "fog_volume_stub")
-        debug = try ComputeKernel(context, file: "VolumetricFog.metal", function: "fog_debug")
+        let file = "VolumetricFog.metal"
+        ambientKernel = try ComputeKernel(context, file: file, function: "fog_ambient")
+        injectKernel = try ComputeKernel(context, file: file, function: "fog_inject")
+        integrateKernel = try ComputeKernel(context, file: file, function: "fog_integrate")
+        farMarchKernel = try ComputeKernel(context, file: file, function: "fog_far_march")
+        farTemporalKernel = try ComputeKernel(context, file: file, function: "fog_far_temporal")
+        compositeKernel = try ComputeKernel(context, file: file, function: "fog_composite")
+        clearKernel = try ComputeKernel(context, file: file, function: "fog_volume_clear")
+        noise = try AtmosphereNoise.shared(context)
+
+        let cd = MTLTextureDescriptor()
+        cd.textureType = .type2DArray
+        cd.pixelFormat = .depth32Float
+        cd.width = 1; cd.height = 1; cd.arrayLength = 1
+        cd.usage = [.shaderRead]
+        cd.storageMode = .private
+        dummyCascades = try context.makeTexture(cd, label: "fog.dummyCascades")
+        let ad = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: 1, height: 1, mipmapped: false)
+        ad.usage = [.shaderRead]
+        ad.storageMode = .private
+        dummyAtlas = try context.makeTexture(ad, label: "fog.dummyAtlas")
+        // Zeroed: NFShadowData with params.w = 0 (disabled), cluster entries with count 0.
+        dummyBuffer = try context.makeBuffer(length: max(MemoryLayout<NFShadowData>.stride, 4096), label: "fog.dummy")
+        ambientBuffer = try context.makeBuffer(length: 16, label: "fog.ambient", options: .storageModePrivate)
     }
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
         let g = resources.settings.volumetrics.froxelGrid
-        try resources.register(.fogVolume, TextureSpec(.rgba16Float, .fixed(width: g.x, height: g.y), kind: .texture3D(depth: g.z),
-                                                       clear: .color(0, 0, 0, 1)))
+        let grid = TextureSpec(.rgba16Float, .fixed(width: g.x, height: g.y), kind: .texture3D(depth: g.z), clear: .color(0, 0, 0, 1))
+        try resources.register(.fogVolume, grid)
+        try resources.registerHistory(Self.inject, history: Self.injectHistory,
+                                      TextureSpec(.rgba16Float, .fixed(width: g.x, height: g.y), kind: .texture3D(depth: g.z)))
+        let half = TextureSize.render(0.5)
+        try resources.register(Self.farRawScatter, TextureSpec(.rgba16Float, half))
+        try resources.register(Self.farRawTransmittance, TextureSpec(.rgba16Float, half, clear: .one))
+        try resources.registerHistory(.fogFarScatter, history: Self.farScatterHistory, TextureSpec(.rgba16Float, half))
+        try resources.registerHistory(.fogFarTransmittance, history: Self.farTransmittanceHistory, TextureSpec(.rgba16Float, half, clear: .one))
+        farNeutral = false
+    }
+
+    private func passParams(_ frame: FrameContext, flags: Flags) -> PassParams {
+        let g = frame.settings.volumetrics.froxelGrid
+        let v = frame.settings.volumetrics
+        let half = frame.texture(.fogFarScatter)
+        let n = frame.frameIndex
+        let r2 = SIMD2<Float>(0.7548776662 * Float(n % 4096), 0.5698402910 * Float(n % 4096))
+        let jitter = SIMD4<Float>(r2.x - r2.x.rounded(.down), r2.y - r2.y.rounded(.down),
+                                  (Float(n % 4096) * 0.618034).truncatingRemainder(dividingBy: 1),
+                                  simd_clamp(v.temporalBlend, 0, 0.98))
+        return PassParams(grid: SIMD4(UInt32(g.x), UInt32(g.y), UInt32(g.z), flags.rawValue),
+                          jitter: jitter,
+                          sizes: SIMD4(Float(half.width), Float(half.height), Float(frame.renderSize.x), Float(frame.renderSize.y)),
+                          far: SIMD4(Float(max(4, v.farSteps)), 0.85, v.froxelRange, 0))
+    }
+
+    private func bindLightResources(_ enc: MTLComputeCommandEncoder, _ frame: FrameContext) {
+        let r = frame.resources
+        enc.setTexture(r.textureIfPresent(.shadowCascades) ?? dummyCascades, index: 4)
+        enc.setTexture(r.textureIfPresent(.shadowAtlas) ?? dummyAtlas, index: 5)
+        enc.setBuffer(ambientBuffer, offset: 0, index: NFBufferIndex.pass + 2)
+        enc.setBuffer(r.bufferIfPresent(.lightClusterGrid) ?? dummyBuffer, offset: 0, index: NFBufferIndex.pass + 3)
+        enc.setBuffer(r.bufferIfPresent(.lightClusterIndices) ?? dummyBuffer, offset: 0, index: NFBufferIndex.pass + 4)
+        enc.setBuffer(r.bufferIfPresent(.shadowData) ?? dummyBuffer, offset: 0, index: NFBufferIndex.pass + 5)
+        enc.setBuffer(r.bufferIfPresent(.localShadows) ?? dummyBuffer, offset: 0, index: NFBufferIndex.pass + 6)
     }
 
     public func execute(frame: FrameContext) throws {
-        try writeNeutral(frame: frame)
+        guard frame.settings.volumetrics.enabled else {
+            try writeNeutral(frame: frame)
+            return
+        }
+        let atmo = AtmosphereModel.params(frame: frame)
+        let v = frame.settings.volumetrics
+        var flags: Flags = []
+        if !frame.historyInvalid && frame.resources.isHistoryValid(Self.inject) { flags.insert(.historyValid) }
+        if v.rayTracedShadowFallback { flags.insert(.rayTracedShadows) }
+        if v.farRaymarch { flags.insert(.farEnabled) }
+        if !frame.historyInvalid && frame.resources.isHistoryValid(.fogFarScatter) { flags.insert(.farHistoryValid) }
+        if frame.debugView == .fog { flags.insert(.debug) }
+        let params = passParams(frame, flags: flags)
+        let g = v.froxelGrid
+
+        try ambientKernel.dispatch(frame, width: 1, label: "ambient") { enc in
+            enc.setTexture(frame.texture(.skyViewLUT), index: 0)
+            enc.setBuffer(ambientBuffer, offset: 0, index: NFBufferIndex.pass + 1)
+        }
+        try injectKernel.dispatch(frame, width: g.x, height: g.y, depth: g.z, label: "inject") { enc in
+            enc.setTextures([frame.texture(Self.inject), frame.texture(Self.injectHistory), noise.base,
+                             frame.texture(.cityLightPyramid)], startingAt: 0)
+            bindLightResources(enc, frame)
+            enc.setAtmosphere(atmo)
+            enc.setValue(params, index: NFBufferIndex.pass + 1)
+        }
+        try integrateKernel.dispatch(frame, width: g.x, height: g.y, label: "integrate") { enc in
+            enc.setTextures([frame.texture(Self.inject), frame.texture(.fogVolume)], startingAt: 0)
+            enc.setValue(params, index: NFBufferIndex.pass + 1)
+        }
+
+        if v.farRaymarch {
+            farNeutral = false
+            let raw = frame.texture(Self.farRawScatter)
+            try farMarchKernel.dispatch(frame, width: raw.width, height: raw.height, label: "farMarch") { enc in
+                enc.setTextures([frame.texture(.depth), frame.texture(.cityLightPyramid), raw,
+                                 frame.texture(Self.farRawTransmittance)], startingAt: 0)
+                enc.setAtmosphere(atmo)
+                enc.setValue(params, index: NFBufferIndex.pass + 1)
+                enc.setBuffer(ambientBuffer, offset: 0, index: NFBufferIndex.pass + 2)
+            }
+            try farTemporalKernel.dispatch(frame, width: raw.width, height: raw.height, label: "farTemporal") { enc in
+                enc.setTextures([raw, frame.texture(Self.farRawTransmittance),
+                                 frame.texture(Self.farScatterHistory), frame.texture(Self.farTransmittanceHistory),
+                                 frame.texture(.fogFarScatter), frame.texture(.fogFarTransmittance)], startingAt: 0)
+                enc.setValue(params, index: NFBufferIndex.pass + 1)
+            }
+        } else {
+            try clearFar(frame)
+        }
+        try composite(frame, params: params)
     }
 
+    private func composite(_ frame: FrameContext, params: PassParams) throws {
+        var params = params
+        let clouds = frame.resources.textureIfPresent(.cloudLayer)
+        let cloudDepth = frame.resources.textureIfPresent(.cloudLayerDepth)
+        if clouds != nil && cloudDepth != nil && CloudPass.isActive(frame) { params.grid.w |= Flags.clouds.rawValue }
+        let color = frame.texture(.sceneColor)
+        try compositeKernel.dispatch(frame, width: color.width, height: color.height, label: "composite") { enc in
+            enc.setTextures([frame.texture(.depth), frame.texture(.fogVolume), frame.texture(.fogFarScatter),
+                             frame.texture(.fogFarTransmittance),
+                             clouds ?? color,
+                             color, frame.texture(.debug), cloudDepth ?? color], startingAt: 0)
+            enc.setValue(params, index: NFBufferIndex.pass + 1)
+        }
+    }
+
+    /// Far fog = none (scatter 0, transmittance 1), written once.
+    private func clearFar(_ frame: FrameContext) throws {
+        guard !farNeutral else { return }
+        for (key, value) in [(TextureKey.fogFarScatter, 0.0), (.fogFarTransmittance, 1.0),
+                             (Self.farScatterHistory, 0.0), (Self.farTransmittanceHistory, 1.0)] {
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = frame.texture(key)
+            rp.colorAttachments[0].loadAction = .clear
+            rp.colorAttachments[0].storeAction = .store
+            rp.colorAttachments[0].clearColor = MTLClearColor(red: value, green: value, blue: value, alpha: value)
+            try frame.makeRenderEncoder(rp, "clearFar").endEncoding()
+        }
+        farNeutral = true
+    }
+
+    /// No fog: fogVolume = (0,0,0,1), far fog neutral. The composite still
+    /// runs so clouds in front of opaque surfaces are applied.
     public func writeNeutral(frame: FrameContext) throws {
         let volume = frame.texture(.fogVolume)
-        try clear.dispatch(frame, width: volume.width, height: volume.height, depth: volume.depth) { enc in
+        try clearKernel.dispatch(frame, width: volume.width, height: volume.height, depth: volume.depth, label: "clear") { enc in
             enc.setTexture(volume, index: 0)
         }
-        if frame.debugView == .fog {
-            let target = frame.texture(.debug)
-            try debug.dispatch(frame, width: target.width, height: target.height, label: "debug") { enc in
-                enc.setTextures([frame.texture(.depth), volume, target], startingAt: 0)
-            }
-        }
+        try clearFar(frame)
+        var flags: Flags = []
+        if frame.debugView == .fog { flags.insert(.debug) }
+        try composite(frame, params: passParams(frame, flags: flags))
     }
 }

@@ -47,11 +47,27 @@ public struct RenderSettings: Equatable, Sendable {
         public var froxelRange: Float = 160
         /// Half-resolution raymarch beyond the froxel range.
         public var farRaymarch = true
+        // Added by the atmosphere group.
+        /// Weight of last frame's froxels in the temporal blend, 0…0.98.
+        public var temporalBlend: Float = 0.9
+        /// Steps of the far raymarch per half-resolution pixel.
+        public var farSteps = 24
+        /// Until ShadowPass fills the shadow maps, trace rays (when the scene
+        /// has an acceleration structure) for the visibility of lights that ask
+        /// for shadows, so light shafts are visible. Off once real shadows exist.
+        public var rayTracedShadowFallback = true
     }
 
     public struct Clouds: Equatable, Sendable {
         public var enabled = true
         public var quarterResolution = true
+        // Added by the atmosphere group.
+        /// Most raymarch steps per cloud pixel.
+        public var maxSteps = 64
+        /// Steps of the light march towards the moon from each sample.
+        public var lightSteps = 5
+        /// Weight of last frame's clouds in the temporal blend, 0…0.98.
+        public var temporalBlend: Float = 0.9
     }
 
     public struct Post: Equatable, Sendable {
@@ -131,6 +147,7 @@ public struct RenderSettings: Equatable, Sendable {
             s.reflections.halfResolution = true
             s.volumetrics.froxelGrid = SIMD3(80, 44, 32)
             s.volumetrics.farRaymarch = false
+            s.volumetrics.farSteps = 16
             s.clouds.enabled = false
             s.post.depthOfField = false
             s.post.lens = false
@@ -141,6 +158,8 @@ public struct RenderSettings: Equatable, Sendable {
             s.shadows.localUpdatesPerFrame = 4
             s.reflections.halfResolution = true
             s.volumetrics.froxelGrid = SIMD3(120, 66, 48)
+            s.volumetrics.farSteps = 20
+            s.clouds.maxSteps = 48
             s.upscaling.renderScale = 0.59
         case .high:
             break
