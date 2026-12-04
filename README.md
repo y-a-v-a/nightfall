@@ -104,9 +104,9 @@ Pass these to `--view`, or cycle through them with `V` in the window.
 | `direct` | direct lighting (diffuse + specular) |
 | `gi` | indirect diffuse light |
 | `reflections` | reflection radiance |
-| `shadows` | moon shadow mask |
+| `shadows` | moon shadow mask (white = lit) |
 | `clusters` | number of lights per cluster, as a heat map |
-| `fog` | fog in-scattering and density |
+| `fog` | left half: light scattered by the fog (in-scattering); right half: how much light gets through (transmittance, white = clear) |
 | `rt-albedo`, `rt-normal` | the scene ray-traced through the acceleration structure; should match `albedo` and `normal` |
 | `scenecolor` | HDR scene colour before the temporal resolve |
 
