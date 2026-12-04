@@ -1,18 +1,20 @@
 // ForwardShading.h — shading helpers shared by WaterPass and TransparentPass.
 // Owner: forward group.
 //
-// Everything that depends on headers someone else is rewriting (Clusters.h,
-// AreaLights.h, Shadows.h) goes through the few `fw_` adapter functions
-// below, so a change there only needs a change here:
+// Lighting goes through DeferredLightingPass's `lightingResources` argument
+// buffer (LightingResources.h), bound by the pass as
+// `constant NFLightingResources& lighting`, so water and glass are lit by the
+// same lights, LTC integrals and shadow maps as the opaque scene:
 //
-//   fw_eval_local_lights   clustered area lights at a point (Clusters.h + AreaLights.h).
-//                          Expects: lightClusterGrid / lightClusterIndices as
-//                          documented in Clusters.h, nf_cluster_for(uv, linearDepth),
-//                          nf_eval_area_light(light, P, N, V, diffuseColor, f0,
-//                          roughness, &diffuse, &specular). Local shadows: none yet
-//                          (the one place to add nf_local_light_shadow).
-//   fw_moon_visibility     moon shadow by one ray-traced occlusion ray (no
-//                          dependency on the shadow-map layout).
+//   fw_eval_local_lights   clustered area lights at a point: LTC diffuse and
+//                          specular (AreaLights.h nf_ltc_surface +
+//                          nf_eval_area_light_ltc), times shadow-map visibility
+//                          (Shadows.h nf_area_light_visibility, tinted by glass).
+//   fw_moon_visibility     moon cascades (Shadows.h nf_moon_visibility).
+//   fw_moon_specular       moon glint with the moon's real angular size
+//                          (AreaLights.h nf_eval_moon), shadowed.
+//   fw_area_light_intensity  luminous intensity (cd) of a light towards a
+//                          direction, for in-water scattering of pool lamps.
 //
 // Reflections are looked up in this order: screen-space march over the opaque
 // scene (fw_ssr), then a ray into the BVH with cheap lighting at the hit
@@ -25,6 +27,7 @@
 #include "BRDF.h"
 #include "Sky.h"
 #include "AreaLights.h"
+#include "Shadows.h"
 #include "Clusters.h"
 #include "RayTracing.h"
 #include "ForwardFog.h"
@@ -87,43 +90,62 @@ inline float3 fw_sky_radiance(texture2d<float> skyViewLUT, texture2d<float> pano
 
 // MARK: - Lights (adapters)
 
-struct FWLightLists {
-    device const NFClusterEntry* grid;
-    device const uint* indices;
-};
-
-// Clustered area lights at P. `uv` and `linearDepth` locate the cluster.
-inline void fw_eval_local_lights(constant NFSceneResources& scene, FWLightLists lists, float2 uv, float linearDepth,
-                                 float3 P, float3 N, float3 V, float3 diffuseColor, float3 f0, float roughness,
+// Clustered area lights at P, shadowed. `uv` and `linearDepth` locate the cluster;
+// `noise` rotates the shadow filter per pixel (Shadows.h nf_shadow_noise).
+// Adds outgoing radiance towards V: diffuse has `diffuseColor` applied, specular has Fresnel.
+inline void fw_eval_local_lights(constant NFSceneResources& scene, constant NFLightingResources& lighting,
+                                 float2 uv, float linearDepth, float3 P, float3 N, float3 V,
+                                 float3 diffuseColor, float3 f0, float roughness, float noise,
                                  thread float3& diffuse, thread float3& specular) {
-    NFClusterEntry cluster = lists.grid[nf_cluster_for(uv, linearDepth)];
+    NFClusterEntry cluster = lighting.clusterGrid[nf_cluster_for(saturate(uv), linearDepth)];
     uint count = min(cluster.count, uint(NF_MAX_LIGHTS_PER_CLUSTER));
+    if (count == 0u) return;
+    NFLTCSurface s = nf_ltc_surface(lighting, P, N, V, diffuseColor, f0, roughness);
+    uint lightCount = scene.uniforms->areaLightCount;
     for (uint i = 0; i < count; ++i) {
-        NFAreaLight light = scene.areaLights[lists.indices[cluster.offset + i]];
-        nf_eval_area_light(light, P, N, V, diffuseColor, f0, roughness, diffuse, specular);
+        uint li = lighting.clusterIndices[cluster.offset + i];
+        if (li >= lightCount) continue;
+        NFAreaLight light = scene.areaLights[li];
+        NFLightSample ls = nf_eval_area_light_ltc(lighting, s, light);
+        if (all(ls.diffuse + ls.specular <= 0.0f)) continue;
+        float3 vis = nf_area_light_visibility(lighting, light, P, N, noise);
+        diffuse += ls.diffuse * vis;
+        specular += ls.specular * vis;
     }
 }
 
-// Moon shadow at P. Returns 1 (unshadowed) for now. A ray per pixel (nf_trace_occluded)
-// costs several ms at 1440p on GPUs without ray-tracing hardware (M1/M2). Once Shadows.h
-// settles, call nf_directional_shadow here; nothing else needs to change.
-inline float fw_moon_visibility(constant NFSceneResources& scene, float3 P, float3 N) {
-    return 1.0f;
+// Moon visibility at P (cascaded shadow maps, tinted by glass). RGB in [0, 1].
+inline float3 fw_moon_visibility(constant NFLightingResources& lighting, float3 P, float3 N, float linearDepth, float noise) {
+    return nf_moon_visibility(lighting, P, N, linearDepth, noise);
 }
 
-// Moon specular (BRDF.h) at P, shadowed. Rays are slow without ray-tracing hardware, so
-// the shadow ray is only traced where the glint is brighter than `traceAbove` (nits);
-// fainter glints are left unshadowed.
-inline float3 fw_moon_specular(constant NFSceneResources& scene, float3 P, float3 N, float3 V, float3 f0, float roughness,
-                               float traceAbove) {
-    constant NFSceneUniforms& su = *scene.uniforms;
-    float3 L = su.moonDirection.xyz;
-    float NdotL = dot(N, L);
-    if (NdotL <= 0.0f || su.moonDirection.w <= 0.0f) return 0.0f;
-    float3 E = su.moonColor.rgb * su.moonDirection.w * NdotL;
-    float3 spec = nf_specular_brdf(N, V, L, f0, max(roughness, 0.02f)) * E;
-    if (nf_luminance(spec) <= traceAbove) return spec;
-    return spec * fw_moon_visibility(scene, P, N);
+// Moon specular at P with the moon's angular size, shadowed.
+inline float3 fw_moon_specular(constant NFSceneResources& scene, constant NFLightingResources& lighting,
+                               float3 P, float3 N, float3 V, float3 f0, float roughness, float linearDepth, float noise) {
+    NFLightSample m = nf_eval_moon(*scene.uniforms, N, V, float3(0.0f), f0, max(roughness, 0.02f));
+    if (all(m.specular <= 0.0f)) return 0.0f;
+    return m.specular * fw_moon_visibility(lighting, P, N, linearDepth, noise);
+}
+
+// Luminous intensity (cd) of an area light towards unit direction `dir` (from the
+// light): luminance times the emitter's projected area that way, with the spot cone.
+inline float3 fw_area_light_intensity(NFAreaLight light, float3 dir) {
+    float cosE = dot(dir, light.forward.xyz);
+    bool twoSided = (light.flags & NFLightFlagTwoSided) != 0u;
+    float facing = twoSided ? abs(cosE) : saturate(cosE);
+    float area;
+    switch (light.shape) {
+        case NFLightShapeRect: area = 4.0f * light.right.w * light.up.w * facing; break;
+        case NFLightShapeDisk: area = NF_PI * light.right.w * light.right.w * facing; break;
+        case NFLightShapeSpot: area = NF_PI * light.right.w * light.right.w * facing * nf_spot_cone(light, light.position.xyz + dir); break;
+        case NFLightShapeTube: {
+            float r = light.up.w;
+            area = 4.0f * r * light.right.w * length(cross(dir, light.right.xyz)) + NF_PI * r * r;
+            break;
+        }
+        default: area = NF_PI * light.right.w * light.right.w; break;
+    }
+    return light.luminance.rgb * area;
 }
 
 // MARK: - Reflections

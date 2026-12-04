@@ -19,7 +19,7 @@
 // Reflections: the `reflections` texture where it is valid for this pane (see
 // tr_reflections_valid), else screen-space march, else BVH ray, else sky +
 // distant-city panorama. Lamp highlights go through fw_eval_local_lights
-// (ForwardShading.h), the adapter around the clustered light list.
+// (ForwardShading.h): clustered LTC area lights with shadow-map visibility.
 //
 // Fog is applied per pane at the pane's own depth.
 //
@@ -85,7 +85,7 @@ inline bool tr_reflections_valid(float4 refl, float3 gbufferNormal, float3 N, fl
 }
 
 inline GlassShading tr_shade(GlassVaryings in, bool frontFacing, constant TransparentParams& p,
-                             constant NFDrawData& draw, FWLightLists lists,
+                             constant NFDrawData& draw, constant NFLightingResources& lighting,
                              texture2d<float> sceneCopy, texture2d<float> linearDepth, texture2d<float> skyViewLUT,
                              texture2d<float> panorama, texture3d<float> fogVolume, texture2d<float> reflections,
                              texture2d<float> gbufferNormal,
@@ -154,9 +154,10 @@ inline GlassShading tr_shade(GlassVaryings in, bool frontFacing, constant Transp
     float3 diffuseColor = s.albedo * (1.0f - amount);
     float3 diffuse = 0.0f, specular = 0.0f;
     float3 f0 = float3((n - 1.0f) * (n - 1.0f) / ((n + 1.0f) * (n + 1.0f)));
-    fw_eval_local_lights(scene, lists, uv, paneDepth, P, N, V, diffuseColor, f0, roughness, diffuse, specular);
+    float shadowNoise = nf_shadow_noise(pixel, frame.frameIndex);
+    fw_eval_local_lights(scene, lighting, uv, paneDepth, P, N, V, diffuseColor, f0, roughness, shadowNoise, diffuse, specular);
     float3 color = reflected + specular * (1.0f + Ttotal) + diffuse + s.emissive + diffuseColor * su.ambient.rgb;
-    color += fw_moon_specular(scene, P, N, V, f0, roughness, 0.05f * nf_luminance(color) + 0.01f);
+    color += fw_moon_specular(scene, lighting, P, N, V, f0, roughness, paneDepth, shadowNoise);
 
     // Frosted glass: the scene behind is blurred by the roughness, and seen bent by refraction.
     float frost = smoothstep(0.04f, 0.3f, roughness);
@@ -191,8 +192,7 @@ fragment GlassOut transparent_fragment(GlassVaryings in [[stage_in]],
                                        bool frontFacing [[front_facing]],
                                        constant TransparentParams& p [[buffer(NFBufferIndexPass + 1)]],
                                        constant NFDrawData& draw [[buffer(NFBufferIndexPass)]],
-                                       device const NFClusterEntry* clusterGrid [[buffer(NFBufferIndexPass + 2)]],
-                                       device const uint* clusterIndices [[buffer(NFBufferIndexPass + 3)]],
+                                       constant NFLightingResources& lighting [[buffer(NFBufferIndexPass + 2)]],
                                        texture2d<float> sceneCopy [[texture(0)]],
                                        texture2d<float> linearDepth [[texture(1)]],
                                        texture2d<float> skyViewLUT [[texture(2)]],
@@ -202,8 +202,7 @@ fragment GlassOut transparent_fragment(GlassVaryings in [[stage_in]],
                                        texture2d<float> gbufferNormal [[texture(6)]],
                                        constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                                        constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
-    FWLightLists lists = { clusterGrid, clusterIndices };
-    GlassShading g = tr_shade(in, frontFacing, p, draw, lists, sceneCopy, linearDepth, skyViewLUT, panorama, fogVolume,
+    GlassShading g = tr_shade(in, frontFacing, p, draw, lighting, sceneCopy, linearDepth, skyViewLUT, panorama, fogVolume,
                               reflections, gbufferNormal, frame, scene);
     GlassOut o;
     o.added = float4(g.added, 0.0f);

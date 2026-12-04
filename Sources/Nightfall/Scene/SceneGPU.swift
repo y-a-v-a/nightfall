@@ -213,7 +213,10 @@ public final class SceneGPU {
     // MARK: - Per frame
 
     /// Uploads per-frame data for `slot` and refits the TLAS. Called by SceneUpdatePass.
-    public func update(scene: Scene, slot: Int, time: Float, commandBuffer: MTLCommandBuffer) throws {
+    /// `fogRange` is the froxel range (`settings.volumetrics.froxelRange`), stored in
+    /// `NFSceneUniforms.fogAlbedo.w` for passes that apply the fog (Fog.h).
+    public func update(scene: Scene, slot: Int, time: Float, fogRange: Float = 160,
+                       commandBuffer: MTLCommandBuffer) throws {
         frameSlot = slot
         precondition(scene.instances.count == instanceCount, "Scene instance count changed without a re-upload")
 
@@ -271,7 +274,7 @@ public final class SceneGPU {
         for (i, l) in scene.areaLights.enumerated() { lights[i] = l.gpu }
 
         // Scene uniforms.
-        var u = scene.environment.uniforms(time: time)
+        var u = scene.environment.uniforms(time: time, fogRange: fogRange)
         u.areaLightCount = UInt32(areaLightCount)
         u.distantLightCount = UInt32(distantLightCount)
         u.distantLightTileCount = UInt32(distantLightTiles.count)

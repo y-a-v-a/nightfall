@@ -14,7 +14,7 @@ import Metal
 /// `.mesh` water surfaces are not drawn yet.
 ///
 /// Inputs:  water surfaces, sceneColor, linearDepthPyramid, scene BVH,
-///          skyViewLUT, distantLightsPanorama, fogVolume, light clusters.
+///          skyViewLUT, distantLightsPanorama, fogVolume, lightingResources.
 /// Outputs: sceneColor, velocity, depth (water pixels).
 public final class WaterPass: RenderPass {
     public let name = "Water"
@@ -84,8 +84,7 @@ public final class WaterPass: RenderPass {
         frame.bindCommon(enc)
         enc.setVertexValue(p, index: NFBufferIndex.pass)
         enc.setFragmentValue(p, index: NFBufferIndex.pass)
-        enc.setFragmentBuffer(frame.buffer(.lightClusterGrid), offset: 0, index: NFBufferIndex.pass + 1)
-        enc.setFragmentBuffer(frame.buffer(.lightClusterIndices), offset: 0, index: NFBufferIndex.pass + 2)
+        enc.setFragmentBuffer(frame.buffer(.lightingResources), offset: 0, index: NFBufferIndex.pass + 1)
         enc.setFragmentTextures([copy, r.texture(.linearDepthPyramid), r.texture(.skyViewLUT),
                                  r.texture(.distantLightsPanorama), r.texture(.fogVolume)], startingAt: 0)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Self.grid * Self.grid * 6,

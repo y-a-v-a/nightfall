@@ -18,7 +18,8 @@
 // does not bleed between skin and background.
 //
 // The unblurred diffuse light is recomputed exactly as LightingComposite does:
-// directDiffuse + diffuseColor * giDiffuse.rgb * (occlusion * giDiffuse.a).
+// directDiffuse + diffuseColor * giDiffuse.rgb * occlusion (giDiffuse.rgb
+// already carries the ray-traced occlusion; giDiffuse.a is for specular only).
 
 #include "Common.h"
 #include "Fullscreen.h"
@@ -62,7 +63,7 @@ inline float3 skin_diffuse_color(float4 albedo, float4 material) {
 inline float3 skin_diffuse_light(uint2 p, texture2d<float> directDiffuse, texture2d<float> gi,
                                  texture2d<float> albedo, texture2d<float> material) {
     float4 a = albedo.read(p), m = material.read(p), g = gi.read(p);
-    return directDiffuse.read(p).rgb + skin_diffuse_color(a, m) * g.rgb * (m.b * g.a);
+    return directDiffuse.read(p).rgb + skin_diffuse_color(a, m) * g.rgb * m.b;
 }
 
 inline float3 skin_irradiance(uint2 p, texture2d<float> directDiffuse, texture2d<float> gi,

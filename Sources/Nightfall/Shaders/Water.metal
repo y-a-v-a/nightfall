@@ -22,13 +22,14 @@
 //               of a small patch of light. Applied to the floor's light.
 //   reflection  Fresnel (exact dielectric). Lookup order: screen-space march,
 //               BVH ray with cheap lighting, sky + distant-city panorama.
-//   specular    moon and clustered area lights with the BRDF.h GGX.
+//   specular    moon and clustered area lights (LTC, shadow maps) through
+//               ForwardShading.h, the same lighting as the opaque scene.
 //   shoreline   the surface fades in over the first few cm of water depth.
 //   from below  the surface reflects the pool (total internal reflection past
 //               the critical angle) and transmits the sky above it (coarse).
 //
 // Inputs:  waterSurfaces, sceneColor copy, linearDepthPyramid, scene BVH,
-//          skyViewLUT, distantLightsPanorama, fogVolume, light clusters
+//          skyViewLUT, distantLightsPanorama, fogVolume, lightingResources
 // Outputs: sceneColor, velocity, depth (water pixels)
 
 #include "ForwardShading.h"
@@ -180,8 +181,7 @@ inline float3 water_lamp_glow(float3 I, float3 c, float3 P, float3 T, float L, f
 fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
                                  bool frontFacing [[front_facing]],
                                  constant WaterParams& p [[buffer(NFBufferIndexPass)]],
-                                 device const NFClusterEntry* clusterGrid [[buffer(NFBufferIndexPass + 1)]],
-                                 device const uint* clusterIndices [[buffer(NFBufferIndexPass + 2)]],
+                                 constant NFLightingResources& lighting [[buffer(NFBufferIndexPass + 1)]],
                                  texture2d<float> sceneCopy [[texture(0)]],
                                  texture2d<float> linearDepth [[texture(1)]],
                                  texture2d<float> skyViewLUT [[texture(2)]],
@@ -230,6 +230,7 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
 
     FWReflectionInputs env = { sceneCopy, linearDepth, skyViewLUT, panorama };
     float jitter = nf_ign(in.position.xy, uint(p.misc.y));
+    float shadowNoise = nf_shadow_noise(uint2(in.position.xy), frame.frameIndex);
     float3 color;
     float3 Rdir = reflect(-V, N);
     float3 refracted = 0.0f;
@@ -282,7 +283,7 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
             if (c.y > surfaceY) continue;
             float2 centre = s.transform[3].xz;
             if (any(abs(c.xz - centre) > s.extent.xy + 1.0f)) continue;   // a lamp in some other pool
-            float3 I = nf_area_light_intensity(light, normalize(P + Tdir * min(pathLength, 2.0f) - c));
+            float3 I = fw_area_light_intensity(light, normalize(P + Tdir * min(pathLength, 2.0f) - c));
             inScatter += water_lamp_glow(I, c, P, Tdir, pathLength, sigmaS, sigmaT);
         }
         refracted = floorColor * transmittance + inScatter;
@@ -296,10 +297,9 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
                                           jitter, frame);
         float3 f0 = float3((n - 1.0f) * (n - 1.0f) / ((n + 1.0f) * (n + 1.0f)));
         float3 diffuse = 0.0f, specular = 0.0f;
-        FWLightLists lists = { clusterGrid, clusterIndices };
-        fw_eval_local_lights(scene, lists, uv, waterDepth, P, N, V, float3(0.0f), f0, roughness, diffuse, specular);
+        fw_eval_local_lights(scene, lighting, uv, waterDepth, P, N, V, float3(0.0f), f0, roughness, shadowNoise, diffuse, specular);
         color = F * refl.radiance + (1.0f - F) * refracted;
-        specular += fw_moon_specular(scene, P, N, V, f0, roughness, 0.05f * nf_luminance(color) + 0.01f);
+        specular += fw_moon_specular(scene, lighting, P, N, V, f0, roughness, waterDepth, shadowNoise);
         color += specular;
 
         // Shoreline: fade the surface in over the first few cm of depth.

@@ -8,7 +8,8 @@ import simd
 /// Fog.h). Each froxel evaluates, at a jittered position, the height fog,
 /// marine layer and 3D noise density, and the light scattered from the moon
 /// (cascade shadow visibility), from every volumetric local light in its
-/// cluster (shadow-map visibility, through the adapter in FogLights.h), from
+/// cluster (shadow-map visibility, through the adapter in FogLights.h, which
+/// reads DeferredLightingPass's `lightingResources` argument buffer), from
 /// the city below (the emission pyramid also used by the sky glow) and from
 /// the sky. It is blended with last frame's grid, reprojected, then integrated
 /// front to back into `fogVolume`.
@@ -24,7 +25,7 @@ import simd
 /// to every pixel, sky included.
 ///
 /// Inputs:  depth, environment, cloudLayer(Depth), skyViewLUT, cityLightPyramid,
-///          lightClusterGrid/Indices, shadowCascades/Atlas/Data, localShadows.
+///          lightingResources (cluster lists, shadow maps).
 /// Outputs: fogVolume, fogFarScatter, fogFarTransmittance, sceneColor (fogged),
 ///          debug (view `fog`: left half in-scattering, right half transmittance).
 public final class VolumetricFogPass: RenderPass {
@@ -40,10 +41,9 @@ public final class VolumetricFogPass: RenderPass {
     private let clearKernel: ComputeKernel
     private let noise: AtmosphereNoise
 
-    // Stand-ins bound when another group's resource is not registered (a
-    // custom pass list without ShadowPass or LightClusterPass).
-    private let dummyCascades: MTLTexture
-    private let dummyAtlas: MTLTexture
+    // Bound when `lightingResources` is not registered (a custom pass list
+    // without DeferredLightingPass); the inject kernel then skips local lights
+    // and moon shadows.
     private let dummyBuffer: MTLBuffer
     private let ambientBuffer: MTLBuffer
 
@@ -72,6 +72,7 @@ public final class VolumetricFogPass: RenderPass {
         static let farHistoryValid = Flags(rawValue: 1 << 3)
         static let debug = Flags(rawValue: 1 << 4)
         static let clouds = Flags(rawValue: 1 << 5)
+        static let lighting = Flags(rawValue: 1 << 6)
     }
 
     public init(context: RenderContext) throws {
@@ -85,19 +86,7 @@ public final class VolumetricFogPass: RenderPass {
         clearKernel = try ComputeKernel(context, file: file, function: "fog_volume_clear")
         noise = try AtmosphereNoise.shared(context)
 
-        let cd = MTLTextureDescriptor()
-        cd.textureType = .type2DArray
-        cd.pixelFormat = .depth32Float
-        cd.width = 1; cd.height = 1; cd.arrayLength = 1
-        cd.usage = [.shaderRead]
-        cd.storageMode = .private
-        dummyCascades = try context.makeTexture(cd, label: "fog.dummyCascades")
-        let ad = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: 1, height: 1, mipmapped: false)
-        ad.usage = [.shaderRead]
-        ad.storageMode = .private
-        dummyAtlas = try context.makeTexture(ad, label: "fog.dummyAtlas")
-        // Zeroed: NFShadowData with params.w = 0 (disabled), cluster entries with count 0.
-        dummyBuffer = try context.makeBuffer(length: max(MemoryLayout<NFShadowData>.stride, 4096), label: "fog.dummy")
+        dummyBuffer = try context.makeBuffer(length: 256, label: "fog.dummyLighting")
         ambientBuffer = try context.makeBuffer(length: 16, label: "fog.ambient", options: .storageModePrivate)
     }
 
@@ -130,15 +119,11 @@ public final class VolumetricFogPass: RenderPass {
                           far: SIMD4(Float(max(4, v.farSteps)), 0.85, v.froxelRange, 0))
     }
 
+    /// The lighting argument buffer DeferredLightingPass fills every frame
+    /// (cluster lists and shadow maps, LightingResources.h).
     private func bindLightResources(_ enc: MTLComputeCommandEncoder, _ frame: FrameContext) {
-        let r = frame.resources
-        enc.setTexture(r.textureIfPresent(.shadowCascades) ?? dummyCascades, index: 4)
-        enc.setTexture(r.textureIfPresent(.shadowAtlas) ?? dummyAtlas, index: 5)
         enc.setBuffer(ambientBuffer, offset: 0, index: NFBufferIndex.pass + 2)
-        enc.setBuffer(r.bufferIfPresent(.lightClusterGrid) ?? dummyBuffer, offset: 0, index: NFBufferIndex.pass + 3)
-        enc.setBuffer(r.bufferIfPresent(.lightClusterIndices) ?? dummyBuffer, offset: 0, index: NFBufferIndex.pass + 4)
-        enc.setBuffer(r.bufferIfPresent(.shadowData) ?? dummyBuffer, offset: 0, index: NFBufferIndex.pass + 5)
-        enc.setBuffer(r.bufferIfPresent(.localShadows) ?? dummyBuffer, offset: 0, index: NFBufferIndex.pass + 6)
+        enc.setBuffer(frame.resources.bufferIfPresent(.lightingResources) ?? dummyBuffer, offset: 0, index: NFBufferIndex.pass + 3)
     }
 
     public func execute(frame: FrameContext) throws {
@@ -151,6 +136,7 @@ public final class VolumetricFogPass: RenderPass {
         var flags: Flags = []
         if !frame.historyInvalid && frame.resources.isHistoryValid(Self.inject) { flags.insert(.historyValid) }
         if v.rayTracedShadowFallback { flags.insert(.rayTracedShadows) }
+        if frame.resources.bufferIfPresent(.lightingResources) != nil { flags.insert(.lighting) }
         if v.farRaymarch { flags.insert(.farEnabled) }
         if !frame.historyInvalid && frame.resources.isHistoryValid(.fogFarScatter) { flags.insert(.farHistoryValid) }
         if frame.debugView == .fog { flags.insert(.debug) }

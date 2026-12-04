@@ -2,29 +2,29 @@
 // other passes: Clusters.h (LightClusterPass), Shadows.h (ShadowPass) and
 // AreaLights.h (DeferredLightingPass). Owner: VolumetricFogPass.
 //
-// Every call the fog makes into those headers goes through the five
-// functions below, so when their owners change signatures or behaviour only
-// this file needs to follow. What the fog expects from them:
+// Every call the fog makes into those headers goes through the functions
+// below, so when their owners change signatures or behaviour only this file
+// needs to follow. The fog binds `frame.buffer(.lightingResources)` as
+// `constant NFLightingResources&` (LightingResources.h), the same argument
+// buffer forward passes use, so cluster lists and shadow maps always match
+// what DeferredLightingPass lit the surfaces with.
 //
-//   fog_cluster_lights      the cluster (Clusters.h nf_cluster_for) containing a
-//                           point at screen uv and linear view depth, and its
-//                           offset/count into lightClusterIndices. The fog
-//                           grid reaches 160 m and clusters reach 2 km, so
-//                           every froxel has a cluster.
-//   fog_moon_visibility     Shadows.h nf_directional_shadow at a point in the
-//                           air. The fog passes the light direction as the
-//                           "normal" (no normal bias in a medium). Returns 1
-//                           while the shadow data says shadows are disabled.
-//   fog_local_visibility    Shadows.h nf_local_light_shadow for lights with a
-//                           shadowIndex >= 0. While ShadowPass is a stub (no
-//                           light has a shadow index) and
+//   fog_cluster_lights      offset (x) and count (y) into lighting.clusterIndices
+//                           of the cluster (Clusters.h nf_cluster_for) holding a
+//                           point at screen uv and linear view depth. The fog
+//                           grid ends well inside the cluster range, so every
+//                           froxel has a cluster.
+//   fog_moon_visibility     Shadows.h nf_moon_visibility_fast: one comparison tap
+//                           in the moon cascades, tinted by coloured glass. RGB.
+//   fog_local_visibility    Shadows.h nf_area_light_visibility_fast for lights
+//                           with a shadow map (shadowIndex >= 0). Lights that ask
+//                           for shadows but have no map can, when
 //                           settings.volumetrics.rayTracedShadowFallback is on,
-//                           lights that ask for shadows (NFLightFlagShadowCached
-//                           or ...Dynamic) get a ray-traced visibility instead,
-//                           so light shafts can be judged before the merge.
-//   fog_light_intensity     AreaLights.h nf_area_light_intensity: luminous
-//                           intensity (cd) of a light towards a direction.
-//   fog_light_range_window  AreaLights.h nf_range_window.
+//                           get one occlusion ray instead (slow: off by default
+//                           now that ShadowPass renders real maps).
+//   fog_light_illuminance   AreaLights.h nf_area_light_illuminance: light arriving
+//                           at a point in the air (lux x colour), with the range
+//                           window and spot cone, and the direction to the light.
 
 #ifndef NF_FOG_LIGHTS_H
 #define NF_FOG_LIGHTS_H
@@ -34,40 +34,33 @@
 #include "AreaLights.h"
 #include "RayTracing.h"
 
-// Offset (x) and count (y) of the lights listed for the cluster at uv / depth.
-inline uint2 fog_cluster_lights(device const NFClusterEntry* grid, float2 uv, float linearDepth) {
-    NFClusterEntry e = grid[nf_cluster_for(saturate(uv), linearDepth)];
+inline uint2 fog_cluster_lights(constant NFLightingResources& lighting, float2 uv, float linearDepth) {
+    NFClusterEntry e = lighting.clusterGrid[nf_cluster_for(saturate(uv), linearDepth)];
     return uint2(e.offset, min(e.count, uint(NF_MAX_LIGHTS_PER_CLUSTER)));
 }
 
-inline float fog_moon_visibility(depth2d_array<float> cascades, constant NFShadowData& data,
-                                 float3 worldPosition, float3 toLight, float linearDepth, float noise) {
-    if (data.params.w == 0.0f || data.cascadeCount == 0u) return 1.0f;
-    return nf_directional_shadow(cascades, data, worldPosition, toLight, linearDepth, noise);
+inline float3 fog_moon_visibility(constant NFLightingResources& lighting, float3 worldPosition) {
+    return nf_moon_visibility_fast(lighting, worldPosition);
 }
 
-inline float fog_local_visibility(NFAreaLight light, depth2d<float> atlas, device const NFLocalShadow* shadows,
-                                  constant NFSceneResources& scene, float3 worldPosition, float3 toLight,
-                                  float distance, float noise, bool rayTracedFallback) {
+inline float3 fog_local_visibility(constant NFLightingResources& lighting, NFAreaLight light,
+                                   constant NFSceneResources& scene, float3 worldPosition, float3 toLight,
+                                   float distance, bool rayTracedFallback) {
     if (light.shadowIndex >= 0) {
-        return nf_local_light_shadow(atlas, shadows, light.shadowIndex, worldPosition, toLight, noise);
+        return nf_area_light_visibility_fast(lighting, light, worldPosition);
     }
     bool wantsShadow = (light.flags & (NFLightFlagShadowCached | NFLightFlagShadowDynamic)) != 0u;
     if (rayTracedFallback && wantsShadow && nf_scene_has_ray_tracing(scene)) {
         float size = max(light.right.w, light.up.w);
         float tMax = distance - size * 1.5f - 0.02f;
-        if (tMax <= 0.02f) return 1.0f;
-        return nf_trace_occluded(scene, worldPosition, toLight, 0.02f, tMax) ? 0.0f : 1.0f;
+        if (tMax <= 0.02f) return float3(1.0f);
+        return nf_trace_occluded(scene, worldPosition, toLight, 0.02f, tMax) ? float3(0.0f) : float3(1.0f);
     }
-    return 1.0f;
+    return float3(1.0f);
 }
 
-inline float3 fog_light_intensity(NFAreaLight light, float3 lightToPoint) {
-    return nf_area_light_intensity(light, lightToPoint);
-}
-
-inline float fog_light_range_window(float distance, float range) {
-    return nf_range_window(distance, range);
+inline float3 fog_light_illuminance(NFAreaLight light, float3 worldPosition, thread float3& toLight) {
+    return nf_area_light_illuminance(light, worldPosition, toLight);
 }
 
 #endif // NF_FOG_LIGHTS_H

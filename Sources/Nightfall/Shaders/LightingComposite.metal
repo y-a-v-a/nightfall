@@ -6,8 +6,10 @@
 //            + diffuseColor * giDiffuse.rgb * AO          (giDiffuse = irradiance / pi)
 //            + envBRDF * lerp(fallback, reflections.rgb, reflections.a)
 //            + emissive
-// where AO = material occlusion * giDiffuse.a and the reflection fallback for
-// zero confidence is the GI term (a rough ambient specular).
+// where AO = material occlusion (giDiffuse.rgb already carries the ray-traced
+// occlusion, so giDiffuse.a is not multiplied in again) and the reflection
+// fallback for zero confidence is the GI term (a rough ambient specular).
+// SkinPass recomputes the diffuse part with the same formula (Skin.metal).
 
 #include "GBuffer.h"
 #include "BRDF.h"

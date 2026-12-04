@@ -145,7 +145,7 @@ public struct Environment: Sendable {
 
     public init() {}
 
-    func uniforms(time: Float) -> NFSceneUniforms {
+    func uniforms(time: Float, fogRange: Float) -> NFSceneUniforms {
         var u = NFSceneUniforms()
         u.moonDirection = SIMD4(simd_normalize(moon.direction), moon.illuminance)
         u.moonColor = SIMD4(moon.color, moon.phase)
@@ -153,7 +153,7 @@ public struct Environment: Sendable {
         u.skyGlow = SIMD4(atmosphere.skyGlow, atmosphere.skyGlowFalloff)
         u.ambient = SIMD4(ambient, 0)
         u.fogParams = SIMD4(fog.density, fog.heightFalloff, fog.baseHeight, fog.anisotropy)
-        u.fogAlbedo = SIMD4(fog.albedo, 160)
+        u.fogAlbedo = SIMD4(fog.albedo, fogRange)
         u.atmosphere = SIMD4(atmosphere.planetRadius, atmosphere.thickness, atmosphere.rayleighScale, atmosphere.mieScale)
         u.clouds = SIMD4(clouds.coverage, clouds.baseAltitude, clouds.thickness, clouds.density)
         u.wind = SIMD4(wind.direction.x, wind.direction.y, wind.speed, wind.gustiness)

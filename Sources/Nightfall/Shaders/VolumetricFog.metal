@@ -42,6 +42,7 @@ enum FogFlags {
     FogFlagFarHistoryValid = 1u << 3,
     FogFlagDebug = 1u << 4,
     FogFlagClouds = 1u << 5,
+    FogFlagLighting = 1u << 6,     // `lighting` (NFLightingResources) is bound
 };
 
 struct FogPassParams {
@@ -91,17 +92,12 @@ kernel void fog_inject(texture3d<float, access::write> outInject [[texture(0)]],
                        texture3d<float> history [[texture(1)]],
                        texture3d<float> noise [[texture(2)]],
                        texture2d<float> cityPyramid [[texture(3)]],
-                       depth2d_array<float> cascades [[texture(4)]],
-                       depth2d<float> shadowAtlas [[texture(5)]],
                        constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                        constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
                        constant AtmosphereParams& a [[buffer(NFBufferIndexPass)]],
                        constant FogPassParams& fp [[buffer(NFBufferIndexPass + 1)]],
                        device const float4* ambientBuf [[buffer(NFBufferIndexPass + 2)]],
-                       device const NFClusterEntry* clusterGrid [[buffer(NFBufferIndexPass + 3)]],
-                       device const uint* clusterIndices [[buffer(NFBufferIndexPass + 4)]],
-                       constant NFShadowData& shadowData [[buffer(NFBufferIndexPass + 5)]],
-                       device const NFLocalShadow* localShadows [[buffer(NFBufferIndexPass + 6)]],
+                       constant NFLightingResources& lighting [[buffer(NFBufferIndexPass + 3)]],
                        uint3 gid [[thread_position_in_grid]]) {
     uint3 grid = fp.grid.xyz;
     if (any(gid >= grid)) return;
@@ -121,38 +117,34 @@ kernel void fog_inject(texture3d<float, access::write> outInject [[texture(0)]],
 
     float sigmaT = fog_density(P, a, noise);
     float3 sigmaS = sigmaT * a.fogAlbedo.rgb;
-    float noiseVal = fract(colDither + float(frame.frameIndex % 16u) * 0.618f);
-
     float3 Lin = 0.0f;   // phase-weighted incoming radiance (nits)
     if (sigmaT > 1e-8f) {
-        // Moon (and sun) with cascade shadow visibility.
-        float vis = fog_moon_visibility(cascades, shadowData, P, a.moonDir.xyz, depth, noiseVal);
+        bool lit = (fp.grid.w & FogFlagLighting) != 0u;
+        // Moon (and sun) with cascade shadow visibility (tinted by glass).
+        float3 vis = lit ? fog_moon_visibility(lighting, P) : float3(1.0f);
         Lin += a.moonGround.rgb * atmo_fog_phase(a, dot(a.moonDir.xyz, dir)) * vis;
         if (a.sunE.w > 0.0f) {
             Lin += a.sunGround.rgb * atmo_fog_phase(a, dot(a.sunDir.xyz, dir)) * vis;
         }
         // Local lights of this froxel's cluster.
-        uint2 range2 = fog_cluster_lights(clusterGrid, uv, depth);
+        uint2 range2 = lit ? fog_cluster_lights(lighting, uv, depth) : uint2(0u);
         bool rt = (fp.grid.w & FogFlagRayTracedShadows) != 0u;
         for (uint k = 0; k < range2.y; ++k) {
-            uint li = clusterIndices[range2.x + k];
+            uint li = lighting.clusterIndices[range2.x + k];
             if (li >= scene.uniforms->areaLightCount) continue;
             // Reject lights out of range from their position alone, before
-            // loading the whole light record.
+            // loading the whole light record (the range is measured from the
+            // emitting shape, so pad by the light's size).
             float4 lp = scene.areaLights[li].position;
             float3 toL = lp.xyz - P;
             float d2 = dot(toL, toL);
-            if (d2 >= lp.w * lp.w) continue;
+            if (d2 >= lp.w * lp.w * 1.5f + 4.0f) continue;
             NFAreaLight light = scene.areaLights[li];
             if ((light.flags & NFLightFlagVolumetric) == 0u) continue;
-            float d = sqrt(d2);
-            float window = fog_light_range_window(d, light.position.w);
-            if (window <= 0.0f) continue;
-            float3 L = toL / max(d, 1e-4f);
-            float size = max(light.right.w, light.up.w);
-            float3 E = fog_light_intensity(light, -L) * window / max(d2, size * size + 1e-4f);
+            float3 L;
+            float3 E = fog_light_illuminance(light, P, L);
             if (all(E <= 0.0f)) continue;
-            float v = fog_local_visibility(light, shadowAtlas, localShadows, scene, P, L, d, noiseVal, rt);
+            float3 v = fog_local_visibility(lighting, light, scene, P, L, sqrt(d2), rt);
             Lin += E * atmo_fog_phase(a, dot(L, dir)) * v;
         }
         // The city below: emissive surfaces at distance, as an upward sheet.

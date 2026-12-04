@@ -9,8 +9,9 @@ import Metal
 /// dual-source blending (`result = added + transmittance × behind`) so tinted
 /// glass filters colour. Reflections come from the `reflections` texture when
 /// it is valid for the pane, else a screen-space march, else a BVH ray, else
-/// the sky and distant-city panorama. Lamp highlights go through the clustered
-/// light adapter in ForwardShading.h. Frosted glass samples a blurred mip chain
+/// the sky and distant-city panorama. Lamp highlights and the moon glint go
+/// through ForwardShading.h: clustered LTC lights and shadow maps from
+/// `lightingResources`, the same lighting as the opaque scene. Frosted glass samples a blurred mip chain
 /// of the scene. Fog is applied per pane at its own depth. Shading is in
 /// Transparent.metal.
 ///
@@ -19,8 +20,8 @@ import Metal
 /// rather than the scene behind it. Reflections use the motion of their virtual
 /// image. Glass writes no depth.
 ///
-/// Inputs:  transparent draws, sceneColor, linearDepthPyramid, depth, light
-///          clusters, reflections, gbufferNormal, fogVolume, skyViewLUT,
+/// Inputs:  transparent draws, sceneColor, linearDepthPyramid, depth,
+///          lightingResources, reflections, gbufferNormal, fogVolume, skyViewLUT,
 ///          distantLightsPanorama, scene BVH.
 /// Outputs: sceneColor (blended), velocity (blended).
 public final class TransparentPass: RenderPass {
@@ -106,8 +107,7 @@ public final class TransparentPass: RenderPass {
         enc.setDepthStencilState(depthState)
         frame.bindCommon(enc)
         enc.setFragmentValue(p, index: NFBufferIndex.pass + 1)
-        enc.setFragmentBuffer(frame.buffer(.lightClusterGrid), offset: 0, index: NFBufferIndex.pass + 2)
-        enc.setFragmentBuffer(frame.buffer(.lightClusterIndices), offset: 0, index: NFBufferIndex.pass + 3)
+        enc.setFragmentBuffer(frame.buffer(.lightingResources), offset: 0, index: NFBufferIndex.pass + 2)
         enc.setFragmentTextures([copy, r.texture(.linearDepthPyramid), r.texture(.skyViewLUT), r.texture(.distantLightsPanorama),
                                  r.texture(.fogVolume), r.texture(.reflections), r.texture(.gbufferNormal)], startingAt: 0)
         drawItems(items, encoder: enc, scene: frame.scene)

@@ -52,10 +52,11 @@ public struct RenderSettings: Equatable, Sendable {
         public var temporalBlend: Float = 0.9
         /// Steps of the far raymarch per half-resolution pixel.
         public var farSteps = 24
-        /// Until ShadowPass fills the shadow maps, trace rays (when the scene
-        /// has an acceleration structure) for the visibility of lights that ask
-        /// for shadows, so light shafts are visible. Off once real shadows exist.
-        public var rayTracedShadowFallback = true
+        /// For lights that ask for shadows but have no shadow map (no
+        /// `shadowIndex`, e.g. ShadowPass off or the atlas full), trace one
+        /// occlusion ray per froxel and light instead. Costs tens of
+        /// milliseconds on a lit interior; ShadowPass maps are used otherwise.
+        public var rayTracedShadowFallback = false
     }
 
     public struct Clouds: Equatable, Sendable {
