@@ -26,7 +26,8 @@
 //
 // RTPassParams.tuning:  x = screen trace iterations, y = maxRoughness,
 //                       z = max history (rough), w = spatial radius cap (trace px).
-// RTPassParams.tuning2: xy = previous pixel offset, z = max history (mirror).
+// RTPassParams.tuning2: xy = previous pixel offset, z = max history (mirror),
+//                       w = mirror ray length (m; RenderSettings.Reflections.mirrorRayLength).
 
 #include "HybridTrace.h"
 #include "Denoise.h"
@@ -162,10 +163,12 @@ kernel void refl_trace(depth2d<float, access::read> depth [[texture(0)]],
     tr.screen.minHitDistance = 2.0f * lin * rt_pixel_angle(frame);
     // Rough lobes blur the far field anyway: shorter rays, then the cache.
     bool mirror = roughness < REFL_MIRROR_ROUGHNESS;
-    // The far city is sprites (not in the BVH), so long rays only find terrain:
-    // mirrors stop at REFL_MIRROR_RAY_LENGTH, rough lobes sooner, then cache or sky.
-    tr.maxDistance = mirror ? min(params.maxDistance, REFL_MIRROR_RAY_LENGTH)
-                            : mix(REFL_MIRROR_RAY_LENGTH, 20.0f, saturate(roughness / maxRoughness));
+    // Mirrors stop at the mirror ray length (a setting; the demo's far city is
+    // sprites, not in the BVH, so longer rays there only find terrain), rough
+    // lobes sooner, then cache or sky.
+    float mirrorLength = params.tuning2.w > 0.0f ? params.tuning2.w : REFL_MIRROR_RAY_LENGTH;
+    tr.maxDistance = mirror ? min(params.maxDistance, mirrorLength)
+                            : mix(mirrorLength, 20.0f, saturate(roughness / maxRoughness));
     tr.farIsSky = mirror;
 
     float3 origin = P + N * (0.005f + 0.001f * lin);

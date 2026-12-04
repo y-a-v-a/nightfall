@@ -97,7 +97,8 @@ public final class ReflectionPass: RenderPass {
         params.maxRadiance = Self.maxRadiance
         let prevOffset = RTPixelPattern.offset(frame: frame.frameIndex - 1, scale: scale)
         params.tuning = SIMD4(Self.screenIterations, max(settings.maxRoughness, 0.01), Self.maxHistoryRough, Self.spatialRadius)
-        params.tuning2 = SIMD4(Float(prevOffset.x), Float(prevOffset.y), Self.maxHistoryMirror, 0)
+        params.tuning2 = SIMD4(Float(prevOffset.x), Float(prevOffset.y), Self.maxHistoryMirror,
+                               min(max(settings.mirrorRayLength, 1), Self.maxDistance))
         var flags: RTPassFlags = []
         if settings.screenSpace && r.isHistoryValid(.sceneColorHistory) && !frame.historyInvalid { flags.insert(.screenTrace) }
         if hasRT { flags.insert(.rayTrace) }

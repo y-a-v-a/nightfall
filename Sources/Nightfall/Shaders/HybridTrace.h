@@ -100,8 +100,15 @@ inline RTHybridResult rt_trace_hybrid(constant NFSceneResources& scene, RTLighti
 
     if (t.useBVH) {
         float3 T = 1.0f;
-        NFRayHit h = ctx.hasGlass ? rt_trace_scene(scene, origin, dir, tStart, t.maxDistance, T)
-                                  : rt_trace_opaque(scene, origin, dir, tStart, t.maxDistance);
+        // The screen march may end beyond the BVH range (it has its own,
+        // longer limit). Then nothing is left to trace: a miss, not a ray
+        // whose minimum distance is past its maximum.
+        NFRayHit h;
+        h.hit = false;
+        if (tStart < t.maxDistance) {
+            h = ctx.hasGlass ? rt_trace_scene(scene, origin, dir, tStart, t.maxDistance, T)
+                             : rt_trace_opaque(scene, origin, dir, tStart, t.maxDistance);
+        }
         if (!h.hit) {
             if (!t.farIsSky) {
                 res.radiance = T;      // transmittance through glass, for the caller's fallback

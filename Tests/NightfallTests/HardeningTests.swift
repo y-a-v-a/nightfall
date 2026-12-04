@@ -183,3 +183,47 @@ final class SceneIdentityTests: XCTestCase {
         XCTAssertNotEqual(first, again, "uploading the same scene again is a new upload")
     }
 }
+
+/// A mirror shows ray-traced geometry up to `mirrorRayLength`, not a fixed
+/// 80 m that suits only the demo city.
+final class ReflectionRangeTests: XCTestCase {
+    private func floorBrightness(mirrorRayLength: Float) throws -> Double {
+        let context = try RenderContext()
+        try XCTSkipUnless(context.capabilities.supportsRayTracing)
+        let scene = Scene()
+        var mirror = Material(name: "mirror", baseColor: SIMD3(repeating: 0.9), metallic: 1, roughness: 0.02)
+        mirror.doubleSided = true
+        let floor = scene.add(MeshBuilder.plane(size: SIMD2(60, 60)).mesh(name: "floor", material: scene.add(mirror)))
+        scene.addInstance(of: floor)
+        // A bright wall 150 m away: beyond 80 m, inside 300 m.
+        let wallMaterial = scene.add(Material.emissive(name: "wall", color: SIMD3(1, 1, 1), nits: 500))
+        let wall = scene.add(MeshBuilder.box(size: SIMD3(600, 300, 1), center: SIMD3(0, 150, -150)).mesh(name: "wall", material: wallMaterial))
+        scene.addInstance(of: wall)
+        var settings = RenderSettings.high
+        settings.upscaling.mode = .native
+        settings.reflections.screenSpace = false
+        settings.reflections.mirrorRayLength = mirrorRayLength
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let camera = Camera.lookingAt(eye: SIMD3(0, 2, 0), target: SIMD3(0, 0, -10))
+        let target = try ImageExport.makeTarget(context: context, width: 128, height: 72)
+        for _ in 0..<8 { try renderer.render(scene: scene, camera: camera, to: target) }
+        renderer.waitUntilIdle()
+        let image = try ImageExport.read(target, context: context)
+        // Bottom quarter: the floor close to the camera.
+        var sum = 0.0, n = 0.0
+        for y in (image.height * 3 / 4)..<image.height {
+            for x in 0..<image.width {
+                let p = image.pixel(x: x, y: y)
+                sum += Double(p.x) + Double(p.y) + Double(p.z); n += 3
+            }
+        }
+        return sum / n
+    }
+
+    func testLongerMirrorRaysShowFarGeometry() throws {
+        let short = try floorBrightness(mirrorRayLength: 80)
+        let long = try floorBrightness(mirrorRayLength: 300)
+        XCTAssertGreaterThan(long, short + 20, "80 m: \(short), 300 m: \(long)")
+    }
+}
