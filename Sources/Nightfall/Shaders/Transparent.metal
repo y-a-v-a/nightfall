@@ -159,7 +159,8 @@ fragment GlassOut transparent_fragment(GlassVaryings in [[stage_in]],
     float3 f0 = float3((g.n - 1.0f) * (g.n - 1.0f) / ((g.n + 1.0f) * (g.n + 1.0f)));
     if (front) {
         float noise = nf_shadow_noise(uint2(in.position.xy), frame.frameIndex);
-        float3 spec = fw_eval_specular_lights(scene, lighting, uv, paneDepth, P, N, V, f0, roughness, noise);
+        float3 spec = fw_eval_specular_lights(scene, lighting, uv, paneDepth, P, N, V, f0, roughness, noise,
+                                              fw_pixel_angle(frame));
         spec += fw_moon_specular(scene, lighting, P, N, V, f0, roughness, paneDepth, noise);
         color += spec * (g.Rtotal / max(g.R, 1e-4f));      // the back face reflects the lamp too
     }

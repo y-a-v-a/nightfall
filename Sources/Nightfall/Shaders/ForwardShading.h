@@ -205,9 +205,15 @@ inline float4 fw_front_reflection(texture2d<float> accum, texture2d<float> guide
 // on this smooth surface: the mirror direction must point within a few lobe widths of the
 // light. Glass and water are smooth, so most lights fail this cheap test and never reach
 // the LTC integral or the shadow lookup.
+//
+// `mirrorPixelAngle` > 0 says the surface is a flat mirror (a glass pane) seen with pixels
+// that wide (rad). A flat mirror keeps angles, so a globe light in it is an exact round disc:
+// Fresnel times the globe's own brightness, with an edge one pixel wide. The LTC integral
+// would draw it as the 16-sided polygon it uses for the outline, which shows on a mirror.
+// Pass 0 for rippled water, whose normal changes from pixel to pixel.
 inline float3 fw_eval_specular_lights(constant NFSceneResources& scene, constant NFLightingResources& lighting,
                                       float2 uv, float linearDepth, float3 P, float3 N, float3 V,
-                                      float3 f0, float roughness, float noise) {
+                                      float3 f0, float roughness, float noise, float mirrorPixelAngle) {
     NFClusterEntry cluster = lighting.clusterGrid[nf_cluster_for(saturate(uv), linearDepth)];
     uint count = min(cluster.count, uint(NF_MAX_LIGHTS_PER_CLUSTER));
     float3 specular = 0.0f;
@@ -226,7 +232,21 @@ inline float3 fw_eval_specular_lights(constant NFSceneResources& scene, constant
         float extent = max(light.right.w, light.up.w) + (light.shape == NFLightShapeTube ? light.right.w : 0.0f);
         float angularRadius = atan(extent / max(d, 1e-3f));
         float lobe = min(angularRadius + 3.0f * alpha + 0.03f, 1.5f);
-        if (dot(R, toLight / max(d, 1e-4f)) < cos(lobe)) continue;
+        float cosToLight = dot(R, toLight / max(d, 1e-4f));
+        if (cosToLight < cos(lobe)) continue;
+        if (mirrorPixelAngle > 0.0f && light.shape == NFLightShapeSphere && 4.0f * alpha < angularRadius) {
+            NFLightOutline shape;
+            if (!nf_area_light_shape(light, P, shape)) continue;
+            float sphereRadius = asin(min(light.right.w / max(d, 1e-3f), 1.0f));
+            float edge = max(mirrorPixelAngle, 2.0f * alpha);
+            float cover = saturate((sphereRadius - acos(min(cosToLight, 1.0f))) / edge + 0.5f);
+            if (cover <= 0.0f) continue;
+            float c = 1.0f - saturate(dot(N, V));
+            float3 F = f0 + (1.0f - f0) * (c * c * c * c * c);
+            specular += F * light.luminance.rgb * (shape.attenuation * cover)
+                      * nf_area_light_visibility(lighting, light, P, N, noise);
+            continue;
+        }
         if (!built) { s = nf_ltc_surface(lighting, P, N, V, float3(0.0f), f0, roughness); built = true; }
         NFLightSample ls = nf_eval_area_light_ltc(lighting, s, light);
         if (all(ls.specular <= 0.0f)) continue;

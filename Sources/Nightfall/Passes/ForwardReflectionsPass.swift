@@ -63,8 +63,8 @@ public final class ForwardReflectionsPass: RenderPass {
     /// The water's ripple texture. Filled here, first thing each frame, because the
     /// pre-pass below already needs the water's normals; WaterPass reads it later.
     private let ripples: WaterRipples
-    /// Pixels per traced sample along each axis: 4 (one ray per 4×4 block), or 2 with
-    /// `RenderDiagnostics.forwardReflectionBlock`. A ray costs a lot where the GPU walks
+    /// Pixels per traced sample along each axis: 4 (one ray per 4×4 block), or 2 in the film
+    /// tier or with `RenderDiagnostics.forwardReflectionBlock`. A ray costs a lot where the GPU walks
     /// the BVH in software, and water and glass reflections are smooth enough for 4.
     private var block = 4
 
@@ -100,7 +100,10 @@ public final class ForwardReflectionsPass: RenderPass {
     }
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
-        block = resources.diagnostics.forwardReflectionBlock == 2 ? 2 : 4
+        // The film tier is the quality reference: one ray per 2×2 block keeps near reflections
+        // (the room in the glass) sharp. Real-time tiers trace one per 4×4.
+        let film = resources.settings.quality == .film
+        block = resources.diagnostics.forwardReflectionBlock == 2 || film ? 2 : 4
         try resources.register(Self.frontKey, TextureSpec(.rgba16Float))
         try resources.register(Self.frontDepthKey, TextureSpec(.depth32Float, usage: [.shaderRead], clear: .depth(0)))
         let reduced = TextureSize.render(1 / Float(block))

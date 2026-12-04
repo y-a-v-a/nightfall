@@ -565,7 +565,7 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
         FWReflection refl = water_reflection(front, reflAccum, reflGuide, in.position.xy, waterDepth, skyViewLUT, panorama, Rdir,
                                              frame.invRenderSize);
         float3 f0 = float3((n - 1.0f) * (n - 1.0f) / ((n + 1.0f) * (n + 1.0f)));
-        float3 specular = front ? fw_eval_specular_lights(scene, lighting, uv, waterDepth, P, N, V, f0, roughness, shadowNoise)
+        float3 specular = front ? fw_eval_specular_lights(scene, lighting, uv, waterDepth, P, N, V, f0, roughness, shadowNoise, 0.0f)
                                 : float3(0.0f);
         color = F * refl.radiance + (1.0f - F) * refracted;
         specular += fw_moon_specular(scene, lighting, P, N, V, f0, roughness, waterDepth, shadowNoise);
