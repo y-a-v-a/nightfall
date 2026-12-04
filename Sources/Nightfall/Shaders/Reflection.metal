@@ -30,6 +30,7 @@
 
 #include "HybridTrace.h"
 #include "Denoise.h"
+#include "ForwardPanorama.h"
 
 #define REFL_NO_ANSWER  (-1.0f)
 #define REFL_NOT_TRACED (-2.0f)
@@ -59,6 +60,7 @@ kernel void refl_trace(depth2d<float, access::read> depth [[texture(0)]],
                        texture2d<float, access::write> outGuide [[texture(10)]],
                        texture2d<float> giDiffuse [[texture(11)]],
                        texture3d<float> fogVolume [[texture(12)]],
+                       texture2d<float> panorama [[texture(13)]],
                        constant RTPassParams& params [[buffer(NFBufferIndexPass)]],
                        device const RTCacheProbe* probes [[buffer(NFBufferIndexPass + 1)]],
                        constant RTCacheParams& cp [[buffer(NFBufferIndexPass + 2)]],
@@ -115,8 +117,11 @@ kernel void refl_trace(depth2d<float, access::read> depth [[texture(0)]],
                   && rt_cache_irradiance(probes, cacheVisibility, cp, P, N, V, E);
         if (ok) {
             float3 gi = giDiffuse.read(p).rgb;
-            // Brightness ratio only (per-channel ratios of noisy probes show as coloured cells).
-            float ratio = clamp(nf_luminance(L) / max(nf_luminance(E) * NF_INV_PI, 1e-6f), 0.25f, 2.0f);
+            // Brightness ratio only (per-channel ratios of noisy probes show as coloured
+            // cells), in a narrow range and fading to 1 towards the roughest surfaces,
+            // whose lobe is nearly the whole hemisphere: probe noise must not show.
+            float ratio = clamp(nf_luminance(L) / max(nf_luminance(E) * NF_INV_PI, 1e-6f), 0.6f, 1.6f);
+            ratio = mix(ratio, 1.0f, saturate((roughness - 0.6f * maxRoughness) / (0.4f * maxRoughness)));
             L = (params.flags & RT_FLAG_DENOISE) != 0u ? gi * ratio : L;
         }
         outRaw.write(ok ? float4(rt_clamp_luminance(rt_sanitize(L), params.maxRadiance), 0.0f)
@@ -170,8 +175,22 @@ kernel void refl_trace(depth2d<float, access::read> depth [[texture(0)]],
     uint shade = roughness < 0.3f ? RT_SHADE_SPECULAR : 0u;
     RTHybridResult r = rt_trace_hybrid(scene, ctx, frame, tr, origin, dir, uh, seed, shade);
     float4 result;
+    // The ray left the scene: the sky (whose lookup table already holds the
+    // city's ground glow below the horizon, from the city emission map: the
+    // right average for rough lobes) plus, for sharp reflections, the city's
+    // individual lights from the panorama (already dimmed by haze; not fogged
+    // again). The panorama fades out by roughness 0.3, where the lights would
+    // only sparkle and the ground glow already carries their average.
+    float panoramaWeight = (params.flags & RT_FLAG_PANORAMA) != 0u ? 1.0f - smoothstep(0.05f, 0.3f, roughness) : 0.0f;
     if (r.source == RT_SOURCE_FAR) {
-        result = float4(rt_far_radiance(scene, ctx, origin, dir, r), tr.maxDistance);
+        bool fromCache;
+        float3 L = rt_far_radiance(scene, ctx, origin, dir, r, fromCache);
+        if (!fromCache && panoramaWeight > 0.0f) L += fw_distant_light_panorama(panorama, dir) * (panoramaWeight * r.radiance);
+        result = float4(L, tr.maxDistance);
+    } else if (r.source == RT_SOURCE_SKY) {
+        float3 L = r.radiance;
+        if (panoramaWeight > 0.0f) L += fw_distant_light_panorama(panorama, dir) * panoramaWeight;
+        result = float4(L, min(r.distance, 1.0e4f));
     } else if (r.source <= RT_SOURCE_SKY) {
         result = float4(r.radiance, min(r.distance, 1.0e4f));
     } else {
@@ -310,10 +329,14 @@ kernel void refl_temporal(texture2d<float> raw [[texture(0)]],
     }
 
     float maxLen = mix(params.tuning2.z, params.tuning.z, saturate(roughness * 2.5f));
+    // Fast-moving pixels keep a shorter history: a long one smears the
+    // reflected image (which moves differently from the surface) under motion.
+    float speed = length(velocity.read(p).xy * frame.renderSize);   // render px per frame
+    maxLen = max(4.0f, maxLen / (1.0f + 0.25f * speed));
     float len = haveHistory ? min(meta.x + sampleWeight, maxLen) : max(sampleWeight, 1.0f);
     if (haveHistory && n >= 3.0f) {
         // Ghosting guard: history may not stray far from what this frame sees nearby.
-        float k = mix(1.25f, 3.0f, saturate(roughness * 2.0f));
+        float k = mix(1.25f, 2.0f, saturate(roughness * 2.0f));
         float3 h = rt_rgb_to_ycocg(hist.rgb);
         float3 hc = clamp(h, mean - k * sigma - 1e-4f, mean + k * sigma + 1e-4f);
         float moved = length(hc - h) / max(mean.x + k * sigma.x, 1e-4f);
@@ -426,21 +449,28 @@ kernel void refl_upsample(texture2d<float> filtered [[texture(0)]],
     float wsum = 0.0f;
     float bestScore = -1.0f;
     float4 best = float4(0.0f);
-    for (int i = 0; i < 4; ++i) {
-        int2 o = int2(i & 1, i >> 1);
-        int2 q = clamp(int2(b) + o, int2(0), size - 1);
-        float4 gq = guide.read(uint2(q));
-        if (rt_guide_is_sky(gq)) continue;
-        float wz = exp(-abs(gq.x - lin) / (0.03f * lin + 0.01f));
-        float wn = rt_normal_weight(N, rt_guide_normal(gq), 32.0f);
-        float wr = exp(-abs(gq.w - roughness) * 12.0f);
-        float wb = (o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y);
-        float4 c = filtered.read(uint2(q));
-        float score = wz * wn * wr;
-        if (score > bestScore) { bestScore = score; best = c; }
-        float w = (wb + 1e-3f) * score;
-        sum += c * w;
-        wsum += w;
+    // 3x3 trace pixels around the nearest one, tent weight 1.5 trace pixels wide:
+    // the old 2x2 bilinear showed the trace grid as blocks at quarter resolution.
+    float2 centre = pos - 0.5f;
+    int2 c0 = int2(floor(pos));
+    (void)b; (void)f;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            int2 q = clamp(c0 + int2(x, y), int2(0), size - 1);
+            float4 gq = guide.read(uint2(q));
+            if (rt_guide_is_sky(gq)) continue;
+            float wz = exp(-abs(gq.x - lin) / (0.03f * lin + 0.01f));
+            float wn = rt_normal_weight(N, rt_guide_normal(gq), 32.0f);
+            float wr = exp(-abs(gq.w - roughness) * 12.0f);
+            float2 dq = abs(float2(q) - centre);
+            float wb = saturate(1.0f - dq.x / 1.5f) * saturate(1.0f - dq.y / 1.5f);
+            float4 c = filtered.read(uint2(q));
+            float score = wz * wn * wr;
+            if (score > bestScore) { bestScore = score; best = c; }
+            float w = (wb + 1e-3f) * score;
+            sum += c * w;
+            wsum += w;
+        }
     }
     float4 result = wsum > 1e-4f ? sum / wsum : best;
     outRefl.write(float4(rt_sanitize(result.rgb), saturate(result.a)), gid);

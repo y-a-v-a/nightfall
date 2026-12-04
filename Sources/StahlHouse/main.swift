@@ -8,7 +8,11 @@ import Nightfall
 //   StahlHouse --headless --out shot.png --width 2560 --height 1440 --frames 64 [--view name] [--camera name]
 //
 // Extra flags (both modes unless noted):
-//   --preset low|medium|high|ultra    quality preset (default high)
+//   --preset low|medium|high|ultra|film
+//                                     quality preset. Default: film for --headless (stills,
+//                                     not time-bound), high for the window. The real-time
+//                                     presets adapt to the GPU (RenderSettings.recommended):
+//                                     use --preset high to time the real-time tier headless.
 //   --motion dx,dy,dz[,yawDeg]        headless: move the camera by this much per frame (tests motion vectors)
 //   --timings                         headless: print the GPU timing table
 //   --list                            print debug views and cameras, then exit
@@ -36,7 +40,8 @@ struct Options {
     var frames = 64
     var view: DebugView = .final
     var camera: String?
-    var preset: RenderSettings.Quality = .high
+    /// nil: film when headless, high in the window.
+    var preset: RenderSettings.Quality?
     var motion: SIMD4<Float>?
     var printTimings = false
     var list = false
@@ -106,7 +111,7 @@ func runHeadless(_ o: Options) {
     do {
         let context = try RenderContext()
         let scene = try provider.makeScene()
-        var settings = RenderSettings.preset(o.preset)
+        var settings = RenderSettings.recommended(for: context.capabilities, quality: o.preset ?? .film)
         var cam = namedCamera(o.camera)
         applyPostOptions(o.post, settings: &settings, camera: &cam)
         let renderer = try Renderer(context: context, settings: settings)

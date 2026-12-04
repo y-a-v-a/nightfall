@@ -61,8 +61,10 @@ typedef struct RTCacheUpdate {
 #define RT_FLAG_HISTORY        (1u << 4)   // this pass's own temporal history is valid
 #define RT_FLAG_DENOISE        (1u << 5)
 #define RT_FLAG_GLASS          (1u << 6)   // the scene has glass (only mirror-like reflection rays trace it)
-#define RT_FLAG_SHADOW_MAPS    (1u << 7)
-#define RT_FLAG_FOG            (1u << 8)   // fogVolume is bound: remove fog from screen-trace hits   // lightingResources is bound: light visibility from shadow maps
+#define RT_FLAG_SHADOW_MAPS    (1u << 7)   // lightingResources is bound: light visibility from shadow maps
+#define RT_FLAG_FOG            (1u << 8)   // fogVolume is bound: remove fog from screen-trace hits
+#define RT_FLAG_PRIOR          (1u << 9)   // GI: the cache is the base, rays store only the difference
+#define RT_FLAG_PANORAMA       (1u << 10)  // reflections: distantLightsPanorama is bound (city lights on misses)
 
 // Shared by the GI and reflection kernels.
 typedef struct RTPassParams {
