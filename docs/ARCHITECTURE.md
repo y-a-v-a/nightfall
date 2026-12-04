@@ -297,7 +297,9 @@ Each header has one owner. Others include it but ask the owner for changes.
   ORM / emissive textures, shading model, alpha mode, transmission tint,
   optional procedural-window parameters for buildings.
 - `Instance`: mesh, material overrides, transform, flags (casts shadow, in
-  ray-tracing scene, static, visible). The previous transform is tracked by
+  ray-tracing scene, static, visible). `InstanceFlags.rayTracingOnly` is a
+  stand-in only rays see (not rasterised, no shadow maps), for coarse proxies
+  of detailed render geometry. The previous transform is tracked by
   `SceneGPU`, not stored on the instance.
 - `AreaLight`: shape (rect / disk / tube / sphere / spot cone), transform,
   luminance, colour, optional emission texture, range, shadow mode
@@ -389,3 +391,6 @@ normal) and scenecolor. Clusters, fog and the ray-traced views are drawn into
   reflections.
 - TLAS instance masks: `NF_RT_MASK_OPAQUE` (0x01), `NF_RT_MASK_GLASS` (0x02),
   `NF_RT_MASK_WATER` (0x04). The trace helpers default to `NF_RT_MASK_ALL`.
+- `InstanceFlags.rayTracingOnly` (additive): the Stahl hillside is traced as a
+  36 k-triangle ground proxy while its 2.8 M-triangle render meshes are
+  raster-only.
