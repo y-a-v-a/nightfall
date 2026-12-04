@@ -373,8 +373,9 @@ public struct RenderSettings: Equatable, Sendable {
         public var targetFrameMilliseconds: Float = 28
         public var minScale: Float = 0.5
         public var maxScale: Float = 0.67
-        /// Size of one scale step.
-        public var step: Float = 0.05
+        /// Size of one scale step. Small steps cost nothing and let the
+        /// scale settle closer to the target.
+        public var step: Float = 0.025
         public init() {}
     }
 

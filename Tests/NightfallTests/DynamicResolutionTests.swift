@@ -92,17 +92,19 @@ final class DynamicResolutionControllerTests: XCTestCase {
         XCTAssertEqual(c.scale, 0.57, accuracy: 1e-4)
     }
 
-    /// Between 75 % and 100 % of the target it holds its scale: no back and forth.
+    /// When the next rung up is predicted over 95 % of the target and this one is
+    /// under the target, it holds its scale: no back and forth. (At 0.5 the next rung
+    /// is 0.52, 8 % more pixels: 18 ms would become 19.5 ms, over 95 % of 20.)
     func testHysteresisHoldsTheScale() {
         let c = DynamicResolutionController(settings: settings())
         feed(c, 40, count: 12)
-        for ms in [15.5, 17, 19, 19.9] {
+        for ms in [18, 18.5, 19, 19.9] {
             XCTAssertEqual(feed(c, ms, count: 300), 0, "\(ms) ms")
             XCTAssertEqual(c.scale, 0.5, accuracy: 1e-4)
         }
     }
 
-    /// Going up must not be predicted to land over 85 % of the target.
+    /// Going up must not be predicted to land over 95 % of the target.
     func testDoesNotGoUpIntoTheTarget() {
         // Coarse ladder: 0.5 -> 0.67 is 1.8x the pixels; 14 ms would become 25 ms.
         let c = DynamicResolutionController(settings: settings(min: 0.5, max: 0.67, step: 0.17))
@@ -123,6 +125,42 @@ final class DynamicResolutionControllerTests: XCTestCase {
         let finalMs = 44 * Double(c.scale * c.scale) / (0.67 * 0.67)
         XCTAssertLessThan(finalMs, 28)
         XCTAssertLessThanOrEqual(changes, 3, "settled, no back and forth")
+    }
+
+    /// A load with a fixed part, as real frames have: 12 ms that do not depend on
+    /// the scale plus 16 ms at 0.67 that scale with the pixels. After a heavy phase
+    /// drives it to the floor, it must climb back to the largest rung that fits in
+    /// 95 % of the target (0.62: 25.7 ms). The old rules (up only under 75 % of the
+    /// target, time ∝ scale²) stopped it at 0.47.
+    func testFixedCostLoadClimbsAsHighAsItFits() {
+        let c = DynamicResolutionController(settings: settings(target: 28, min: 0.4, max: 0.67, step: 0.025))
+        func load(_ fixed: Double, _ scaled: Double) -> Double { fixed + scaled * Double(c.scale * c.scale) / (0.67 * 0.67) }
+        for _ in 0..<300 { c.addSample(gpuMilliseconds: load(30, 30), scale: c.scale) }
+        XCTAssertEqual(c.scale, 0.4, accuracy: 1e-4, "heavy phase: down to the floor")
+        var changes = 0
+        for frame in 0..<3000 {
+            if c.addSample(gpuMilliseconds: load(12, 16) + (frame % 2 == 0 ? 0.3 : -0.3), scale: c.scale) { changes += 1 }
+        }
+        XCTAssertEqual(c.scale, 0.62, accuracy: 1e-4)
+        XCTAssertLessThan(load(12, 16), 28)
+        XCTAssertLessThanOrEqual(changes, 9, "one rung at a time, never back down")
+    }
+
+    /// The fitted fixed share: exact for a load that follows the model, none
+    /// when the two measurements contradict it (the load changed in between).
+    func testFixedShareFit() {
+        // Slower at the smaller rung than at the larger one: the load changed, no fit.
+        let c = DynamicResolutionController(settings: settings(target: 20, min: 0.4, max: 0.67, step: 0.05))
+        feed(c, 21, count: 12)
+        XCTAssertEqual(c.scale, 0.62, accuracy: 1e-4)
+        XCTAssertEqual(c.fixedShare(mean: 25), 0)
+        XCTAssertEqual(c.predict(0.67, from: 25), 25 * (0.67 * 0.67) / (0.62 * 0.62), accuracy: 1e-4)
+        let c2 = DynamicResolutionController(settings: settings(target: 15, min: 0.4, max: 0.67, step: 0.05))
+        func load2() -> Double { 10 + 20 * Double(c2.scale * c2.scale) }
+        for _ in 0..<40 { c2.addSample(gpuMilliseconds: load2(), scale: c2.scale) }
+        XCTAssertLessThan(c2.scale, 0.67)
+        XCTAssertEqual(c2.fixedShare(mean: load2()), 10 / load2(), accuracy: 1e-5)
+        XCTAssertEqual(c2.predict(0.67, from: load2()), 10 + 20 * 0.67 * 0.67, accuracy: 1e-4)
     }
 
     func testConfigureKeepsTheNearestRungAndResetGoesBackUp() {
