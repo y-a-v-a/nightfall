@@ -14,6 +14,10 @@ import Nightfall
 //                                     presets adapt to the GPU (RenderSettings.recommended):
 //                                     use --preset high to time the real-time tier headless.
 //   --motion dx,dy,dz[,yawDeg]        headless: move the camera by this much per frame (tests motion vectors)
+//   --dolly metres[,yawDeg]           headless: move the camera this far along its view per frame and turn it
+//                                     (the benchmark's moving case is --dolly 0.02,0.05)
+//   --pan pixels                      headless: turn the camera so the picture's centre moves by exactly this
+//                                     many output pixels per frame (whole pixels keep --stability's warp exact)
 //   --timings                         headless: print the GPU timing table
 //   --list                            print debug views and cameras, then exit
 //   --bench [--cameras a,b] [--warmup n] [--frames n] [--bench-motion still|motion|both]
@@ -28,6 +32,9 @@ import Nightfall
 //                                     time (frames are 1/35 s apart, as in the window)
 //   --drawable WxH                    window: render and present at this size whatever the window
 //                                     size (e.g. 2560x1440 on a smaller display)
+//   --stability n --stability-out dir [--crop name=x,y,w,h ...] [--stability-dump]
+//                                     headless: map frame-to-frame flicker over the last n frames
+//                                     (Stability.swift, Scripts/stability.sh)
 
 /// The scene content: `--scene name`, see SceneRegistry.swift.
 let requestedSceneName: String? = {
@@ -54,6 +61,8 @@ struct Options {
     /// nil: film when headless, high in the window.
     var preset: RenderSettings.Quality?
     var motion: SIMD4<Float>?
+    var dolly: SIMD2<Float>?
+    var pan: Float?
     var printTimings = false
     var list = false
     var post: [(flag: String, value: String)] = []   // see PostOptions.swift
@@ -71,6 +80,11 @@ struct Options {
     var drawableSize: SIMD2<Int>?
     /// Headless: render the flythrough path, ending at this time (s).
     var flyAt: Double?
+    // Stability mode (Stability.swift).
+    var stability: Int?
+    var stabilityOut = "stability"
+    var crops: [StabilityCrop] = []
+    var stabilityDump = false
 }
 
 func fail(_ message: String) -> Never {
@@ -113,6 +127,13 @@ func parseOptions(_ args: [String]) -> Options {
             let parts = value(a).split(separator: ",").compactMap { Float($0) }
             guard parts.count == 3 || parts.count == 4 else { fail("--motion expects dx,dy,dz[,yawDeg]") }
             o.motion = SIMD4(parts[0], parts[1], parts[2], parts.count == 4 ? parts[3] : 0)
+        case "--dolly":
+            let parts = value(a).split(separator: ",").compactMap { Float($0) }
+            guard parts.count == 1 || parts.count == 2 else { fail("--dolly expects metres[,yawDeg]") }
+            o.dolly = SIMD2(parts[0], parts.count == 2 ? parts[1] : 0)
+        case "--pan":
+            guard let px = Float(value(a)) else { fail("--pan expects pixels") }
+            o.pan = px
         case "--timings": o.printTimings = true
         case "--list": o.list = true
         case "--bench": o.bench = true; o.frames = 120
@@ -133,6 +154,10 @@ func parseOptions(_ args: [String]) -> Options {
             let d = value(a).split(separator: "x").compactMap { Int($0) }
             guard d.count == 2, d[0] > 0, d[1] > 0 else { fail("--drawable expects WxH") }
             o.drawableSize = SIMD2(d[0], d[1])
+        case "--stability": o.stability = int(a)
+        case "--stability-out": o.stabilityOut = value(a)
+        case "--crop": o.crops.append(parseCrop(value(a)))
+        case "--stability-dump": o.stabilityDump = true
         case _ where postOptionFlags.contains(a): o.post.append((a, value(a)))
         case "-NSDocumentRevisionsDebugMode", "YES": break   // Xcode noise, harmless
         default: fail("unknown argument '\(a)'")
@@ -174,10 +199,30 @@ func runHeadless(_ o: Options) {
         try renderer.prepare(scene: scene)
         let uploadSeconds = Date().timeIntervalSince(start)
         let path = o.flyAt != nil ? try Flythrough(start: cam) : nil
+        let startCamera = cam
+        let analysed = min(o.stability ?? 0, o.frames)
+        let stabilityDir = URL(fileURLWithPath: o.stabilityOut)
+        let accumulator = analysed > 0 ? StabilityAccumulator(width: o.width, height: o.height) : nil
+        var lastImage: ImageExport.Image?
+        if accumulator != nil {
+            try FileManager.default.createDirectory(at: stabilityDir.appendingPathComponent(o.stabilityDump ? "frames" : ""),
+                                                    withIntermediateDirectories: true)
+        }
         for frame in 0..<o.frames {
             provider.update(scene: scene, time: Double(frame) / 60.0)
             if let path, let end = o.flyAt {
                 cam = path.camera(at: max(0, end - Double(o.frames - 1 - frame) / 35))
+            }
+            if let d = o.dolly {
+                // Same path as the benchmark's moving case.
+                let n = Float(frame)
+                cam.position = startCamera.position + startCamera.forward * d.x * n
+                cam.setYawPitch(yaw: startCamera.yawPitch.yaw + d.y * n * .pi / 180, pitch: startCamera.yawPitch.pitch)
+            }
+            if let px = o.pan {
+                let tanX = tan(0.5 * startCamera.verticalFOV(aspect: Float(o.width) / Float(o.height))) * Float(o.width) / Float(o.height)
+                let step = atan(px * 2 * tanX / Float(o.width))
+                cam.setYawPitch(yaw: startCamera.yawPitch.yaw - step * Float(frame), pitch: startCamera.yawPitch.pitch)
             }
             if let m = o.motion, frame > 0 {
                 cam.position += SIMD3(m.x, m.y, m.z)
@@ -185,8 +230,23 @@ func runHeadless(_ o: Options) {
                 cam.setYawPitch(yaw: yp.yaw + m.w * .pi / 180, pitch: yp.pitch)
             }
             try renderer.render(scene: scene, camera: cam, to: target)
+            if let acc = accumulator, frame >= o.frames - analysed {
+                let image = try ImageExport.read(target, context: context)
+                acc.add(image, camera: cam)
+                lastImage = image
+                if o.stabilityDump {
+                    let name = String(format: "frames/%03d.png", frame - (o.frames - analysed))
+                    try ImageExport.writePNG(image, to: stabilityDir.appendingPathComponent(name))
+                }
+            }
         }
         renderer.waitUntilIdle()
+        if let acc = accumulator, let last = lastImage {
+            print(String(format: "Stability: %d frames analysed, render scale %.2f, written to %@",
+                         acc.frames, renderer.currentRenderScale, stabilityDir.path))
+            _ = try writeStabilityReport(acc, last: last, crops: o.crops, to: stabilityDir)
+            return
+        }
         let url = URL(fileURLWithPath: o.out)
         try ImageExport.writePNG(target, to: url, context: context)
         print(String(format: "Wrote %@ (%dx%d, %d frames, view %@, scene upload %.2f s, GPU %.2f ms/frame)",

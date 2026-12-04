@@ -62,6 +62,9 @@ struct StahlScene: SceneProvider {
     }
 
     func update(scene: Scene, time: Double) {
-        for r in state.runtimes { r.update(scene: scene, time: time) }
+        // `--set freeze=1`: everything held at time 0, stars steady.
+        let t = contentAnimationFrozen ? 0 : time
+        if contentAnimationFrozen { scene.environment.stars.twinkle = 0 }
+        for r in state.runtimes { r.update(scene: scene, time: t) }
     }
 }

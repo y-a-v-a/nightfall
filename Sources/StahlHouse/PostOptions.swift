@@ -22,6 +22,12 @@ import Nightfall
 // clouds, distantLights, dlHalo (distant-light halo strength, a number), dlDensity (lights per output pixel),
 // dlFootprint (smallest light width, output px), dlAureole (haze glow multiplier), panorama, dlMirrors (mirrored city lights in flat glass), dlMirrorDensity (their density relative to the view), water, glass, skin,
 // waterRT, caustics (1/0) and waterSSR (screen-space reflection steps, a number).
+// freeze (1/0): stop the content's own animation (the fire's flicker, the flame, aircraft) and the twinkle
+// of city lights and stars, so that any flicker left in a still camera comes from the renderer
+// (Scripts/stability.sh). The water's waves and the clouds still move with the renderer's clock.
+
+/// Set by `--set freeze=1`: providers hold their animation at time 0 (see `StahlScene.update`).
+var contentAnimationFrozen = false
 
 /// Names of the flags main.swift should collect (each takes one value).
 let postOptionFlags: Set<String> = ["--ev", "--focus", "--aperture", "--set"]
@@ -147,6 +153,12 @@ private func applySetting(_ name: String, _ v: String, _ s: inout RenderSettings
     case "caustics": s.water.caustics = b()
     case "glass": s.transparents.enabled = b()
     case "skin": s.skin.enabled = b()
+    case "freeze":
+        contentAnimationFrozen = b()
+        if contentAnimationFrozen {
+            s.distantLights.twinkle = 0
+            s.distantLights.flickerFraction = 0
+        }
     default: fail("unknown setting '\(name)' (see PostOptions.swift)")
     }
 }

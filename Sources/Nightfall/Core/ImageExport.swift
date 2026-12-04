@@ -13,6 +13,12 @@ public enum ImageExport {
         /// RGBA, 4 bytes per pixel, sRGB-encoded when read from an sRGB texture.
         public var pixels: [UInt8]
 
+        public init(width: Int, height: Int, pixels: [UInt8]) {
+            self.width = width
+            self.height = height
+            self.pixels = pixels
+        }
+
         public func pixel(x: Int, y: Int) -> SIMD4<UInt8> {
             let i = (y * width + x) * 4
             return SIMD4(pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3])
