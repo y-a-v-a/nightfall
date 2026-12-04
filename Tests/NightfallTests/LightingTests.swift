@@ -177,6 +177,55 @@ final class LightingTests: XCTestCase {
         XCTAssertNil(atlas.allocate(64))
     }
 
+    // MARK: - Shadow caching
+
+    /// Nothing moves: after the first frames, no cascade and no local light is
+    /// redrawn. A moving caster: only the moving casters are redrawn (cascade
+    /// and local light), never the static ones.
+    func testShadowMapsAreCachedAndOnlyMovingCastersAreRedrawn() throws {
+        let context = try RenderContext()
+        let renderer = try Renderer(context: context, settings: .high)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        guard let shadow = renderer.passes.compactMap({ $0 as? ShadowPass }).first else { return XCTFail("no ShadowPass") }
+        let scene = Scene()
+        let grey = scene.add(Material(name: "grey", baseColor: SIMD3(0.5, 0.5, 0.5), roughness: 0.6))
+        let ground = scene.add(MeshBuilder.plane(size: SIMD2(20, 20)).mesh(name: "ground", material: grey))
+        scene.addInstance(of: ground)
+        let box = scene.add(MeshBuilder.box(size: SIMD3(1, 1, 1)).mesh(name: "box", material: grey))
+        scene.addInstance(of: box, transform: simd_float4x4(translation: SIMD3(-1.5, 0.5, 0)))
+        let mover = scene.addInstance(of: box, transform: simd_float4x4(translation: SIMD3(1.5, 0.5, 0)), flags: .dynamic)
+        scene.add(AreaLight(shape: .sphere(radius: 0.2), transform: simd_float4x4(translation: SIMD3(0, 3, 0)),
+                            luminance: 5000, range: 15, shadowMode: .cached))
+        scene.environment.moon.illuminance = 0.25
+        let camera = Camera.lookingAt(eye: SIMD3(0, 2, 6), target: SIMD3(0, 0.5, 0))
+        let target = try ImageExport.makeTarget(context: context, width: 160, height: 90)
+
+        for _ in 0..<4 { try renderer.render(scene: scene, camera: camera, to: target) }
+        renderer.waitUntilIdle()
+        var s = shadow.lastStats
+        XCTAssertEqual(s.shadowedLights, 1)
+        XCTAssertEqual(s.cascadeStaticRedraws, 0, "a still frame redrew a cascade")
+        XCTAssertEqual(s.cascadeDynamicRedraws, 0, "a still frame redrew moving casters in a cascade")
+        XCTAssertEqual(s.fullUpdates + s.dynamicUpdates, 0, "a still frame redrew a local shadow map")
+
+        scene.instances[mover.index].transform = simd_float4x4(translation: SIMD3(1.5, 0.5, 0.3))
+        try renderer.render(scene: scene, camera: camera, to: target)
+        renderer.waitUntilIdle()
+        s = shadow.lastStats
+        XCTAssertEqual(s.cascadeStaticRedraws, 0, "a moving caster redrew a cascade's static casters")
+        XCTAssertGreaterThan(s.cascadeDynamicRedraws, 0, "the moving caster was not redrawn in the cascades")
+        XCTAssertEqual(s.fullUpdates, 0, "a moving caster redrew the light's static casters")
+        XCTAssertEqual(s.dynamicUpdates, 1, "the moving caster was not redrawn in the light's map")
+
+        // Flicker (luminance only) invalidates nothing.
+        scene.areaLights[0].luminance = 4000
+        try renderer.render(scene: scene, camera: camera, to: target)
+        renderer.waitUntilIdle()
+        s = shadow.lastStats
+        XCTAssertEqual(s.fullUpdates + s.dynamicUpdates + s.cascadeStaticRedraws + s.cascadeDynamicRedraws, 0,
+                       "a brightness change redrew shadow maps")
+    }
+
     // MARK: - LTC
 
     /// LTC against a Monte Carlo integral of the same BRDF over the light,
@@ -189,6 +238,11 @@ final class LightingTests: XCTestCase {
             ("disk", AreaLight(shape: .disk(radius: 0.4), transform: down, luminance: 1000, range: 50)),
             ("sphere", AreaLight(shape: .sphere(radius: 0.3), transform: down, luminance: 1000, range: 50)),
             ("tube", AreaLight(shape: .tube(length: 1.2, radius: 0.08), transform: down, luminance: 1000, range: 50)),
+            // Small lights: these take the shader's point-light shortcut
+            // (diffuse always here, specular on the rougher surfaces).
+            ("small sphere", AreaLight(shape: .sphere(radius: 0.06), transform: down, luminance: 1000, range: 50)),
+            ("small disk", AreaLight(shape: .disk(radius: 0.06), transform: down, luminance: 1000, range: 50)),
+            ("small tube", AreaLight(shape: .tube(length: 0.2, radius: 0.02), transform: down, luminance: 1000, range: 50)),
         ]
         // Points on the floor. The first three are below and beside the light,
         // seen at a low angle, so the light sits in the tail of the specular
@@ -232,7 +286,13 @@ final class LightingTests: XCTestCase {
             if isHighlight(c.point) {
                 let es = ds / max(r.referenceSpecular, 1e-3)
                 worstHighlight = max(worstHighlight, es)
-                XCTAssertLessThan(es, 0.20, "highlight \(label): LTC \(r.ltcSpecular) vs reference \(r.referenceSpecular)")
+                // A small light inside a sharp lobe samples the very peak of the
+                // fitted lobe, which is about 21 % low there (roughness 0.25,
+                // this view angle). That is the fit (Tools/LTCFit), not the
+                // shader's small-light shortcut, which does not apply at this
+                // roughness.
+                let limit: Float = label.hasPrefix("small") ? 0.25 : 0.20
+                XCTAssertLessThan(es, limit, "highlight \(label): LTC \(r.ltcSpecular) vs reference \(r.referenceSpecular)")
             } else {
                 let es = ds / max(r.referenceSpecular + r.referenceDiffuse, 1e-3)
                 worstTail = max(worstTail, es)

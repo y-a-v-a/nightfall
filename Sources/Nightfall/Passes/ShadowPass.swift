@@ -4,13 +4,25 @@ import simd
 /// Stage 2 of the article: shadow maps.
 ///
 /// Moon: `settings.shadows.cascadeCount` cascades of `cascadeResolution`²,
-/// fitted to slices of the view frustum (bounding spheres, texel-snapped, see
-/// `CascadeFitting`), reverse-Z orthographic, redrawn every frame.
+/// fitted to slices of the view frustum (bounding spheres, see
+/// `CascadeFitting`), reverse-Z orthographic. With `cascadeSnapFraction` > 0
+/// the cascade only moves in steps of that fraction of its radius, so its
+/// matrix stays the same for many frames and the map is cached: static casters
+/// are drawn once into `shadow.cascadeStatic`, and a frame with moving casters
+/// in the cascade copies that back and draws only the moving ones on top.
+/// Far cascades (index 2 and up) take turns: at most
+/// `farCascadeUpdatesPerFrame` of them are redrawn per frame.
+///
+/// Casters are drawn in chunks of about 4 k triangles (`ShadowGeometry`), each
+/// culled against the cascade or light face, with a position-only depth
+/// pipeline. A single huge mesh (the hillside) then costs only the chunks a
+/// map can see.
 ///
 /// Local lights: a `localAtlasResolution`² atlas of square tiles, one per face
 /// (1 face for narrow spots, 5 for one-sided rect/disk lights, a 6-face cube
 /// for spheres, tubes and two-sided lights; layout in Shadows.h). Tile size
-/// follows how much of the screen the light can touch. Lights with
+/// follows how close the light is and how sharp its shadows are. Brightness
+/// changes (flicker) do not invalidate a map. Lights with
 /// `shadowMode == .cached` render their static casters once into a second
 /// atlas (the cache); when a dynamic caster moves inside a cached light's
 /// range, the static tile is copied back and only the dynamic casters are
@@ -37,6 +49,8 @@ public final class ShadowPass: RenderPass {
     public static let atlasTintKey: TextureKey = "shadow.atlasTint"
     public static let atlasTintDepthKey: TextureKey = "shadow.atlasTintDepth"
     public static let atlasCacheKey: TextureKey = "shadow.atlasStatic"
+    /// Static-only copy of the cascades, for cascades with moving casters in them.
+    public static let cascadeCacheKey: TextureKey = "shadow.cascadeStatic"
 
     /// Bias settings written into NFShadowData / NFLocalShadow.
     public var cascadeDepthBias: Float = 0.01        // m
@@ -55,13 +69,20 @@ public final class ShadowPass: RenderPass {
         public var fullUpdates = 0
         public var dynamicUpdates = 0
         public var atlasUsage: Float = 0
+        /// Cascades redrawn this frame: all casters / only the moving ones.
+        public var cascadeStaticRedraws = 0
+        public var cascadeDynamicRedraws = 0
     }
+    private struct CascadeStats { var staticRedraws = 0; var dynamicRedraws = 0 }
+    private var lastCascadeStats = CascadeStats()
+    private var cascadeRecords: [CascadeRecord?] = []
 
     /// Guard band (texels) around each local face, `NF_SHADOW_FACE_GUARD`.
     static let faceGuard: Float = 8
     static let localNear: Float = 0.05
 
     let depthPipeline: MTLRenderPipelineState
+    private let positionPipeline: MTLRenderPipelineState
     private let alphaPipeline: MTLRenderPipelineState
     private let clearDepthPipeline: MTLRenderPipelineState
     private let clearTintPipeline: MTLRenderPipelineState
@@ -86,9 +107,19 @@ public final class ShadowPass: RenderPass {
     private var records: [Int: Record] = [:]
     private var allocator: ShadowAtlasAllocator?
     private weak var cachedScene: SceneGPU?
-    private var lastDynamicTransforms: [Int: simd_float4x4] = [:]
     private var casterCache: CasterCache?
     private var cascadeTintDirty = false
+    // Diagnostics: with NIGHTFALL_SHADOW_STATS=1 in the environment, prints what was
+    // drawn (maps, draws, triangles) on the first frames and every 30th.
+    private var debugTriangles = 0
+    private var debugDraws = 0
+    private var debugLog: [String] = []
+    private let debugEnabled = ProcessInfo.processInfo.environment["NIGHTFALL_SHADOW_STATS"] != nil
+    private func debugMark(_ what: String) {
+        guard debugEnabled else { return }
+        debugLog.append("\(what): \(debugDraws) draws \(debugTriangles / 1000)k tris")
+        debugTriangles = 0; debugDraws = 0
+    }
 
     /// True when any shadow-casting instance has a blended (glass-like)
     /// material, i.e. when the tint maps can be anything but white.
@@ -112,6 +143,9 @@ public final class ShadowPass: RenderPass {
         depthPipeline = try shaders.renderPipeline(RenderPipelineDescription(
             file: "Shadow.metal", vertex: "shadow_depth_vertex", fragment: nil, colorFormats: [],
             depthFormat: .depth32Float, label: "Shadow.depth"))
+        positionPipeline = try shaders.renderPipeline(RenderPipelineDescription(
+            file: "Shadow.metal", vertex: "shadow_position_vertex", fragment: nil, colorFormats: [],
+            depthFormat: .depth32Float, label: "Shadow.position"))
         alphaPipeline = try shaders.renderPipeline(RenderPipelineDescription(
             file: "Shadow.metal", vertex: "shadow_caster_vertex", fragment: "shadow_alpha_fragment", colorFormats: [],
             depthFormat: .depth32Float, label: "Shadow.alpha"))
@@ -150,6 +184,10 @@ public final class ShadowPass: RenderPass {
         try resources.register(.shadowCascades, TextureSpec(.depth32Float, .fixed(width: s.cascadeResolution, height: s.cascadeResolution),
                                                             kind: .texture2DArray(layers: layers),
                                                             usage: [.shaderRead, .renderTarget], clear: .depth(0)))
+        try resources.register(Self.cascadeCacheKey, TextureSpec(.depth32Float, .fixed(width: s.cascadeResolution, height: s.cascadeResolution),
+                                                                 kind: .texture2DArray(layers: layers),
+                                                                 usage: [.renderTarget], clear: .depth(0)))
+        cascadeRecords.removeAll()
         try resources.register(Self.cascadeTintKey, TextureSpec(.rgba8Unorm, .fixed(width: half, height: half),
                                                                 kind: .texture2DArray(layers: layers),
                                                                 usage: [.shaderRead, .renderTarget], clear: .one))
@@ -178,9 +216,20 @@ public final class ShadowPass: RenderPass {
 
     public func execute(frame: FrameContext) throws {
         guard frame.settings.shadows.enabled else { writeDisabled(frame); return }
-        let casters = prepareCasters(frame)
-        try renderCascades(frame, casters: casters)
-        try renderLocalLights(frame, casters: casters)
+        let (casters, changes) = try prepareCasters(frame)
+        debugTriangles = 0; debugDraws = 0; debugLog = []
+        try renderCascades(frame, casters: casters, changes: changes)
+        try renderLocalLights(frame, casters: casters, changes: changes)
+        if debugEnabled && frame.frameIndex == 0 {
+            for c in casters {
+                let tris = (c.opaque + c.masked).reduce(0) { $0 + Int($1.indexCount) / 3 }
+                let name = frame.sceneModel.instances[Int(c.instance)].name
+                print("  caster \(c.instance) \(name) \(tris / 1000)k tris chunks=\(c.opaque.count + c.masked.count) min=\(c.bounds.min) max=\(c.bounds.max) lods=\(frame.scene.meshes[frame.sceneModel.instances[Int(c.instance)].mesh.index].lods.count)")
+            }
+        }
+        if debugEnabled && (frame.frameIndex < 4 || frame.frameIndex % 30 == 0) {
+            print("[shadow f\(frame.frameIndex)] casters \(casters.count) dyn \(casters.filter(\.isDynamic).count) | " + debugLog.joined(separator: " | "))
+        }
     }
 
     public func writeNeutral(frame: FrameContext) throws {
@@ -200,29 +249,53 @@ public final class ShadowPass: RenderPass {
         var submesh: UInt32
         var material: UInt32
     }
-    private enum CasterKind { case opaque, masked, translucent }
+    /// One spatial chunk of a caster submesh (see ShadowGeometry).
+    private struct ChunkDraw {
+        var submesh: UInt32
+        var material: UInt32
+        var indexOffset: UInt32   // in ShadowGeometry.indices
+        var indexCount: UInt32
+        var vertexOffset: UInt32
+        var bounds: AABB          // world space (object space inside CasterCache.perInstance)
+    }
     private struct Caster {
         var instance: UInt32
         var bounds: AABB
         var isDynamic: Bool
-        var opaque: [DrawRef]
-        var masked: [DrawRef]
+        var transform: simd_float4x4
+        var opaque: [ChunkDraw]
+        var masked: [ChunkDraw]
         var translucent: [DrawRef]
     }
-    /// Per scene upload: which submeshes of each instance (per LOD) draw into which map.
+    /// What changed since last frame, as world boxes.
+    private struct Changes {
+        /// Old and new bounds of dynamic casters that moved, appeared or vanished.
+        var dynamic: [AABB] = []
+        /// Bounds of static casters whose geometry changed (LOD switch).
+        var staticGeometry: [AABB] = []
+    }
+    /// Per scene upload: which chunks of each instance (per LOD) draw into which map.
     private final class CasterCache {
         weak var scene: SceneGPU?
-        var perInstance: [[(opaque: [DrawRef], masked: [DrawRef], translucent: [DrawRef])]] = []
-        init(scene: SceneGPU) { self.scene = scene }
+        let geometry: ShadowGeometry
+        var perInstance: [[(opaque: [ChunkDraw], masked: [ChunkDraw], translucent: [DrawRef])]] = []
+        /// World-space chunk lists of static instances, key instance * 16 + LOD.
+        var staticWorld: [Int: (opaque: [ChunkDraw], masked: [ChunkDraw])] = [:]
+        var lastLOD: [Int: Int] = [:]
+        var lastDynamic: [Int: (transform: simd_float4x4, bounds: AABB)] = [:]
+        init(scene: SceneGPU, geometry: ShadowGeometry) { self.scene = scene; self.geometry = geometry }
     }
 
-    private func prepareCasters(_ frame: FrameContext) -> [Caster] {
+    private func prepareCasters(_ frame: FrameContext) throws -> ([Caster], Changes) {
         let gpu = frame.scene
         let sceneModel = frame.sceneModel
         if casterCache?.scene !== gpu {
-            let cache = CasterCache(scene: gpu)
-            cache.perInstance = sceneModel.instances.map { inst in
-                gpu.meshes[inst.mesh.index].lods.map { lod in
+            // Which submeshes go where, per instance and LOD.
+            var lists: [[(o: [DrawRef], m: [DrawRef], t: [DrawRef])]] = []
+            var depthSubmeshes: [Int] = []
+            for inst in sceneModel.instances {
+                guard inst.flags.contains(.castsShadow) else { lists.append([]); continue }
+                lists.append(gpu.meshes[inst.mesh.index].lods.map { lod in
                     var o: [DrawRef] = [], m: [DrawRef] = [], t: [DrawRef] = []
                     for k in 0..<lod.submeshCount {
                         let sub = lod.firstSubmesh + k
@@ -232,27 +305,44 @@ public final class ShadowPass: RenderPass {
                         let material = gpu.materials[mat]
                         let ref = DrawRef(submesh: UInt32(sub), material: UInt32(mat))
                         switch AlphaMode(rawValue: material.alphaMode) ?? .opaque {
-                        case .opaque: o.append(ref)
-                        case .mask: m.append(ref)
+                        case .opaque: o.append(ref); depthSubmeshes.append(sub)
+                        case .mask: m.append(ref); depthSubmeshes.append(sub)
                         case .blend:
                             // Glass and other blended surfaces tint light instead of blocking it.
                             if material.shadingModel != ShadingModel.unlitEmissive.rawValue { t.append(ref) }
                         }
                     }
                     return (o, m, t)
+                })
+            }
+            let geometry = try ShadowGeometry(context: frame.context, scene: gpu, submeshes: depthSubmeshes)
+            func chunked(_ refs: [DrawRef]) -> [ChunkDraw] {
+                refs.flatMap { r -> [ChunkDraw] in
+                    let s = gpu.submeshes[Int(r.submesh)]
+                    return geometry.chunks(ofSubmesh: Int(r.submesh)).map {
+                        ChunkDraw(submesh: r.submesh, material: r.material, indexOffset: $0.indexOffset, indexCount: $0.indexCount,
+                                  vertexOffset: s.vertexOffset, bounds: $0.bounds)
+                    }
                 }
             }
+            let cache = CasterCache(scene: gpu, geometry: geometry)
+            cache.perInstance = lists.map { $0.map { (chunked($0.o), chunked($0.m), $0.t) } }
             casterCache = cache
             records.removeAll()
-            lastDynamicTransforms.removeAll()
+            cascadeRecords.removeAll()
             if let a = allocator { allocator = ShadowAtlasAllocator(size: a.size, minTile: a.minTile) }
             cachedScene = gpu
         }
-        guard let cache = casterCache else { return [] }
+        guard let cache = casterCache else { return ([], Changes()) }
         let view = frame.uniforms.view
         let projScaleY = frame.uniforms.proj.columns.1.y
+        var changes = Changes()
         var out: [Caster] = []
         out.reserveCapacity(sceneModel.instances.count)
+        var seenDynamic = Set<Int>()
+        func toWorld(_ list: [ChunkDraw], _ m: simd_float4x4) -> [ChunkDraw] {
+            list.map { var c = $0; c.bounds = $0.bounds.transformed(by: m); return c }
+        }
         for (i, inst) in sceneModel.instances.enumerated() where inst.flags.contains(.castsShadow) {
             let box = gpu.worldBounds(ofInstance: i)
             let mesh = gpu.meshes[inst.mesh.index]
@@ -264,69 +354,134 @@ public final class ShadowPass: RenderPass {
                 let fraction = depth > radius ? radius * projScaleY / depth : .infinity
                 for (li, lod) in mesh.lods.enumerated().dropFirst() where fraction < lod.screenFraction { lodIndex = li }
             }
+            let isDynamic = !inst.flags.contains(.isStatic)
             let refs = cache.perInstance[i][lodIndex]
-            out.append(Caster(instance: UInt32(i), bounds: box, isDynamic: !inst.flags.contains(.isStatic),
-                              opaque: refs.opaque, masked: refs.masked, translucent: refs.translucent))
+            let t = inst.transform
+            let opaque: [ChunkDraw], masked: [ChunkDraw]
+            if isDynamic {
+                opaque = toWorld(refs.opaque, t)
+                masked = toWorld(refs.masked, t)
+                seenDynamic.insert(i)
+                if let last = cache.lastDynamic[i] {
+                    if last.transform != t { changes.dynamic.append(last.bounds); changes.dynamic.append(box) }
+                } else {
+                    changes.dynamic.append(box)
+                }
+                cache.lastDynamic[i] = (t, box)
+            } else {
+                let key = i * 16 + lodIndex
+                if let w = cache.staticWorld[key] {
+                    (opaque, masked) = w
+                } else {
+                    opaque = toWorld(refs.opaque, t)
+                    masked = toWorld(refs.masked, t)
+                    cache.staticWorld[key] = (opaque, masked)
+                }
+                if let last = cache.lastLOD[i], last != lodIndex { changes.staticGeometry.append(box) }
+                cache.lastLOD[i] = lodIndex
+            }
+            out.append(Caster(instance: UInt32(i), bounds: box, isDynamic: isDynamic, transform: t,
+                              opaque: opaque, masked: masked, translucent: refs.translucent))
         }
-        return out
+        // Dynamic casters that stopped casting (removed, flags changed).
+        for (i, last) in cache.lastDynamic where !seenDynamic.contains(i) {
+            changes.dynamic.append(last.bounds)
+            cache.lastDynamic[i] = nil
+        }
+        return (out, changes)
     }
 
     private enum Layer { case all, staticOnly, dynamicOnly }
 
-    private func drawCasters(_ enc: MTLRenderCommandEncoder, frame: FrameContext, casters: [Caster], viewProj: simd_float4x4,
-                             frustum: Frustum, sphere: (SIMD3<Float>, Float)?, layer: Layer, kind: CasterKind) {
-        let gpu = frame.scene
-        enc.setVertexValue(viewProj, index: NFBufferIndex.pass + 1)
-        for c in casters {
-            switch layer {
-            case .staticOnly where c.isDynamic: continue
-            case .dynamicOnly where !c.isDynamic: continue
-            default: break
-            }
-            let refs: [DrawRef]
-            switch kind {
-            case .opaque: refs = c.opaque
-            case .masked: refs = c.masked
-            case .translucent: refs = c.translucent
-            }
-            if refs.isEmpty || !frustum.intersects(c.bounds) { continue }
-            if let (center, radius) = sphere, !Self.box(c.bounds, intersectsSphere: center, radius) { continue }
-            for r in refs {
-                let sub = gpu.submeshes[Int(r.submesh)]
-                let data = NFDrawData(instanceIndex: c.instance, submeshIndex: r.submesh, materialIndex: r.material, flags: 0)
-                enc.setVertexValue(data, index: NFBufferIndex.pass)
-                enc.drawIndexedPrimitives(type: .triangle, indexCount: Int(sub.indexCount), indexType: .uint32,
-                                          indexBuffer: gpu.indexBuffer, indexBufferOffset: Int(sub.indexOffset) * 4,
-                                          instanceCount: 1, baseVertex: Int(sub.vertexOffset), baseInstance: 0)
-            }
+    private static func layerSkips(_ c: Caster, _ layer: Layer) -> Bool {
+        switch layer {
+        case .staticOnly: return c.isDynamic
+        case .dynamicOnly: return !c.isDynamic
+        case .all: return false
         }
     }
 
-    /// Opaque and alpha-tested casters into the bound depth target.
+    /// Whether any caster of `layer` has depth geometry inside the volume.
+    private func anyCaster(_ casters: [Caster], frustum: Frustum, sphere: (SIMD3<Float>, Float)?, layer: Layer) -> Bool {
+        casters.contains { c in
+            !Self.layerSkips(c, layer) && !(c.opaque.isEmpty && c.masked.isEmpty) && frustum.intersects(c.bounds)
+                && (sphere.map { Self.box(c.bounds, intersectsSphere: $0.0, $0.1) } ?? true)
+        }
+    }
+
+    /// Opaque and alpha-tested casters into the bound depth target, chunk by
+    /// chunk, culled against the frustum (and the light's range sphere).
     private func drawDepth(_ enc: MTLRenderCommandEncoder, frame: FrameContext, casters: [Caster], viewProj: simd_float4x4,
                            sphere: (SIMD3<Float>, Float)?, layer: Layer) {
+        guard let geometry = casterCache?.geometry else { return }
         let frustum = Frustum(viewProjection: viewProj)
+        func visible(_ b: AABB) -> Bool {
+            frustum.intersects(b) && (sphere.map { Self.box(b, intersectsSphere: $0.0, $0.1) } ?? true)
+        }
         enc.setDepthStencilState(depthGreater)
         enc.setDepthBias(constantBias, slopeScale: slopeScaleBias, clamp: -0.05)
-        enc.setRenderPipelineState(depthPipeline)
-        drawCasters(enc, frame: frame, casters: casters, viewProj: viewProj, frustum: frustum, sphere: sphere, layer: layer, kind: .opaque)
-        enc.setRenderPipelineState(alphaPipeline)
-        drawCasters(enc, frame: frame, casters: casters, viewProj: viewProj, frustum: frustum, sphere: sphere, layer: layer, kind: .masked)
+
+        // Opaque: positions only, one matrix per instance.
+        enc.setRenderPipelineState(positionPipeline)
+        enc.setVertexBuffer(geometry.positions, offset: 0, index: NFBufferIndex.pass + 2)
+        for c in casters where !Self.layerSkips(c, layer) && !c.opaque.isEmpty && visible(c.bounds) {
+            var mvp = viewProj * c.transform
+            var bound = false
+            for d in c.opaque where visible(d.bounds) {
+                if !bound { enc.setVertexBytes(&mvp, length: MemoryLayout<simd_float4x4>.stride, index: NFBufferIndex.pass); bound = true }
+                debugTriangles += Int(d.indexCount) / 3
+                debugDraws += 1
+                enc.drawIndexedPrimitives(type: .triangle, indexCount: Int(d.indexCount), indexType: .uint32,
+                                          indexBuffer: geometry.indices, indexBufferOffset: Int(d.indexOffset) * 4,
+                                          instanceCount: 1, baseVertex: Int(d.vertexOffset), baseInstance: 0)
+            }
+        }
+        // Alpha-tested: full vertex for the UV, material lookup in the fragment.
+        if casters.contains(where: { !$0.masked.isEmpty }) {
+            enc.setRenderPipelineState(alphaPipeline)
+            enc.setVertexValue(viewProj, index: NFBufferIndex.pass + 1)
+            for c in casters where !Self.layerSkips(c, layer) && !c.masked.isEmpty && visible(c.bounds) {
+                for d in c.masked where visible(d.bounds) {
+                    let data = NFDrawData(instanceIndex: c.instance, submeshIndex: d.submesh, materialIndex: d.material, flags: 0)
+                    enc.setVertexValue(data, index: NFBufferIndex.pass)
+                    debugTriangles += Int(d.indexCount) / 3
+                    debugDraws += 1
+                    enc.drawIndexedPrimitives(type: .triangle, indexCount: Int(d.indexCount), indexType: .uint32,
+                                              indexBuffer: geometry.indices, indexBufferOffset: Int(d.indexOffset) * 4,
+                                              instanceCount: 1, baseVertex: Int(d.vertexOffset), baseInstance: 0)
+                }
+            }
+        }
         enc.setDepthBias(0, slopeScale: 0, clamp: 0)
     }
 
     /// Translucent casters into the bound tint colour + tint depth targets.
     private func drawTint(_ enc: MTLRenderCommandEncoder, frame: FrameContext, casters: [Caster], viewProj: simd_float4x4,
                           sphere: (SIMD3<Float>, Float)?) {
+        let gpu = frame.scene
         let frustum = Frustum(viewProjection: viewProj)
+        func drawAll() {
+            for c in casters where !c.translucent.isEmpty && frustum.intersects(c.bounds) {
+                if let (center, radius) = sphere, !Self.box(c.bounds, intersectsSphere: center, radius) { continue }
+                for r in c.translucent {
+                    let sub = gpu.submeshes[Int(r.submesh)]
+                    let data = NFDrawData(instanceIndex: c.instance, submeshIndex: r.submesh, materialIndex: r.material, flags: 0)
+                    enc.setVertexValue(data, index: NFBufferIndex.pass)
+                    enc.drawIndexedPrimitives(type: .triangle, indexCount: Int(sub.indexCount), indexType: .uint32,
+                                              indexBuffer: gpu.indexBuffer, indexBufferOffset: Int(sub.indexOffset) * 4,
+                                              instanceCount: 1, baseVertex: Int(sub.vertexOffset), baseInstance: 0)
+                }
+            }
+        }
+        enc.setVertexValue(viewProj, index: NFBufferIndex.pass + 1)
         // Depth of the translucent caster nearest the light...
         enc.setDepthStencilState(depthGreater)
         enc.setRenderPipelineState(tintDepthPipeline)
-        drawCasters(enc, frame: frame, casters: casters, viewProj: viewProj, frustum: frustum, sphere: sphere, layer: .all, kind: .translucent)
+        drawAll()
         // ...and the product of every layer's tint.
         enc.setDepthStencilState(depthNone)
         enc.setRenderPipelineState(tintPipeline)
-        drawCasters(enc, frame: frame, casters: casters, viewProj: viewProj, frustum: frustum, sphere: sphere, layer: .all, kind: .translucent)
+        drawAll()
     }
 
     private static func box(_ b: AABB, intersectsSphere c: SIMD3<Float>, _ r: Float) -> Bool {
@@ -336,7 +491,30 @@ public final class ShadowPass: RenderPass {
 
     // MARK: - Moon cascades
 
-    private func renderCascades(_ frame: FrameContext, casters: [Caster]) throws {
+    /// What one cascade slice currently holds.
+    private struct CascadeRecord {
+        /// The cascade the map was drawn for (published to the shaders).
+        var cascade: CascadeFitting.Cascade
+        /// The map holds the static casters for `cascade`.
+        var valid = false
+        /// The static-only map is also in the cache array (needed to redraw
+        /// moving casters without redrawing the static ones).
+        var staticInCache = false
+        /// Moving casters were drawn on top last time.
+        var hadDynamic = false
+        var tintValid = false
+    }
+
+    /// Cascade centres snap to a grid of this fraction of their radius (see
+    /// `CascadeFitting.fit`). Larger: fewer redraws, slightly coarser texels.
+    public var cascadeSnapFraction: Float = 0.125
+    /// At most this many of the far cascades (index 2 and up) are redrawn in
+    /// one frame when they already hold a usable map. The others keep their
+    /// old matrix; points they no longer cover fall through to the next
+    /// cascade in the shader.
+    public var farCascadeUpdatesPerFrame = 1
+
+    private func renderCascades(_ frame: FrameContext, casters: [Caster], changes: Changes) throws {
         let s = frame.settings.shadows
         let env = frame.sceneModel.environment
         let count = min(max(s.cascadeCount, 1), NFConstants.maxShadowCascades)
@@ -348,59 +526,135 @@ public final class ShadowPass: RenderPass {
         var casterBounds = AABB.empty
         for c in casters { casterBounds.extend(c.bounds) }
         let u = frame.uniforms
-        let cascades = CascadeFitting.fit(cameraView: u.view, tanHalfFovY: u.tanHalfFovY, aspect: u.aspect, near: u.nearPlane,
-                                          maxDistance: s.maxDistance, count: count, resolution: s.cascadeResolution,
-                                          towardsLight: env.moon.direction, casterBounds: casterBounds)
+        let fitted = CascadeFitting.fit(cameraView: u.view, tanHalfFovY: u.tanHalfFovY, aspect: u.aspect, near: u.nearPlane,
+                                        maxDistance: s.maxDistance, count: count, resolution: s.cascadeResolution,
+                                        towardsLight: env.moon.direction, casterBounds: casterBounds,
+                                        snapFraction: cascadeSnapFraction)
+        if cascadeRecords.count != count { cascadeRecords = Array(repeating: nil, count: count) }
         let depth = frame.texture(.shadowCascades)
+        let cache = frame.texture(Self.cascadeCacheKey)
         let tint = frame.texture(Self.cascadeTintKey)
         let tintDepth = frame.texture(Self.cascadeTintDepthKey)
-        for (i, c) in cascades.enumerated() {
+        let translucent = casters.contains { !$0.translucent.isEmpty }
+        var farUpdates = 0
+        var stats = CascadeStats()
+
+        func depthPass(_ target: MTLTexture, slice: Int, clear: Bool, _ label: String, _ body: (MTLRenderCommandEncoder) -> Void) throws {
             let rp = MTLRenderPassDescriptor()
-            rp.depthAttachment.texture = depth
-            rp.depthAttachment.slice = i
-            rp.depthAttachment.loadAction = .clear
+            rp.depthAttachment.texture = target
+            rp.depthAttachment.slice = slice
+            rp.depthAttachment.loadAction = clear ? .clear : .load
             rp.depthAttachment.clearDepth = 0
             rp.depthAttachment.storeAction = .store
-            let enc = try frame.makeRenderEncoder(rp, "cascade\(i)")
+            let enc = try frame.makeRenderEncoder(rp, label)
             frame.bindCommon(enc)
             enc.setCullMode(.none)
-            drawDepth(enc, frame: frame, casters: casters, viewProj: c.viewProj, sphere: nil, layer: .all)
+            body(enc)
             enc.endEncoding()
-
-            // Tint maps: skipped when nothing translucent casts shadows (cleared
-            // once to white if glass was drawn before).
-            let translucent = casters.contains { !$0.translucent.isEmpty }
-            guard translucent || cascadeTintDirty else { continue }
-            let tp = MTLRenderPassDescriptor()
-            tp.colorAttachments[0].texture = tint
-            tp.colorAttachments[0].slice = i
-            tp.colorAttachments[0].loadAction = .clear
-            tp.colorAttachments[0].clearColor = MTLClearColor(red: 1, green: 1, blue: 1, alpha: 1)
-            tp.colorAttachments[0].storeAction = .store
-            tp.depthAttachment.texture = tintDepth
-            tp.depthAttachment.slice = i
-            tp.depthAttachment.loadAction = .clear
-            tp.depthAttachment.clearDepth = 0
-            tp.depthAttachment.storeAction = .store
-            let te = try frame.makeRenderEncoder(tp, "cascadeTint\(i)")
-            frame.bindCommon(te)
-            te.setCullMode(.none)
-            if translucent { drawTint(te, frame: frame, casters: casters, viewProj: c.viewProj, sphere: nil) }
-            te.endEncoding()
-            if i == cascades.count - 1 { cascadeTintDirty = translucent }
         }
+        func copySlice(_ i: Int) throws {
+            let blit = try frame.makeBlitEncoder("cascadeRestore\(i)")
+            blit.copy(from: cache, sourceSlice: i, sourceLevel: 0, to: depth, destinationSlice: i, destinationLevel: 0, sliceCount: 1, levelCount: 1)
+            blit.endEncoding()
+        }
+
+        for i in 0..<count {
+            let new = fitted[i]
+            var rec = cascadeRecords[i] ?? CascadeRecord(cascade: new)
+            let oldFrustum = Frustum(viewProjection: rec.cascade.viewProj)
+            var staticDirty = !rec.valid || rec.cascade.viewProj != new.viewProj
+                || changes.staticGeometry.contains { oldFrustum.intersects($0) }
+            // Far cascades take turns, unless they hold nothing usable.
+            if staticDirty && rec.valid && i >= 2 {
+                if farUpdates >= farCascadeUpdatesPerFrame { staticDirty = false } else { farUpdates += 1 }
+            }
+            if staticDirty { rec.cascade = new }
+            let frustum = Frustum(viewProjection: rec.cascade.viewProj)
+            let hasDynamic = anyCaster(casters, frustum: frustum, sphere: nil, layer: .dynamicOnly)
+            let dynamicDirty = (hasDynamic || rec.hadDynamic) && changes.dynamic.contains { frustum.intersects($0) }
+                || hasDynamic != rec.hadDynamic
+            let vp = rec.cascade.viewProj
+
+            if staticDirty {
+                stats.staticRedraws += 1
+                if hasDynamic {
+                    // Static casters into the cache, copy, moving casters on top.
+                    try depthPass(cache, slice: i, clear: true, "cascadeStatic\(i)") { enc in
+                        drawDepth(enc, frame: frame, casters: casters, viewProj: vp, sphere: nil, layer: .staticOnly)
+                    }
+                    try copySlice(i)
+                    try depthPass(depth, slice: i, clear: false, "cascadeDynamic\(i)") { enc in
+                        drawDepth(enc, frame: frame, casters: casters, viewProj: vp, sphere: nil, layer: .dynamicOnly)
+                    }
+                    rec.staticInCache = true
+                } else {
+                    // Nothing moving here: draw straight into the map.
+                    try depthPass(depth, slice: i, clear: true, "cascade\(i)") { enc in
+                        drawDepth(enc, frame: frame, casters: casters, viewProj: vp, sphere: nil, layer: .staticOnly)
+                    }
+                    rec.staticInCache = false
+                }
+                rec.valid = true
+                rec.tintValid = false
+            } else if dynamicDirty {
+                stats.dynamicRedraws += 1
+                if !rec.staticInCache {
+                    try depthPass(cache, slice: i, clear: true, "cascadeStatic\(i)") { enc in
+                        drawDepth(enc, frame: frame, casters: casters, viewProj: vp, sphere: nil, layer: .staticOnly)
+                    }
+                    rec.staticInCache = true
+                }
+                try copySlice(i)
+                if hasDynamic {
+                    try depthPass(depth, slice: i, clear: false, "cascadeDynamic\(i)") { enc in
+                        drawDepth(enc, frame: frame, casters: casters, viewProj: vp, sphere: nil, layer: .dynamicOnly)
+                    }
+                }
+            }
+            rec.hadDynamic = hasDynamic
+            debugMark("c\(i) r=\(Int(rec.cascade.radius))m \(staticDirty ? "static" : dynamicDirty ? "dynamic" : "cached")")
+
+            // Tint maps (glass treated as static): only when the map was
+            // redrawn, and only when glass casts shadows (cleared to white
+            // once if it did before).
+            if (!rec.tintValid) && (translucent || cascadeTintDirty) {
+                let tp = MTLRenderPassDescriptor()
+                tp.colorAttachments[0].texture = tint
+                tp.colorAttachments[0].slice = i
+                tp.colorAttachments[0].loadAction = .clear
+                tp.colorAttachments[0].clearColor = MTLClearColor(red: 1, green: 1, blue: 1, alpha: 1)
+                tp.colorAttachments[0].storeAction = .store
+                tp.depthAttachment.texture = tintDepth
+                tp.depthAttachment.slice = i
+                tp.depthAttachment.loadAction = .clear
+                tp.depthAttachment.clearDepth = 0
+                tp.depthAttachment.storeAction = .store
+                let te = try frame.makeRenderEncoder(tp, "cascadeTint\(i)")
+                frame.bindCommon(te)
+                te.setCullMode(.none)
+                if translucent { drawTint(te, frame: frame, casters: casters, viewProj: vp, sphere: nil) }
+                te.endEncoding()
+                debugMark("tint\(i)")
+            }
+            rec.tintValid = true
+            cascadeRecords[i] = rec
+        }
+        cascadeTintDirty = translucent
+        lastCascadeStats = stats
+
+        let published = cascadeRecords.map { $0!.cascade }
         withUnsafeMutableBytes(of: &data.cascadeViewProj) { raw in
             let m = raw.bindMemory(to: simd_float4x4.self)
-            for (i, c) in cascades.enumerated() { m[i] = c.viewProj }
+            for (i, c) in published.enumerated() { m[i] = c.viewProj }
         }
         var splits = SIMD4<Float>(repeating: s.maxDistance), texels = SIMD4<Float>(repeating: 0)
-        for (i, c) in cascades.enumerated() { splits[i] = c.splitFar; texels[i] = c.texelWorldSize }
+        for (i, c) in published.enumerated() { splits[i] = c.splitFar; texels[i] = c.texelWorldSize }
         data.cascadeSplits = splits
         data.cascadeTexelWorldSize = texels
         // params.z is the normal bias in metres for cascade 0 (Shadows.h scales it
         // by each cascade's texel size).
         data.params = SIMD4(env.moon.angularRadius, cascadeDepthBias, cascadeNormalBias * texels[0], 1)
-        data.cascadeCount = UInt32(cascades.count)
+        data.cascadeCount = UInt32(published.count)
         frame.buffer(.shadowData).contents().storeBytes(of: data, as: NFShadowData.self)
     }
 
@@ -466,7 +720,7 @@ public final class ShadowPass: RenderPass {
         var sphere: (SIMD3<Float>, Float)
     }
 
-    private func renderLocalLights(_ frame: FrameContext, casters: [Caster]) throws {
+    private func renderLocalLights(_ frame: FrameContext, casters: [Caster], changes: Changes) throws {
         guard let allocator else { return }
         let s = frame.settings.shadows
         let lights = frame.sceneModel.areaLights
@@ -474,37 +728,58 @@ public final class ShadowPass: RenderPass {
         let cameraPos = frame.camera.position
         let frustum = frame.visibility.frustum
         var stats = Stats()
-
-        // Dynamic casters that moved since last frame.
-        var moved: [AABB] = []
-        for c in casters where c.isDynamic {
-            let t = frame.sceneModel.instances[Int(c.instance)].transform
-            if let last = lastDynamicTransforms[Int(c.instance)], last != t { moved.append(c.bounds) }
-            lastDynamicTransforms[Int(c.instance)] = t
-        }
+        stats.cascadeStaticRedraws = lastCascadeStats.staticRedraws
+        stats.cascadeDynamicRedraws = lastCascadeStats.dynamicRedraws
+        // Old and new boxes of moving casters: a caster that leaves a light's
+        // range must clear its old shadow too.
+        let moved = changes.dynamic
 
         // Candidates: shadowed lights whose range touches the view, by importance.
-        struct Candidate { var index: Int; var importance: Float; var tile: Int }
+        struct Candidate { var index: Int; var importance: Float; var tile: Int; var inView = true }
         var candidates: [Candidate] = []
         for (i, l) in lights.enumerated() where l.shadowMode != .none && l.luminance > 0 && l.range > 0 {
             let p = l.transform.translation
             let reach = l.range + Self.penumbraSize(l) * 2
             guard frustum.intersects(sphereCenter: p, radius: reach) else { continue }
             let dist = simd_length(p - cameraPos)
-            let coverage = min(1, reach / max(dist, 0.1))
-            candidates.append(Candidate(index: i, importance: coverage, tile: 0))
+            // Closer lights cast shadows that cover more of the screen; lights
+            // out of view count half (only their light spills into view). Then
+            // how sharp the shadows can be: a small emitter casts sharp shadows
+            // that need texels, a big one (a luminous ceiling) soft ones that do not.
+            let closeness = min(16, 8 / max(dist, 0.5))
+            let inView = frustum.intersects(sphereCenter: p, radius: Self.penumbraSize(l)) ? Float(1) : 0.5
+            let sharpness = min(2, max(0.25, 0.25 / max(Self.penumbraSize(l), 1e-3)))
+            candidates.append(Candidate(index: i, importance: closeness * inView * sharpness, tile: 0, inView: inView == 1))
         }
         candidates.sort { $0.importance > $1.importance || ($0.importance == $1.importance && $0.index < $1.index) }
 
-        // Desired tile size per face: up to a quarter of the atlas for the most
-        // important single-face light, smaller for cubes; at least 64.
+        // Tile size per face, from a texel budget (85 % of the atlas; the rest
+        // absorbs quadtree fragmentation).
+        // 1. Every light gets a minimum: 512 in view, 256 out of view, all
+        //    halved together until they fit.
+        // 2. Most important first, a light grows (up to a quarter of the atlas
+        //    wide) while its importance asks for it (512 at 1, doubling per
+        //    factor of 2) and the minimums of the lights after it still fit.
+        // So lights near the camera get the resolution.
         let maxTile = atlasSize / 4
+        let texelBudget = Int(Double(atlasSize * atlasSize) * 0.85)
+        var floors = candidates.map { $0.inView ? 512 : 256 }
+        func floorTexels(from start: Int) -> Int {
+            (start..<candidates.count).reduce(0) { $0 + Self.faceCount(lights[candidates[$1].index]) * floors[$1] * floors[$1] }
+        }
+        while floorTexels(from: 0) > texelBudget && floors.contains(where: { $0 > 64 }) {
+            floors = floors.map { max(64, $0 / 2) }
+        }
+        var used = 0
         for k in candidates.indices {
             let faces = Self.faceCount(lights[candidates[k].index])
-            let cap = faces == 1 ? maxTile : maxTile / 2
-            let want = Float(atlasSize) * 0.5 * candidates[k].importance
-            var tile = 64
-            while tile * 2 <= cap && Float(tile * 2) <= want { tile *= 2 }
+            let rest = floorTexels(from: k + 1)
+            let want = Float(512) * candidates[k].importance
+            var tile = floors[k]
+            while tile * 2 <= maxTile && Float(tile * 2) <= want && used + faces * (tile * 2) * (tile * 2) + rest <= texelBudget {
+                tile *= 2
+            }
+            used += faces * tile * tile
             candidates[k].tile = tile
         }
 
@@ -552,15 +827,21 @@ public final class ShadowPass: RenderPass {
             records[cand.index] = Record(faceCount: faces, tile: tile, origins: origins, lightKey: key, lastSeenFrame: frame.frameIndex)
         }
 
-        // Mark cached lights whose range a moving dynamic caster touched.
-        for k in candidateSet {
-            guard var rec = records[k], rec.rendered else { continue }
+        // Mark cached lights whose range a moving caster touched (only the
+        // moving casters are redrawn), and lights whose static casters changed
+        // (everything is redrawn). Intensity changes (a flickering fire) are not
+        // part of the light key and invalidate nothing.
+        for (k, var rec) in records where rec.rendered {
             let l = lights[k]
             let c = l.transform.translation
-            if moved.contains(where: { Self.box($0, intersectsSphere: c, l.range) }) {
+            let r = l.range + Self.penumbraSize(l)
+            if changes.staticGeometry.contains(where: { Self.box($0, intersectsSphere: c, r) }) {
+                rec.cacheValid = false
+                rec.rendered = false
+            } else if moved.contains(where: { Self.box($0, intersectsSphere: c, r) }) {
                 rec.dynamicDirty = true
-                records[k] = rec
             }
+            records[k] = rec
         }
 
         // Choose this frame's updates within the budget.
@@ -685,6 +966,7 @@ public final class ShadowPass: RenderPass {
         }
         stats.fullUpdates = cachedFull.count + dynamicFull.count
         stats.dynamicUpdates = dynamicOnly.count
+        debugMark("local cachedFull=\(cachedFull) dynFull=\(dynamicFull) dynOnly=\(dynamicOnly) moved=\(moved.count) cands=\(candidates.count) tiles=\(candidates.map { records[$0.index]?.tile ?? 0 })")
 
         // Publish: localShadows entries and each light's shadowIndex.
         let entries = frame.buffer(.localShadows).contents().bindMemory(to: NFLocalShadow.self, capacity: Self.maxLocalShadows)

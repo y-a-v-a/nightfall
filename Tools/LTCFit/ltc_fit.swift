@@ -30,7 +30,10 @@ import Foundation
 import simd
 
 let N = 64
-let sampleCount = 32
+// Samples per axis for the error integral, and the most Nelder-Mead steps per
+// cell (LTC_SAMPLES / LTC_ITERATIONS override them, for experiments).
+let sampleCount = Int(ProcessInfo.processInfo.environment["LTC_SAMPLES"] ?? "") ?? 32
+let fitIterations = Int(ProcessInfo.processInfo.environment["LTC_ITERATIONS"] ?? "") ?? 100
 let minAlpha = 0.00001
 
 typealias V3 = SIMD3<Double>
@@ -206,7 +209,7 @@ func fit(_ ltc: inout LTC, _ V: V3, _ alpha: Double, isotropic: Bool) {
         l.update()
     }
     let base = ltc
-    let best = nelderMead(start: [ltc.m11, ltc.m22, ltc.m13], delta: 0.05, tolerance: 1e-5, maxIterations: 100) { p in
+    let best = nelderMead(start: [ltc.m11, ltc.m22, ltc.m13], delta: 0.05, tolerance: 1e-5, maxIterations: fitIterations) { p in
         var l = base
         apply(p, &l)
         return computeError(l, V, alpha)
@@ -377,6 +380,10 @@ func polygonFormFactor(_ input: [V3]) -> Double {
 }
 
 if ProcessInfo.processInfo.environment["LTC_CHECK"] != nil {
+    var peakErrors: [Double] = [], tailErrors: [Double] = []
+    func summary(_ e: [Double]) -> String {
+        String(format: "mean %.3f worst %.3f", e.reduce(0, +) / Double(max(e.count, 1)), e.max() ?? 0)
+    }
     for a in [16, 32, 51] {
         for t in [44, 52, 58, 63] {
             let (V, alpha) = viewAndAlpha(a: a, t: t)
@@ -401,11 +408,14 @@ if ProcessInfo.processInfo.environment["LTC_CHECK"] != nil {
                     }
                 }
                 let ff = polygonFormFactor(corners.map { ltc.invM * $0 })
+                let err = abs(ltc.magnitude * ff / max(brute, 1e-12) - 1)
+                if k == 0 { peakErrors.append(err) } else { tailErrors.append(err) }
                 print(String(format: "check u=%.2f t=%d %@: brute %.5f  ltc %.5f  ratio %.3f", Double(a) / Double(N - 1), t,
                              names[k], brute, ltc.magnitude * ff, ltc.magnitude * ff / max(brute, 1e-12)))
             }
         }
     }
+    print("check summary |ratio - 1|: peak \(summary(peakErrors)); tail (normal, toV) \(summary(tailErrors))")
     exit(0)
 }
 

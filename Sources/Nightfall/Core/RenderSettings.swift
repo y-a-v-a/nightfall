@@ -21,6 +21,14 @@ public struct RenderSettings: Equatable, Sendable {
         /// Dynamic local-light shadow maps re-rendered per frame (static fixtures are cached).
         public var localUpdatesPerFrame = 8
         public var pcss = true
+        /// Screen-space contact shadows for the last few centimetres the
+        /// shadow maps cannot hold (the most important shadowed light per pixel).
+        public var contactShadows = true
+        /// Length of the contact-shadow ray (m).
+        public var contactShadowLength: Float = 0.25
+        /// Work out shadow visibility at half resolution and upsample it
+        /// with a depth-aware filter (cheaper; edges a little softer).
+        public var halfResolutionVisibility = false
     }
 
     /// Fraction of render pixels that trace a GI ray each frame. The chosen
