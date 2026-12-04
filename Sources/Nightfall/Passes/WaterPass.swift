@@ -17,7 +17,7 @@ import Metal
 /// The coarser mips stay opaque-only: nothing after this pass reads them, and
 /// rebuilding the whole pyramid cost about 2 ms on M2.
 ///
-/// Inputs:  water surfaces, sceneColor, linearDepthPyramid, skyViewLUT,
+/// Inputs:  water surfaces, sceneColor, linearDepthPyramid mip 0 (copied first), skyViewLUT,
 ///          distantLightsPanorama, fogVolume, lightingResources, fw.frontDepth,
 ///          fw.reflAccum, fw.reflGuide (ForwardReflectionsPass).
 /// Outputs: sceneColor, velocity, depth, linearDepthPyramid mip 0 (water pixels).
@@ -26,6 +26,8 @@ public final class WaterPass: RenderPass {
     public var isEnabled = true
 
     static let copyKey: TextureKey = "water.sceneCopy"
+    /// Opaque linear depth (linearDepthPyramid mip 0 before this pass writes the water into it).
+    static let opaqueDepthKey: TextureKey = "water.opaqueDepth"
     static let grid = 128
 
     /// Whether the waves may move the grid's vertices: only when a grid cell is
@@ -66,6 +68,7 @@ public final class WaterPass: RenderPass {
     public func resize(context: RenderContext, resources: FrameResources) throws {
         // Mips blur the screen-space reflection by roughness.
         try resources.register(Self.copyKey, TextureSpec(.rgba16Float, mips: .count(6)))
+        try resources.register(Self.opaqueDepthKey, TextureSpec(.r32Float))
     }
 
     public func execute(frame: FrameContext) throws {
@@ -75,11 +78,19 @@ public final class WaterPass: RenderPass {
         let sceneColor = r.texture(.sceneColor)
         let copy = r.texture(Self.copyKey)
 
-        // The surface refracts the lit opaque scene: copy it first.
+        // The surface refracts the lit opaque scene: copy it first. The pass also writes the
+        // water's depth into linearDepthPyramid mip 0, so the opaque depth it reads must be a
+        // copy too: reading a texture that is a colour attachment of the same render pass is
+        // a race on a tile-based GPU. Tiles stored early handed later fragments the water's
+        // depth instead of the pool floor's, which showed as dark rectangles on the pool.
+        let opaqueDepth = r.texture(Self.opaqueDepthKey)
+        let pyramid = r.texture(.linearDepthPyramid)
         let blit = try frame.makeBlitEncoder("copy")
         blit.copy(from: sceneColor, sourceSlice: 0, sourceLevel: 0, to: copy, destinationSlice: 0, destinationLevel: 0,
                   sliceCount: 1, levelCount: 1)
         if copy.mipmapLevelCount > 1 { blit.generateMipmaps(for: copy) }
+        blit.copy(from: pyramid, sourceSlice: 0, sourceLevel: 0, to: opaqueDepth, destinationSlice: 0, destinationLevel: 0,
+                  sliceCount: 1, levelCount: 1)
         blit.endEncoding()
 
         let rp = MTLRenderPassDescriptor()
@@ -105,7 +116,7 @@ public final class WaterPass: RenderPass {
         enc.setVertexValue(p, index: NFBufferIndex.pass)
         enc.setFragmentValue(p, index: NFBufferIndex.pass)
         enc.setFragmentBuffer(frame.buffer(.lightingResources), offset: 0, index: NFBufferIndex.pass + 1)
-        enc.setFragmentTextures([copy, r.texture(.linearDepthPyramid), r.texture(.skyViewLUT),
+        enc.setFragmentTextures([copy, opaqueDepth, r.texture(.skyViewLUT),
                                  r.texture(.distantLightsPanorama), r.texture(.fogVolume),
                                  r.texture(.fogFarScatter), r.texture(.fogFarTransmittance),
                                  r.texture(ForwardReflectionsPass.frontDepthKey), r.texture(ForwardReflectionsPass.accumKey),

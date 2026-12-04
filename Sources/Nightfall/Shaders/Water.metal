@@ -30,7 +30,8 @@
 //   from below  the surface reflects the pool (total internal reflection past
 //               the critical angle) and transmits the sky above it (coarse).
 //
-// Inputs:  waterSurfaces, sceneColor copy, linearDepthPyramid, skyViewLUT,
+// Inputs:  waterSurfaces, sceneColor copy, opaque linear depth (a copy of linearDepthPyramid
+//          mip 0: this pass writes the water into mip 0, so it must not read it), skyViewLUT,
 //          distantLightsPanorama, fogVolume, fogFar*, lightingResources,
 //          ForwardReflections (front depth, reflection, guide)
 // Outputs: sceneColor, velocity, depth, linearDepthPyramid mip 0 (water pixels)
@@ -249,7 +250,7 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
                                  constant WaterParams& p [[buffer(NFBufferIndexPass)]],
                                  constant NFLightingResources& lighting [[buffer(NFBufferIndexPass + 1)]],
                                  texture2d<float> sceneCopy [[texture(0)]],
-                                 texture2d<float> linearDepth [[texture(1)]],
+                                 texture2d<float> linearDepth [[texture(1)]],      // opaque only (a copy, see the header)
                                  texture2d<float> skyViewLUT [[texture(2)]],
                                  texture2d<float> panorama [[texture(3)]],
                                  texture3d<float> fogVolume [[texture(4)]],
