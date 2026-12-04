@@ -23,6 +23,7 @@ final class RTTypesLayoutTests: XCTestCase {
             Probe(name: "RTCacheUpdate", metal: "sizeof(RTCacheUpdate)", swift: MemoryLayout<RTCacheUpdate>.stride),
             Probe(name: "RTCacheUpdate.firstGroup", metal: "__builtin_offsetof(RTCacheUpdate, firstGroup)", swift: MemoryLayout<RTCacheUpdate>.offset(of: \.firstGroup)!),
             Probe(name: "RTPassParams", metal: "sizeof(RTPassParams)", swift: MemoryLayout<RTPassParams>.stride),
+            Probe(name: "RTPassParams.scale", metal: "__builtin_offsetof(RTPassParams, scale)", swift: MemoryLayout<RTPassParams>.offset(of: \.scale)!),
             Probe(name: "RTPassParams.pixelOffset", metal: "__builtin_offsetof(RTPassParams, pixelOffset)", swift: MemoryLayout<RTPassParams>.offset(of: \.pixelOffset)!),
             Probe(name: "RTPassParams.maxDistance", metal: "__builtin_offsetof(RTPassParams, maxDistance)", swift: MemoryLayout<RTPassParams>.offset(of: \.maxDistance)!),
             Probe(name: "RTPassParams.tuning", metal: "__builtin_offsetof(RTPassParams, tuning)", swift: MemoryLayout<RTPassParams>.offset(of: \.tuning)!),
@@ -34,7 +35,7 @@ final class RTTypesLayoutTests: XCTestCase {
 
     func testExpectedSizes() {
         XCTAssertEqual(MemoryLayout<RTCacheProbe>.stride, 64)
-        XCTAssertEqual(MemoryLayout<RTPassParams>.stride, 80)
+        XCTAssertEqual(MemoryLayout<RTPassParams>.stride, 96)
         XCTAssertEqual(MemoryLayout<RTPassParams>.size, MemoryLayout<RTPassParams>.stride)
         XCTAssertEqual(MemoryLayout<RTCacheParams>.size, MemoryLayout<RTCacheParams>.stride)
     }
@@ -44,6 +45,9 @@ final class RTTypesLayoutTests: XCTestCase {
         let offsets = Set((0..<4).map { RTPixelPattern.offset(frame: $0, scale: 2) })
         XCTAssertEqual(offsets.count, 4)
         XCTAssertEqual(RTPixelPattern.offset(frame: 7, scale: 1), SIMD2<UInt32>(0, 0))
+        // 4x4 blocks: every pixel once per 16 frames; 2x1: both pixels over 2 frames.
+        XCTAssertEqual(Set((0..<16).map { RTPixelPattern.offset(frame: $0, block: SIMD2(4, 4)) }).count, 16)
+        XCTAssertEqual(Set((0..<2).map { RTPixelPattern.offset(frame: $0, block: SIMD2(2, 1)) }).count, 2)
     }
 
     func testMetalAgreesWithSwift() throws {

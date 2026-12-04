@@ -40,6 +40,10 @@ static float3 gi_incoming(float3 P, float3 N, float3 dir, float linearDepth, uin
     float2 u = rt_white_noise(noisePixel, frame.frameIndex, 11u + rayIndex);
     tr.screen.minHitDistance = 3.0f * linearDepth * rt_pixel_angle(frame);
     RTHybridResult r = rt_trace_hybrid(scene, ctx, frame, tr, origin, dir, u, seed, 0u);
+    if (r.source == RT_SOURCE_FAR) {
+        hitDistance = 1.0e4f;
+        return rt_far_radiance(scene, ctx, origin, dir, r);
+    }
     if (r.source <= RT_SOURCE_SKY) {
         hitDistance = r.distance;
         return r.radiance;
@@ -108,6 +112,7 @@ kernel void gi_trace(depth2d<float, access::read> depth [[texture(0)]],
     tr.screen.thicknessScale = 0.02f;
     tr.screen.minHitDistance = 0.0f;
     tr.maxDistance = params.maxDistance;
+    tr.farIsSky = false;
 
     uint rays = max(1u, uint(params.tuning2.w));
     float3 sum = 0.0f;
@@ -169,7 +174,7 @@ kernel void gi_temporal(texture2d<float> raw [[texture(0)]],
         float2 prevUV = uv - velocity.read(p).xy;
         bool dynamic = g.w > 0.5f;
         float expected = dynamic ? lin : -(frame.prevView * float4(P, 1.0f)).z;
-        float tol = rt_depth_tolerance(expected, dot(N, V), rt_pixel_angle(frame), 2.0f * float(params.scale),
+        float tol = rt_depth_tolerance(expected, dot(N, V), rt_pixel_angle(frame), 2.0f * float(max(params.scale.x, params.scale.y)),
                                        dynamic ? 0.06f : 0.02f);
         RTReprojection rp = rt_reproject(prevGuide, prevUV, frame.renderSize, params.traceSize, params.scale,
                                          uint2(params.tuning2.xy), expected, tol, N, 0.85f);
@@ -287,7 +292,7 @@ kernel void gi_atrous(texture2d<float> inColor [[texture(0)]],
     float sigmaL = params.tuning.w * sqrt(max(vb / vw, 0.0f)) + 1e-4f;
     float lc = nf_luminance(c.rgb);
     // Plane-distance scale: grows with depth and with the filter step.
-    float planeScale = g.x * rt_pixel_angle(frame) * float(params.scale) * float(step) * 2.0f + 0.01f;
+    float planeScale = g.x * rt_pixel_angle(frame) * float(max(params.scale.x, params.scale.y)) * float(step) * 2.0f + 0.01f;
 
     float4 sum = c * kAtrous[0] * kAtrous[0];
     float wsum = kAtrous[0] * kAtrous[0];
@@ -330,7 +335,7 @@ kernel void gi_upsample(texture2d<float> filtered [[texture(0)]],
     if (d <= 0.0f) { outGI.write(float4(0.0f, 0.0f, 0.0f, 1.0f), gid); return; }
     float lin = nf_linear_depth(d, frame);
     float3 N = nf_oct_decode(gNormal.read(gid).xy);
-    float2 pos = (float2(gid) - float2(params.pixelOffset)) / float(params.scale);
+    float2 pos = (float2(gid) - float2(params.pixelOffset)) / float2(params.scale);
     float2 b = floor(pos);
     float2 f = pos - b;
     int2 size = int2(params.traceSize);

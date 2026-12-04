@@ -92,10 +92,22 @@ inline NFRayHit rt_trace_scene(constant NFSceneResources& scene, float3 origin, 
     return h;
 }
 
+// Any-hit shadow query with the smallest intersector: no triangle data (the
+// hit position and barycentrics are not needed), opaque, triangles only.
+inline bool rt_occluded(constant NFSceneResources& scene, float3 origin, float3 dir, float tMax) {
+    if (!nf_scene_has_ray_tracing(scene)) return false;
+    ray ry(origin, dir, 0.0f, tMax);
+    intersector<instancing> isect;
+    isect.assume_geometry_type(geometry_type::triangle);
+    isect.force_opacity(forced_opacity::opaque);
+    isect.accept_any_intersection(true);
+    return isect.intersect(ry, scene.accelerationStructure, 0xFFu).type != intersection_type::none;
+}
+
 // Transmittance along a segment (0 when an opaque surface blocks it).
 // Without glass in the scene this is a single any-hit query.
 inline float3 rt_visibility(constant NFSceneResources& scene, bool hasGlass, float3 origin, float3 dir, float tMax) {
-    if (!hasGlass) return nf_trace_occluded(scene, origin, dir, 0.0f, tMax) ? float3(0.0f) : float3(1.0f);
+    if (!hasGlass) return rt_occluded(scene, origin, dir, tMax) ? float3(0.0f) : float3(1.0f);
     float3 transmittance;
     NFRayHit h = rt_trace_scene(scene, origin, dir, 0.0f, tMax, transmittance);
     return h.hit ? float3(0.0f) : transmittance;
@@ -295,6 +307,11 @@ inline float3 rt_simplified_diffuse(float3 albedo, float metallic) {
     return albedo * (1.0f - metallic) + f0 * metallic * 0.25f;
 }
 
+// Shadow-ray Russian roulette: samples at least this fraction of the local
+// bounce light are always traced; dimmer ones with probability >= the minimum.
+#define RT_SHADOW_RR_RATIO 0.5f
+#define RT_SHADOW_RR_MIN 0.15f
+
 #define RT_SHADE_SPECULAR (1u << 0)   // add a cheap specular term (reflection rays)
 #define RT_SHADE_NO_EMISSION (1u << 1)
 
@@ -341,13 +358,25 @@ inline RTHitResult rt_shade_hit(constant NFSceneResources& scene, RTLightingCont
     float3 f0 = mix(float3(0.04f), albedo, metallic);
     float3 diffuseColor = rt_simplified_diffuse(albedo, metallic);
 
+    float3 Ec;
+    bool cached = ctx.hasCache && rt_cache_irradiance(ctx.probes, ctx.cacheVisibility, *ctx.cacheParams, P, N, V, Ec);
+    if (!cached) Ec = scene.uniforms->ambient.rgb * NF_PI;
     float3 Ll;
     float ld;
     float3 E = rt_sample_direct(scene, Pb, N, u, seed, Ll, ld);
-    if (any(E > 0.0f)) E *= rt_visibility(scene, ctx.hasGlass, Pb, Ll, ld);
-    float3 Ec;
-    bool cached = ctx.hasCache && rt_cache_irradiance(ctx.probes, ctx.cacheVisibility, *ctx.cacheParams, P, N, V, Ec);
-    E += cached ? Ec : scene.uniforms->ambient.rgb * NF_PI;
+    if (any(E > 0.0f)) {
+        // A shadow ray is a second traversal. When the light sample is dim next
+        // to the bounce light already here, trace it only with probability p and
+        // divide by p (Russian roulette: same average, a little more noise).
+        float p = saturate(nf_luminance(E) / max(RT_SHADOW_RR_RATIO * nf_luminance(Ec), 1e-6f));
+        p = max(p, RT_SHADOW_RR_MIN);
+        if (nf_random(seed ^ 0x9e3779b9u) < p) {
+            E *= rt_visibility(scene, ctx.hasGlass, Pb, Ll, ld) / p;
+        } else {
+            E = 0.0f;
+        }
+    }
+    E += Ec;
     float3 radiance = Le + diffuseColor * NF_INV_PI * E * s.surface.occlusion;
 
     if ((flags & RT_SHADE_SPECULAR) != 0u) {

@@ -25,6 +25,7 @@
 #define RT_SOURCE_SKY       2u   // BVH miss: sky radiance
 #define RT_SOURCE_NONE_FREE 3u   // no BVH; the screen trace saw nothing along the ray
 #define RT_SOURCE_NONE      4u   // no BVH; the screen trace could not tell
+#define RT_SOURCE_FAR       5u   // nothing within the (capped) ray length: caller uses the cache or sky
 
 struct RTHybridTrace {
     texture2d<float> hiz;            // linearDepthPyramid
@@ -36,6 +37,7 @@ struct RTHybridTrace {
     bool useBVH;
     RTScreenTraceParams screen;
     float maxDistance;               // BVH range (m)
+    bool farIsSky;                   // a miss within maxDistance returns the sky (true) or RT_SOURCE_FAR
 };
 
 struct RTHybridResult {
@@ -88,6 +90,12 @@ inline RTHybridResult rt_trace_hybrid(constant NFSceneResources& scene, RTLighti
         float3 T;
         NFRayHit h = rt_trace_scene(scene, origin, dir, tStart, t.maxDistance, T);
         if (!h.hit) {
+            if (!t.farIsSky) {
+                res.radiance = T;      // transmittance through glass, for the caller's fallback
+                res.distance = t.maxDistance;
+                res.source = RT_SOURCE_FAR;
+                return res;
+            }
             res.radiance = rt_sky_radiance(scene, ctx, dir) * T;
             res.source = RT_SOURCE_SKY;
             return res;
@@ -101,6 +109,18 @@ inline RTHybridResult rt_trace_hybrid(constant NFSceneResources& scene, RTLighti
 
     res.source = screenMiss ? RT_SOURCE_NONE_FREE : RT_SOURCE_NONE;
     return res;
+}
+
+// Radiance for an RT_SOURCE_FAR result: the cache seen from the end of the
+// capped ray (what lies beyond it), else the sky. `r.radiance` holds the glass
+// transmittance along the traced part.
+inline float3 rt_far_radiance(constant NFSceneResources& scene, RTLightingContext ctx, float3 origin, float3 dir,
+                              RTHybridResult r) {
+    float3 L;
+    float3 Pe = origin + dir * r.distance;
+    if (ctx.hasCache && rt_cache_radiance(ctx.probes, ctx.cacheVisibility, *ctx.cacheParams, Pe, -dir, -dir, dir, L))
+        return L * r.radiance;
+    return rt_sky_radiance(scene, ctx, dir) * r.radiance;
 }
 
 #endif // NF_HYBRID_TRACE_H

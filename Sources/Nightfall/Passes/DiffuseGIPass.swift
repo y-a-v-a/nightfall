@@ -43,10 +43,12 @@ public final class DiffuseGIPass: RenderPass {
     private let referenceMode: Bool
     private let debugMode: DebugMode
     private var referenceSamples: UInt32 = 0
-    private var scale = 2
+    /// Render pixels per trace pixel along x and y (from settings.gi.traceFraction).
+    private var block = SIMD2<Int>(2, 2)
 
     /// Fixed tuning (metres, nits, frames).
-    static let maxDistance: Float = 400
+    /// GI ray length (m). Beyond it the cache (seen from the ray's end) or the sky.
+    static let maxDistance: Float = 30
     static let aoRadius: Float = 0.5
     static let emissiveClamp: Float = 2000
     static let maxRadiance: Float = 4000
@@ -74,8 +76,9 @@ public final class DiffuseGIPass: RenderPass {
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
         let gi = resources.settings.gi
-        scale = gi.halfResolution ? 2 : 1
-        let size = TextureSize.render(1 / Float(scale))
+        block = Self.block(for: gi)
+        // Square blocks get exactly sized textures; 2x1 uses full-size ones and the left half.
+        let size = block.x == block.y ? TextureSize.render(1 / Float(block.x)) : TextureSize.render(1)
         try resources.register("gi.raw", TextureSpec(.rgba16Float, size))
         try resources.register("gi.temporal", TextureSpec(.rgba16Float, size))
         try resources.registerHistory("gi.guide", history: "gi.guidePrev", TextureSpec(.rgba16Float, size))
@@ -100,15 +103,15 @@ public final class DiffuseGIPass: RenderPass {
 
         var params = RTPassParams()
         let traceTexture = r.texture("gi.raw")
-        params.traceSize = SIMD2(UInt32(traceTexture.width), UInt32(traceTexture.height))
-        params.scale = UInt32(scale)
-        params.pixelOffset = RTPixelPattern.offset(frame: frame.frameIndex, scale: scale)
+        params.traceSize = Self.traceSize(frame: frame, block: block, texture: traceTexture)
+        params.scale = SIMD2(UInt32(block.x), UInt32(block.y))
+        params.pixelOffset = RTPixelPattern.offset(frame: frame.frameIndex, block: block)
         params.frame = UInt32(truncatingIfNeeded: frame.frameIndex)
         params.maxDistance = Self.maxDistance
         params.aoRadius = Self.aoRadius
         params.emissiveClamp = Self.emissiveClamp
         params.maxRadiance = Self.maxRadiance
-        let prevOffset = RTPixelPattern.offset(frame: frame.frameIndex - 1, scale: scale)
+        let prevOffset = RTPixelPattern.offset(frame: frame.frameIndex - 1, block: block)
         params.tuning = SIMD4(Self.screenIterations, Self.maxHistory, Self.fastHistory, Self.atrousSigmaL)
         params.tuning2 = SIMD4(Float(prevOffset.x), Float(prevOffset.y), 1, Float(max(1, settings.raysPerPixel)))
         var flags: RTPassFlags = []
@@ -167,7 +170,9 @@ public final class DiffuseGIPass: RenderPass {
             result = temporalOut
             if debugMode != .temporal {
                 let filter = r.pair("gi.filter")
-                for i in 0..<Self.atrousIterations {
+                // 4x4 blocks: each trace pixel already spans 4 render pixels, one pass fewer.
+                let iterations = block.x >= 4 ? Self.atrousIterations - 1 : Self.atrousIterations
+                for i in 0..<iterations {
                     // The first iteration's output is next frame's history (as in SVGF).
                     let out = i == 0 ? r.texture("gi.accum") : filter.current
                     var p = params
@@ -192,6 +197,24 @@ public final class DiffuseGIPass: RenderPass {
             enc.setTextures([input, guide, r.texture(.depth), r.texture(.gbufferNormal), target], startingAt: 0)
             enc.setValue(params, index: NFBufferIndex.pass)
         }
+    }
+
+    static func block(for gi: RenderSettings.GI) -> SIMD2<Int> {
+        guard gi.halfResolution else { return SIMD2(1, 1) }
+        switch gi.traceFraction {
+        case .sixteenth: return SIMD2(4, 4)
+        case .quarter: return SIMD2(2, 2)
+        case .half: return SIMD2(2, 1)
+        case .full: return SIMD2(1, 1)
+        }
+    }
+
+    /// Trace grid: one trace pixel per block of the render size, within the texture.
+    static func traceSize(frame: FrameContext, block: SIMD2<Int>, texture: MTLTexture) -> SIMD2<UInt32> {
+        let rs = frame.uniforms.renderSize
+        let w = min(texture.width, (Int(rs.x) + block.x - 1) / block.x)
+        let h = min(texture.height, (Int(rs.y) + block.y - 1) / block.y)
+        return SIMD2(UInt32(max(w, 1)), UInt32(max(h, 1)))
     }
 
     public func writeNeutral(frame: FrameContext) throws {

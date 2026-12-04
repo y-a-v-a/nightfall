@@ -22,7 +22,7 @@ inline float4 rt_make_guide(float linearDepth, float3 N, float w) {
 inline float3 rt_guide_normal(float4 g) { return nf_oct_decode(g.yz); }
 
 // The render pixel a trace pixel stands for this frame.
-inline uint2 rt_trace_pixel(uint2 gid, uint scale, uint2 offset, float2 renderSize) {
+inline uint2 rt_trace_pixel(uint2 gid, uint2 scale, uint2 offset, float2 renderSize) {
     return min(gid * scale + offset, uint2(renderSize) - 1u);
 }
 
@@ -54,7 +54,7 @@ struct RTReprojection {
 // `prevUV`: where the surface was last frame. `expectedDepth`: its linear depth
 // in last frame's view. `traceSize`, `scale`, `prevOffset`: the previous trace grid.
 inline RTReprojection rt_reproject(texture2d<float> prevGuide, float2 prevUV, float2 renderSize, uint2 traceSize,
-                                   uint scale, uint2 prevOffset, float expectedDepth, float depthTolerance,
+                                   uint2 scale, uint2 prevOffset, float expectedDepth, float depthTolerance,
                                    float3 N, float normalCos) {
     RTReprojection r;
     r.valid = false;
@@ -63,7 +63,7 @@ inline RTReprojection rt_reproject(texture2d<float> prevGuide, float2 prevUV, fl
         for (int i = 0; i < 4; ++i) r.taps[i] = int2(0);
         return r;
     }
-    float2 pos = (prevUV * renderSize - float2(prevOffset) - 0.5f) / float(scale);
+    float2 pos = (prevUV * renderSize - float2(prevOffset) - 0.5f) / float2(scale);
     float2 b = floor(pos);
     float2 f = pos - b;
     float sum = 0.0f;

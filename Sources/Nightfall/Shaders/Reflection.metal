@@ -146,14 +146,21 @@ kernel void refl_trace(depth2d<float, access::read> depth [[texture(0)]],
     tr.screen.thicknessBias = 0.03f;
     tr.screen.thicknessScale = 0.02f;
     tr.screen.minHitDistance = 2.0f * lin * rt_pixel_angle(frame);
-    tr.maxDistance = params.maxDistance;
+    // Rough lobes blur the far field anyway: shorter rays, then the cache.
+    bool mirror = roughness < REFL_MIRROR_ROUGHNESS;
+    tr.maxDistance = mirror ? params.maxDistance : mix(params.maxDistance, 20.0f, saturate(roughness / maxRoughness));
+    tr.farIsSky = mirror;
 
     float3 origin = P + N * (0.005f + 0.001f * lin);
     uint seed = nf_hash(uint3(gid, frame.frameIndex * 7u + 3u));
     float2 uh = rt_white_noise(gid, frame.frameIndex, 21u);
-    RTHybridResult r = rt_trace_hybrid(scene, ctx, frame, tr, origin, dir, uh, seed, RT_SHADE_SPECULAR);
+    // Rough surfaces: no extra specular term at the hit (it would be blurred away).
+    uint shade = roughness < 0.3f ? RT_SHADE_SPECULAR : 0u;
+    RTHybridResult r = rt_trace_hybrid(scene, ctx, frame, tr, origin, dir, uh, seed, shade);
     float4 result;
-    if (r.source <= RT_SOURCE_SKY) {
+    if (r.source == RT_SOURCE_FAR) {
+        result = float4(rt_far_radiance(scene, ctx, origin, dir, r), tr.maxDistance);
+    } else if (r.source <= RT_SOURCE_SKY) {
         result = float4(r.radiance, min(r.distance, 1.0e4f));
     } else {
         // No BVH: the cache stands in for the far field; nothing at all -> no answer.
@@ -266,7 +273,7 @@ kernel void refl_temporal(texture2d<float> raw [[texture(0)]],
             float2 prevUV = uv - motion;
             float expected = refl_prev_plane_depth(prevUV, P, N, frame);
             if (expected > 0.0f) {
-                float tol = rt_depth_tolerance(expected, NdotV, pa, 2.0f * float(params.scale), 0.02f);
+                float tol = rt_depth_tolerance(expected, NdotV, pa, 2.0f * float(max(params.scale.x, params.scale.y)), 0.02f);
                 rp = rt_reproject(prevGuide, prevUV, frame.renderSize, params.traceSize, params.scale,
                                   uint2(offsetPrev), expected, tol, N, 0.9f);
             }
@@ -274,7 +281,7 @@ kernel void refl_temporal(texture2d<float> raw [[texture(0)]],
         if (!rp.valid) {
             float2 prevUV = uv - velocity.read(p).xy;
             float expected = -(frame.prevView * float4(P, 1.0f)).z;
-            float tol = rt_depth_tolerance(expected, NdotV, pa, 2.0f * float(params.scale), 0.03f);
+            float tol = rt_depth_tolerance(expected, NdotV, pa, 2.0f * float(max(params.scale.x, params.scale.y)), 0.03f);
             rp = rt_reproject(prevGuide, prevUV, frame.renderSize, params.traceSize, params.scale,
                               uint2(offsetPrev), expected, tol, N, 0.9f);
         }
@@ -344,7 +351,7 @@ kernel void refl_spatial(texture2d<float> accum [[texture(0)]],
     // Size of the specular lobe on screen, in trace pixels: the reflected image
     // is blurred by about alpha * hitDistance / (viewDistance + hitDistance).
     float alpha = roughness * roughness;
-    float pa = rt_pixel_angle(frame) * float(params.scale);
+    float pa = rt_pixel_angle(frame) * float(max(params.scale.x, params.scale.y));
     float radius = alpha * hd / ((lin + hd) * pa + 1e-6f);
     radius *= meta.x < 4.0f ? 2.0f : 1.0f;            // young history: lean on neighbours
     radius = min(radius, params.tuning.w);
@@ -391,7 +398,7 @@ kernel void refl_upsample(texture2d<float> filtered [[texture(0)]],
     if (gid.x >= outRefl.get_width() || gid.y >= outRefl.get_height()) return;
     float d = depth.read(gid);
     if (d <= 0.0f) { outRefl.write(float4(0.0f), gid); return; }
-    if (params.scale == 1u) {
+    if (all(params.scale == 1u)) {
         float4 c = filtered.read(gid);
         outRefl.write(float4(rt_sanitize(c.rgb), saturate(c.a)), gid);
         return;
@@ -399,7 +406,7 @@ kernel void refl_upsample(texture2d<float> filtered [[texture(0)]],
     float lin = nf_linear_depth(d, frame);
     float3 N = nf_oct_decode(gNormal.read(gid).xy);
     float roughness = gMaterial.read(gid).r;
-    float2 pos = (float2(gid) - float2(params.pixelOffset)) / float(params.scale);
+    float2 pos = (float2(gid) - float2(params.pixelOffset)) / float2(params.scale);
     float2 b = floor(pos);
     float2 f = pos - b;
     int2 size = int2(params.traceSize);

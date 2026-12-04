@@ -62,16 +62,17 @@ typedef struct RTCacheUpdate {
 
 // Shared by the GI and reflection kernels.
 typedef struct RTPassParams {
-    simd_uint2 traceSize;       // size of the trace / denoise textures
-    uint32_t scale;             // render pixels per trace pixel along each axis (1 or 2)
+    simd_uint2 traceSize;       // size of the trace / denoise grid (may be smaller than the textures)
+    simd_uint2 scale;           // render pixels per trace pixel along x and y (block size: 1x1, 2x1, 2x2, 4x4)
+    simd_uint2 pixelOffset;     // this frame's chosen pixel inside each block
     uint32_t flags;             // RT_FLAG_*
-    simd_uint2 pixelOffset;     // this frame's chosen pixel inside each scale x scale block
     uint32_t frame;
     uint32_t sampleCount;       // reference mode: frames accumulated so far
     float maxDistance;          // ray length (m)
     float aoRadius;             // GI: AO distance (m)
     float emissiveClamp;        // max emitted luminance a ray returns (nits)
     float maxRadiance;          // per-sample luminance clamp (nits)
+    uint32_t _pad0, _pad1, _pad2;
     simd_float4 tuning;         // pass specific (see the kernels)
     simd_float4 tuning2;        // pass specific
 } RTPassParams;
