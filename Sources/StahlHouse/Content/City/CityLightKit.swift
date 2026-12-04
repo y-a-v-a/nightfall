@@ -46,37 +46,62 @@ enum CityPhotometry {
 
     /// Colour and intensity of a street lamp for a road class, an era and the city it stands in.
     /// `pick` and `jitter` are uniform random numbers in [0, 1).
-    static func streetLamp(_ cls: RoadClass, era: LightingEra, at p: SIMD2<Float>, pick: Float, jitter: Float) -> (SIMD3<Float>, Float) {
+    ///
+    /// What makes the view read as Los Angeles is the hierarchy: arterial lamps are bright (tall poles,
+    /// wide pavement, glare from the lens seen from above, and nothing in front of them), while
+    /// residential lamps are low-output cut-off heads under street trees, so most of their light never
+    /// reaches the hills. Hence the per-class visible fractions below; a boulevard lamp ends up about
+    /// 20× (4.3 stops) brighter than a residential one.
+    ///
+    /// `stretch` is a random number shared by a ~1.2 km stretch of road. Old lamps (HPS, metal halide)
+    /// survive in whole stretches, not as single dots.
+    static func streetLamp(_ cls: RoadClass, era: LightingEra, at p: SIMD2<Float>, pick: Float, jitter: Float,
+                           stretch: Float = 1) -> (SIMD3<Float>, Float) {
         let major = cls == .boulevard || cls == .freeway
+        // Lamp flux and visible fraction per road class (LED era; older eras scale from these).
+        let (ledLumens, ledFraction): (Float, Float)
+        switch cls {
+        case .freeway: (ledLumens, ledFraction) = (16_000, 0.32)
+        case .boulevard: (ledLumens, ledFraction) = (14_000, 0.55)
+        case .avenue: (ledLumens, ledFraction) = (9_000, 0.45)
+        case .residential: (ledLumens, ledFraction) = (4_500, 0.08)
+        }
+        let classScale = ledFraction / 0.45   // relative visibility against an arterial sag-lens head
         switch era {
         case .led:
             // City of LA chose 4000 K; LA County (unincorporated) 2700 K; West Hollywood and Beverly Hills
-            // assumed 3000 K; other cities 3000–4000 K. A minority of older lamps remain (HPS, metal halide).
-            if pick < 0.07 {
-                return (Photometry.sodium, candela(lumens: major ? 27_500 : 9_500, visibleFraction: 0.45))
+            // assumed 3000 K; other cities 3000–4000 K. Old sodium survives in stretches, metal halide here and there.
+            if stretch < (cls == .residential ? 0.05 : 0.09) {
+                let hps: Float = cls == .residential ? 9_500 : 27_500
+                return (Photometry.sodium + SIMD3(0, (jitter - 0.5) * 0.06, 0), candela(lumens: hps, visibleFraction: 0.45) * classScale)
             }
-            if pick < 0.10 {
-                return (ColorMath.blackbody(kelvin: 4300), candela(lumens: major ? 20_000 : 9_000, visibleFraction: 0.45))
+            if pick < 0.03 {
+                return (ColorMath.blackbody(kelvin: 4300), candela(lumens: major ? 20_000 : 9_000, visibleFraction: 0.45) * classScale)
             }
             let k = jurisdictionKelvin(p) + (jitter - 0.5) * 300
-            return (ColorMath.blackbody(kelvin: k), candela(lumens: major ? 12_000 : 5_000, visibleFraction: 0.35) * (0.85 + 0.3 * jitter))
+            // 4000 K street LEDs read slightly green next to incandescent.
+            let tint: SIMD3<Float> = k > 3500 ? SIMD3(0.95, 1.0, 0.93) : SIMD3(1, 1, 1)
+            return (ColorMath.blackbody(kelvin: k) * tint, candela(lumens: ledLumens, visibleFraction: ledFraction) * (0.9 + 0.2 * jitter))
         case .sodium:
-            // ~95 % of City lights were HPS before 2009; some mercury left on side streets.
-            if pick < 0.05 && !major {
-                return (Photometry.mercury, candela(lumens: 7_000, visibleFraction: 0.6))
+            // ~95 % of City lights were HPS before 2009; mercury left on some side-street stretches.
+            if stretch < 0.06 && !major {
+                return (Photometry.mercury, candela(lumens: 7_000, visibleFraction: 0.6) * classScale)
             }
-            if pick < 0.07 {
-                return (ColorMath.blackbody(kelvin: 4000), candela(lumens: 20_000, visibleFraction: 0.45))
+            if pick < 0.04 {
+                return (ColorMath.blackbody(kelvin: 4000), candela(lumens: 20_000, visibleFraction: 0.45) * classScale)
             }
             let tint = Photometry.sodium + SIMD3(0, (jitter - 0.5) * 0.08, 0)
-            return (tint, candela(lumens: major ? 27_500 : 9_500, visibleFraction: 0.45) * (0.85 + 0.3 * jitter))
+            let lm: Float = major ? 27_500 : (cls == .avenue ? 16_000 : 9_500)
+            return (tint, candela(lumens: lm, visibleFraction: 0.45) * classScale * (0.9 + 0.2 * jitter))
         case .shulman1960:
             // 1964 national mix: ~60 % incandescent, ~39 % mercury; LA put mercury on its main streets first.
-            let mercuryShare: Float = major ? 0.75 : 0.25
+            // Open bowls send more light up (0.7), but residential electroliers still sit under trees.
+            let mercuryShare: Float = major ? 0.75 : (cls == .avenue ? 0.5 : 0.2)
+            let open = classScale * 0.7 / 0.45
             if pick < mercuryShare {
-                return (Photometry.mercury, candela(lumens: major ? 21_000 : 7_000, visibleFraction: 0.7) * (0.8 + 0.4 * jitter))
+                return (Photometry.mercury, candela(lumens: major ? 21_000 : 7_000, visibleFraction: 0.45) * open * (0.8 + 0.4 * jitter))
             }
-            return (ColorMath.blackbody(kelvin: 2500 + 300 * jitter), candela(lumens: major ? 10_000 : 4_000, visibleFraction: 0.7))
+            return (ColorMath.blackbody(kelvin: 2500 + 300 * jitter), candela(lumens: major ? 10_000 : 4_000, visibleFraction: 0.45) * open)
         }
     }
 
@@ -95,10 +120,11 @@ enum CityPhotometry {
     }
 
     // Vehicles. A low beam's above-horizontal light (the part a viewer above the road sees when the car is
-    // driving towards them) is limited to a few hundred cd per lamp; side-on a headlamp shows ~30–60 cd;
-    // a pair of tail lamps shows ~10–20 cd from behind.
-    static func headlightPair(cosToViewer c: Float) -> Float { 40 + 700 * pow(max(0, c), 3) }
-    static func tailPair(cosToViewer c: Float) -> Float { 3 + 16 * max(0, -c) }
+    // driving towards them) is limited to a few hundred cd per lamp; side-on a headlamp shows ~30–60 cd.
+    // A pair of tail lamps is 2 × 5–20 cd from behind, more with the third brake light and wide LED
+    // clusters; seen side-on, the wrap-around lenses still show ~6 cd.
+    static func headlightPair(cosToViewer c: Float) -> Float { 40 + 450 * pow(max(0, c), 3) }
+    static func tailPair(cosToViewer c: Float) -> Float { 6 + 34 * max(0, -c) }
     static let headlightLED = ColorMath.blackbody(kelvin: 5600)
     static let headlightHalogen = ColorMath.blackbody(kelvin: 3300)
     static let tailRed = SIMD3<Float>(1.0, 0.04, 0.02)
@@ -116,9 +142,10 @@ enum CityPhotometry {
 
     // Storefront: a lit shop window (~6–10 m² at 50–150 nits) seen obliquely: 200–900 cd.
     // Billboard: 14 × 48 ft (62 m²) floodlit or digital at 150–300 nits, seen at ~45°: 5,000–12,000 cd.
-    // Parking-lot pole: 400 W metal halide shoebox (36,000 lm, cut-off) plus its lit pavement: ~600 cd.
-    // Car dealership pole: 1,000 W metal halide (110,000 lm, forward throw): ~2,500 cd.
-    // Gas-station canopy: recessed LED canopy lights over bright concrete: ~800 cd per canopy light.
+    // Parking-lot pole: 400 W metal halide shoebox (36,000 lm, full cut-off), seen as its lit pavement: ~300 cd.
+    // Car dealership pole: 1,000 W metal halide (110,000 lm, forward throw): ~1,400 cd.
+    // Gas-station canopy: recessed LED canopy lights over bright concrete: ~450 cd per canopy light.
+    // These stay below a boulevard lamp (~600 cd) so the arterials keep the top of the hierarchy.
     // Stadium light bank: 12 × 1,500 W metal halide (~1.9 Mlm) aimed at the field; glare towards the hills ~40,000 cd.
     // House window: ~1.5 m² at 10–30 nits behind curtains: 15–45 cd; porch light (800 lm bulb in a lantern): ~40 cd.
     // Obstruction lights: L-810 steady red 32.5 cd; L-864 flashing red 2,000 cd peak, ~400 cd time-averaged.
@@ -174,6 +201,14 @@ struct CityMask: @unchecked Sendable {
         if road.cls == .freeway { return true }
         if inVoid(p) { return road.cls == .boulevard && road.isNamed }
         return true
+    }
+
+    /// Share of residential lights (street lamps under trees, house windows) that the hills can see.
+    /// Near the foot of the hills you look down between the trees; farther out the line of sight is
+    /// only 1–3° above the ground and the canopy hides almost everything. Falls from `near` at 2 km
+    /// to `far` at 12 km from the house.
+    static func canopyVisibility(_ p: SIMD2<Float>, near: Float, far: Float) -> Float {
+        near + (far - near) * smoothstep(2_000, 12_000, simd_length(p))
     }
 
     /// Distance-based thinning so far-away lights merge into fewer, brighter points

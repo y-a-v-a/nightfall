@@ -36,13 +36,22 @@ enum CityStreetLights {
         func rnd(_ a: Int, _ b: Int) -> Float { Hash.unit(a, b, index, seed: seed) }
 
         // --- Street lamps ---
-        let spacing: Float, lateral: Float, staggered: Bool, poleH: Float
-        switch road.cls {
-        case .freeway: spacing = 75; lateral = 0; staggered = false; poleH = 12
-        case .boulevard: spacing = era == .shulman1960 ? 46 : 36; lateral = 12; staggered = true; poleH = 9.5
-        case .avenue: spacing = era == .shulman1960 ? 55 : 42; lateral = 10; staggered = true; poleH = 9
-        case .residential: spacing = era == .shulman1960 ? 68 : 52; lateral = 6; staggered = false; poleH = 7.5
+        // Boulevards carry lamps in opposite pairs at an even pitch, so they read as two strings of beads;
+        // avenues are staggered; residential streets have a lamp on one side, often hidden by street trees.
+        // Three tiers of arterial: the named boulevards on top, then named avenues and the generated
+        // half-mile boulevards (lit like avenues), then the generated secondary avenues (dimmer still).
+        let lead = leadingLine(road)
+        let lampClass: RoadClass = (!road.isNamed && road.cls == .boulevard) ? .avenue : road.cls
+        let tierScale: Float = (!road.isNamed && road.cls == .avenue) ? 0.55 : 1
+        let spacing: Float, lateral: Float, layout: LampLayout, poleH: Float
+        switch lampClass {
+        case .freeway: spacing = 75; lateral = 0; layout = .single; poleH = 12
+        case .boulevard: spacing = era == .shulman1960 ? 48 : 40; lateral = 12; layout = .paired; poleH = 9.5
+        case .avenue: spacing = era == .shulman1960 ? 55 : 42; lateral = 10; layout = lead ? .paired : .staggered; poleH = 9
+        case .residential: spacing = era == .shulman1960 ? 68 : 52; lateral = 6; layout = .oneSide; poleH = 7.5
         }
+        // The street running straight away from the house is the photograph's leading line: a little brighter.
+        let leadBoost: Float = (lead ? 1.5 : 1) * tierScale
         var k = 0
         var s = rnd(0, 0) * spacing
         while s < total {
@@ -53,24 +62,34 @@ enum CityStreetLights {
             if k % minorThin != 0 { continue }
             // Freeways: only some stretches are lit (interchanges and urban sections), in ~600 m runs.
             if road.cls == .freeway && Hash.unit(Int(s / 600), index, 77, seed: seed) < 0.45 { continue }
-            // Residential streets: a few blocks without lamps or with dead lamps.
-            if road.cls == .residential && rnd(k, 1) < 0.06 { continue }
+            // Residential streets: dead lamps, and lamps hidden from the hills by street-tree canopy.
+            if road.cls == .residential && rnd(k, 1) > CityMask.canopyVisibility(p, near: 0.4, far: 0.1) { continue }
             let right = SIMD2<Float>(-dir.y, dir.x)
-            let side: Float = staggered ? (k % 2 == 0 ? 1 : -1) : (road.cls == .residential ? ((Int(s / 220) % 2 == 0) ? 1 : -1) : 0)
-            let q = p + right * (lateral * side)
-            guard ctx.mask.allows(road, at: q) else { continue }
-            let (color, cd) = CityPhotometry.streetLamp(road.cls, era: era, at: q, pick: rnd(k, 2), jitter: rnd(k, 3))
-            let y = ctx.terrain.height(q.x, q.y) + poleH
-            out.add(SIMD3(q.x, y, q.y), color, cd * Float(minorThin), size: 0.35, seed: rnd(k, 4),
-                    road.cls == .freeway ? .freewayLight : .streetLight)
+            let stretch = Hash.unit(Int(s / 1200), index, 78, seed: seed)
+            let sides: [Float]
+            switch layout {
+            case .single: sides = [0]
+            case .paired: sides = [1, -1]
+            case .staggered: sides = [k % 2 == 0 ? 1 : -1]
+            case .oneSide: sides = [(Int(s / 220) % 2 == 0) ? 1 : -1]
+            }
+            for (n, side) in sides.enumerated() {
+                let q = p + right * (lateral * side)
+                guard ctx.mask.allows(road, at: q) else { continue }
+                let (color, cd) = CityPhotometry.streetLamp(lampClass, era: era, at: q, pick: rnd(k, 2 + n * 10), jitter: rnd(k, 3 + n * 10),
+                                                            stretch: stretch)
+                let y = ctx.terrain.height(q.x, q.y) + poleH
+                out.add(SIMD3(q.x, y, q.y), color, cd * Float(minorThin) * leadBoost, size: 0.35, seed: rnd(k, 4 + n * 10),
+                        road.cls == .freeway ? .freewayLight : .streetLight)
+            }
         }
 
         // --- Traffic ---
         var carSpacing: Float
         switch road.cls {
         case .freeway: carSpacing = 15
-        case .boulevard: carSpacing = 65
-        case .avenue: carSpacing = 110
+        case .boulevard: carSpacing = lead ? 32 : (road.isNamed ? 45 : 80)
+        case .avenue: carSpacing = lead ? 50 : 110
         case .residential: carSpacing = 900
         }
         if era == .shulman1960 { carSpacing *= 1.6 }
@@ -94,14 +113,16 @@ enum CityStreetLights {
                 let y = ctx.terrain.height(q.x, q.y) + 0.8
                 let toViewer = simd_normalize(SIMD2(viewer.x - q.x, viewer.z - q.y))
                 let cosv = simd_dot(dir, toViewer)
-                let head = CityPhotometry.headlightPair(cosToViewer: cosv)
-                let tail = CityPhotometry.tailPair(cosToViewer: cosv)
                 let vary = 0.7 + 0.6 * rnd(c, 14)
-                if head > tail * 4 {
+                // Coming towards the house: white headlights. Going away: red tail lights. Side-on: some of each.
+                let showHead = cosv > 0.35 || (cosv > -0.35 && rnd(c, 17) < 0.5)
+                if showHead {
                     let col = era == .shulman1960 ? ColorMath.blackbody(kelvin: 3000)
                         : (rnd(c, 15) < ledShare ? CityPhotometry.headlightLED : CityPhotometry.headlightHalogen)
+                    let head = CityPhotometry.headlightPair(cosToViewer: cosv)
                     out.add(SIMD3(q.x, y, q.y), col, head * vary * Float(lod), size: 0.5, seed: rnd(c, 16), .traffic)
                 } else {
+                    let tail = CityPhotometry.tailPair(cosToViewer: cosv)
                     out.add(SIMD3(q.x, y, q.y), CityPhotometry.tailRed, tail * vary * Float(lod), size: 0.5, seed: rnd(c, 16), .traffic)
                 }
             }
@@ -129,12 +150,13 @@ enum CityStreetLights {
                 let ground = ctx.terrain.height(q.x, q.y)
                 let r1 = rnd(j, 34 + sideIndex)
                 let lf = Float(lod)
-                if r1 < 0.55 {
-                    // Lit shop window / storefront.
+                // Strips read by their colour: fewer white shop windows, more signs.
+                if r1 < 0.4 {
+                    // Lit shop window / storefront (dimmer than the street lamps in front of it).
                     let col = rnd(j, 36) < 0.5 ? ColorMath.blackbody(kelvin: 3200) : ColorMath.blackbody(kelvin: 4500)
-                    let cd = (200 + 700 * rnd(j, 37)) * (0.5 + hot)
+                    let cd = (100 + 350 * rnd(j, 37)) * (0.5 + hot)
                     out.add(SIMD3(q.x, ground + 3, q.y), col, cd * lf, size: 2, seed: rnd(j, 38), .commercial)
-                } else if r1 < 0.55 + 0.35 * (0.4 + colourful) {
+                } else if r1 < 0.4 + 0.45 * (0.5 + colourful) {
                     // Sign: neon / LED in signage colours.
                     let neonBias: Float = era == .shulman1960 ? 1.4 : 1
                     let col = CityPhotometry.signColors[Int(rnd(j, 39) * Float(CityPhotometry.signColors.count)) % CityPhotometry.signColors.count]
@@ -150,6 +172,16 @@ enum CityStreetLights {
         }
         return out
     }
+
+    enum LampLayout { case single, paired, staggered, oneSide }
+
+    /// The arterials that run straight south from below the house: La Cienega (0.6 km west, 21 km long,
+    /// right of the vanishing point in the `shulman` and `terrace` views, where the city shows through
+    /// the glass) and Fairfax (0.8 km east, left of it in `terrace`). They are the photographs' leading
+    /// lines: paired lamps, 1.5× brighter heads and denser traffic.
+    static let leadingRoads: Set<String> = ["La Cienega Blvd", "Fairfax Ave"]
+
+    static func leadingLine(_ road: Road) -> Bool { road.isNamed && leadingRoads.contains(road.name) }
 
     /// Hot-spot brightness (0–1) and colourfulness at a point.
     static func hotSpot(_ p: SIMD2<Float>) -> (Float, Float) {
@@ -222,7 +254,7 @@ enum CityStreetLights {
                 let corner = SIMD2<Float>(Hash.unit(i, 10, 9, seed: ctx.seed) < 0.5 ? 30 : -30, Hash.unit(i, 11, 9, seed: ctx.seed) < 0.5 ? 30 : -30)
                 for m in 0..<6 {
                     let p = c + corner + SIMD2(Float(m % 3) * 8 - 8, Float(m / 3) * 10 - 5)
-                    out.add(SIMD3(p.x, g + 5, p.y), ColorMath.blackbody(kelvin: 5200), 800 * Float(lod), size: 1.5,
+                    out.add(SIMD3(p.x, g + 5, p.y), ColorMath.blackbody(kelvin: 5200), 450 * Float(lod), size: 1.5,
                             seed: Hash.unit(i, m, 12, seed: ctx.seed), .gasStation)
                 }
                 // The brand sign.

@@ -68,7 +68,10 @@ enum CityBlockLights {
         let longIsU = size.x > size.y
         let (hot, _) = CityStreetLights.hotSpot(center)
         let dense = hot > 0.2 || center.y < 3200 && center.x > -1900 && center.x < 7000   // apartments: WeHo, Hollywood, Koreatown
-        let visibleP: Float = (ctx.era == .shulman1960 ? 0.27 : 0.34) * (dense ? 1.5 : 1)
+        // From the hills most houses are hidden by trees, hedges and their own eaves, and curtains are
+        // drawn: about one lot in ten shows a light near the hills, one in twenty-five far out.
+        // The blocks between the arterials should stay mostly dark.
+        let visibleP: Float = CityMask.canopyVisibility(center, near: 0.1, far: 0.04) * (ctx.era == .shulman1960 ? 0.8 : 1) * (dense ? 1.6 : 1)
 
         for (si, (a, b, inward, cls, _)) in sides.enumerated() {
             let along = simd_distance(a, b)
@@ -76,16 +79,16 @@ enum CityBlockLights {
             if cls != .residential {
                 // Arterial frontage: shops (lit by the road generator); sometimes a parking lot or a dealership behind.
                 let r = rnd(si, 20)
-                if r < 0.16 {
+                if r < 0.11 {
                     let lot = parkingLot(a: a, dir: dir, inward: inward, along: along, k: si, rnd: rnd)
                     for (m, l) in lot.enumerated() where m % lod == 0 {
                         let w = d.world(l)
                         guard ok(w) else { continue }
                         let col = ctx.era == .led ? ColorMath.blackbody(kelvin: rnd(m, 21) < 0.6 ? 4000 : 3000)
                             : (ctx.era == .sodium ? Photometry.sodium : Photometry.mercury)
-                        out.add(SIMD3(w.x, ground + 9, w.y), col, 600 * lf, size: 0.6, seed: rnd(m, 22), .parking)
+                        out.add(SIMD3(w.x, ground + 9, w.y), col, 300 * lf, size: 0.6, seed: rnd(m, 22), .parking)
                     }
-                } else if cls == .boulevard && r < 0.19 {
+                } else if cls == .boulevard && r < 0.14 {
                     // Car dealership: rows of bright metal-halide poles over the lot.
                     let start = a + dir * (along * 0.2) + inward * 12
                     for m in 0..<12 where m % lod == 0 {
@@ -94,7 +97,7 @@ enum CityBlockLights {
                         let l: SIMD2<Float> = start + dir * alongOffset + inward * inOffset
                         let w = d.world(l)
                         guard ok(w) else { continue }
-                        out.add(SIMD3(w.x, ground + 10, w.y), ColorMath.blackbody(kelvin: 4300), 2_500 * lf, size: 0.8, seed: rnd(m, 23), .dealership)
+                        out.add(SIMD3(w.x, ground + 10, w.y), ColorMath.blackbody(kelvin: 4300), 900 * lf, size: 0.8, seed: rnd(m, 23), .dealership)
                     }
                 }
                 continue
@@ -117,7 +120,8 @@ enum CityBlockLights {
                 else if r < 0.16 && ctx.era == .led { col = ColorMath.blackbody(kelvin: 4500) } // LED porch
                 else { col = ColorMath.blackbody(kelvin: 2300 + 800 * rnd(idx, 33)) }
                 let porch = rnd(idx, 34) < 0.3
-                let cd: Float = porch ? 30 + 30 * rnd(idx, 35) : 8 + 37 * rnd(idx, 35)
+                // A window seen through foliage or curtains: 5–20 cd; a porch lantern 15–35 cd.
+                let cd: Float = porch ? 15 + 20 * rnd(idx, 35) : 5 + 15 * rnd(idx, 35)
                 let h: Float = dense ? 2 + 9 * rnd(idx, 36) : (porch ? 2.2 : 2 + 3 * rnd(idx, 36))
                 out.add(SIMD3(w.x, ground + h, w.y), col, cd * lf, size: 1, seed: rnd(idx, 37), .residential)
             }
