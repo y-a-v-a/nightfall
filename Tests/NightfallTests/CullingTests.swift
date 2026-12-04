@@ -53,6 +53,8 @@ final class CullingTests: XCTestCase {
         var hidden = Instance(mesh: mesh, transform: simd_float4x4(translation: SIMD3(0, 0, -6)))
         hidden.flags.remove(.visible)
         scene.add(hidden)
+        // A ray-tracing-only proxy in plain view: rays see it, the rasteriser must not.
+        scene.addInstance(of: mesh, transform: simd_float4x4(translation: SIMD3(0, 0, -7)), flags: .rayTracingOnly)
         let gpu = try SceneGPU(context: context, scene: scene)
         let cb = try context.makeCommandBuffer(label: "test")
         try gpu.update(scene: scene, slot: 0, time: 0, commandBuffer: cb)
