@@ -1,58 +1,218 @@
 // Output.metal — OutputPass: the last pass. Presentation stage of the article.
 //
-// final = display( tonemap( exposure * (postColor + bloom + lensFlare) ) )
-// with an AgX-style tone curve (log2 encoding + sigmoid, which gives the
-// filmic shoulder), vignette, film grain and dithering before 8-bit output.
-// Also draws the debug views.
+// final = encode(dither(grain(LUT(display(vignette(WB(exposure ·
+//                ((1-s)·postColor + s·bloom + lensFlare))))))))
 //
-// Inputs:  postColor, bloomPyramid (mip 0), lensFlare, exposure buffer, and
-//          for debug views the G-buffer, lighting terms and `debug`.
-// Output:  final (drawable or off-screen target, sRGB or linear format).
+// Display transforms (scene-linear Rec.709 in, display-linear out):
+//   agx   — AgX-style: inset matrix (pulls saturated colours slightly towards
+//           the achromatic axis so they have a path to white), log2 encoding
+//           over a fixed stop range, a tunable sigmoid (pivot slope, toe and
+//           shoulder powers, solved on the CPU so the curve meets 0 and 1),
+//           outset matrix.
+//   aces  — Stephen Hill's fit of the ACES RRT + sRGB ODT.
+//   clamp — saturate (debugging exposure).
+// After agx/aces, `hueRestore` rotates the hue (in Oklab) back towards the
+// scene hue, keeping lightness and chroma, so a sodium lamp stays orange and a
+// tail light red until they desaturate on the way to white. Out-of-gamut
+// results are pulled towards grey at constant luminance, never clipped per
+// channel.
 //
-// Not done yet: colour-grade LUT, EDR (rgba16Float) output.
+// Then: 3D grade LUT (32³, in gamma-2.2 display encoding), film grain
+// (zero-mean, scaled by sqrt(ISO/800), shaped l·(1-l) so black and white stay
+// clean), triangular dither whose amplitude never exceeds the distance to 0 or
+// 1 (so blacks are not lifted), and output encoding: sRGB targets get linear
+// values (hardware encodes), rgba16Float + EDR gets extended linear values up
+// to the EDR headroom.
+//
+// Inputs:  postColor, bloomPyramid (mip 0), lensFlare, exposure buffer, grade
+//          LUT, and for debug views the G-buffer, lighting terms and `debug`.
+// Output:  final.
 
 #include "Fullscreen.h"
+#include "ColorScience.h"
 
 struct OutputParams {
-    float bloomStrength;
-    float vignette;
-    float grain;
-    uint flags;          // bit 0: target is sRGB (hardware encodes), bit 1: dither, bit 2: clamp tone mapper
+    float4 wbRow0;     // white balance 3×3 (rows), applied to scene-linear colour
+    float4 wbRow1;
+    float4 wbRow2;
+    float4 curveA;     // x pivot (encoded), y pivot output, z slope, w log2 min
+    float4 curveB;     // x log2 max, y toe power, z shoulder power, w toe scale
+    float4 curveC;     // x shoulder scale, y hue restore, z grade intensity, w LUT size
+    float4 film;       // x bloom strength, y vignette, z grain amplitude, w EDR headroom (0 = SDR)
+    float4 lens;       // x chromatic aberration (output px at the corner), y distortion, z aspect, w AgX inset strength
+    float4 sharpen;    // x RCAS sharpness (0 = off), y/z log2 range of the baked LUT, w its size
+    uint flags;        // see OutputFlag
+    uint _pad0, _pad1, _pad2;
 };
 
-// AgX (Troy Sobotka), polynomial fit of the default contrast curve.
-// Matrices are column-major like the GLSL original.
-static float3 agx_contrast(float3 x) {
-    float3 x2 = x * x;
-    float3 x4 = x2 * x2;
-    return 15.5f * x4 * x2 - 40.14f * x4 * x + 31.96f * x4 - 6.868f * x2 * x + 0.4298f * x2 + 0.1191f * x - 0.00232f;
+enum OutputFlag : uint {
+    OutputFlagSRGBTarget = 1u << 0,
+    OutputFlagDither     = 1u << 1,
+    OutputFlagClamp      = 1u << 2,
+    OutputFlagACES       = 1u << 3,
+    OutputFlagEDR        = 1u << 4,
+    OutputFlagLUT        = 1u << 5,
+    OutputFlagLens       = 1u << 6,
+};
+
+// MARK: - Tone curve
+
+static inline float hyperbolic(float t, float power) {
+    return t / pow(1.0f + pow(t, power), 1.0f / power);
 }
 
-static float3 agx_tonemap(float3 linearRec709) {
+// Sigmoid in the log-encoded domain through (pivot, pivotY) with the given slope.
+static inline float tone_curve(float x, constant OutputParams& p) {
+    float xp = p.curveA.x, yp = p.curveA.y, slope = p.curveA.z;
+    if (x >= xp) {
+        float S = p.curveC.x;
+        return yp + S * hyperbolic(slope * (x - xp) / S, p.curveB.z);
+    }
+    float T = p.curveB.w;
+    return yp - T * hyperbolic(slope * (xp - x) / T, p.curveB.y);
+}
+
+static float3 agx_display(float3 c, constant OutputParams& p) {
     const float3x3 inset = float3x3(0.842479062253094f, 0.0423282422610123f, 0.0423756549057051f,
                                     0.0784335999999992f, 0.878468636469772f, 0.0784336f,
                                     0.0792237451477643f, 0.0791661274605434f, 0.879142973793104f);
     const float3x3 outset = float3x3(1.19687900512017f, -0.0528968517574562f, -0.0529716355144438f,
                                      -0.0980208811401368f, 1.15190312990417f, -0.0980434501171241f,
                                      -0.0990297440797205f, -0.0989611768448433f, 1.15107367264116f);
-    const float minEv = -12.47393f;
-    const float maxEv = 4.026069f;
-    float3 v = inset * max(linearRec709, 0.0f);
+    float minEv = p.curveA.w, maxEv = p.curveB.x;
+    // Inset strength (lens.w): 1 = AgX's matrix (early path to white), 0 = none (saturated lights stay
+    // saturated longer; hue restore then keeps them from skewing).
+    float3 v = mix(max(c, 0.0f), inset * max(c, 0.0f), p.lens.w);
     v = clamp(log2(max(v, 1e-10f)), minEv, maxEv);
     v = (v - minEv) / (maxEv - minEv);
-    v = agx_contrast(v);
-    v = outset * v;
-    return pow(saturate(v), 2.2f);   // display-linear
+    v = float3(tone_curve(v.x, p), tone_curve(v.y, p), tone_curve(v.z, p));
+    v = mix(v, outset * v, p.lens.w);
+    return pow(saturate(v), 2.2f);   // display-linear, 0…1 (× headroom for EDR)
 }
 
-static float3 tonemap(float3 c, uint flags) {
-    if ((flags & 4u) != 0u) return saturate(c);
-    return agx_tonemap(c);
+static float3 aces_display(float3 c) {
+    const float3x3 inMat = float3x3(0.59719f, 0.07600f, 0.02840f,
+                                    0.35458f, 0.90834f, 0.13383f,
+                                    0.04823f, 0.01566f, 0.83777f);
+    const float3x3 outMat = float3x3(1.60475f, -0.10208f, -0.00327f,
+                                     -0.53108f, 1.10813f, -0.07276f,
+                                     -0.07367f, -0.00605f, 1.07602f);
+    float3 v = inMat * (max(c, 0.0f) * 1.8f);
+    float3 a = v * (v + 0.0245786f) - 0.000090537f;
+    float3 b = v * (0.983729f * v + 0.4329510f) + 0.238081f;
+    return saturate(outMat * (a / b));
+}
+
+// Rotate the display colour's Oklab hue towards the scene colour's hue.
+static float3 restore_hue(float3 display, float3 scene, float amount) {
+    if (amount <= 0.0f) return display;
+    float3 labIn = nf_linear_to_oklab(max(scene, 0.0f));
+    float3 labOut = nf_linear_to_oklab(max(display, 0.0f));
+    float chromaIn = length(labIn.yz);
+    float chromaOut = length(labOut.yz);
+    if (chromaIn < 1e-4f * max(labIn.x, 1e-4f) || chromaOut < 1e-6f) return display;
+    // Relative chroma of the scene colour: near-greys keep the display hue.
+    float w = amount * smoothstep(0.0f, 0.05f, chromaIn / max(labIn.x, 1e-4f));
+    float2 dirIn = labIn.yz / chromaIn;
+    float2 dirOut = labOut.yz / chromaOut;
+    float2 dir = normalize(mix(dirOut, dirIn, w) + 1e-6f);
+    return nf_oklab_to_linear(float3(labOut.x, dir * chromaOut));
+}
+
+// Bring a display-linear colour into [0, limit] by desaturating towards its luminance.
+static float3 gamut_compress(float3 c, float limit) {
+    float y = clamp(nf_luminance(c), 0.0f, limit);
+    float t = 1.0f;
+    for (int i = 0; i < 3; ++i) {
+        float d = c[i] - y;
+        if (c[i] > limit && d > 1e-6f) t = min(t, (limit - y) / d);
+        if (c[i] < 0.0f && d < -1e-6f) t = min(t, -y / d);
+    }
+    return y + (c - y) * saturate(t);
+}
+
+// RCAS-style sharpening (AMD FSR 1, robust contrast-adaptive sharpening) of
+// postColor at this pixel, in a max-channel-compressed space so lamps get no
+// dark ring; the limiter keeps the result inside the neighbourhood range.
+// The temporal history stays unsharpened: this runs on the display path only.
+static inline float3 rcas_map(float3 c, float e) { float3 x = c * e; return x / (1.0f + max(x.r, max(x.g, x.b))); }
+static inline float3 rcas_unmap(float3 t, float e) { return t / (max(1.0f - max(t.r, max(t.g, t.b)), 1e-4f) * e); }
+
+static float3 rcas(texture2d<float> src, uint2 gid, float e, float sharpness) {
+    int2 g = int2(gid);
+    int2 mx = int2(src.get_width(), src.get_height()) - 1;
+    float3 c = nf_sanitize(src.read(uint2(clamp(g, int2(0), mx))).rgb);
+    if (sharpness <= 0.0f) return c;
+    float3 n = rcas_map(nf_sanitize(src.read(uint2(clamp(g + int2(0, -1), int2(0), mx))).rgb), e);
+    float3 s = rcas_map(nf_sanitize(src.read(uint2(clamp(g + int2(0, 1), int2(0), mx))).rgb), e);
+    float3 w = rcas_map(nf_sanitize(src.read(uint2(clamp(g + int2(-1, 0), int2(0), mx))).rgb), e);
+    float3 ea = rcas_map(nf_sanitize(src.read(uint2(clamp(g + int2(1, 0), int2(0), mx))).rgb), e);
+    float3 m = rcas_map(c, e);
+    float3 mn = min(min(n, s), min(w, ea));
+    float3 mxv = max(max(n, s), max(w, ea));
+    float3 hitMin = mn / (4.0f * mxv + 1e-5f);
+    float3 hitMax = (1.0f - mxv) / (4.0f * mn - 4.0f - 1e-5f);
+    float3 lobeRGB = max(-hitMin, hitMax);
+    float lobe = max(-0.1875f, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0f)) * sharpness;
+    float3 r = (lobe * (n + s + w + ea) + m) / (4.0f * lobe + 1.0f);
+    r = clamp(r, min(mn, m), max(mxv, m));
+    return rcas_unmap(max(r, 0.0f), e);
 }
 
 static float3 heat(float t) {
     t = saturate(t);
     return saturate(float3(1.5f - abs(4.0f * t - 3.0f), 1.5f - abs(4.0f * t - 2.0f), 1.5f - abs(4.0f * t - 1.0f)));
+}
+
+// Simple tone map used by the debug views (unchanged behaviour: AgX-style curve).
+static float3 debug_tonemap(float3 c, constant OutputParams& p) {
+    if ((p.flags & OutputFlagClamp) != 0u) return saturate(c);
+    return agx_display(c, p);
+}
+
+// Smooth value noise for grain clumping (grain is not white per-pixel noise).
+static float value_noise(float2 x, uint seed) {
+    float2 i = floor(x), f = fract(x);
+    float2 u = f * f * (3.0f - 2.0f * f);
+    uint2 ii = uint2(int2(i) + 4096);
+    float a = nf_random(nf_hash(uint3(ii, seed)));
+    float b = nf_random(nf_hash(uint3(ii + uint2(1, 0), seed)));
+    float c = nf_random(nf_hash(uint3(ii + uint2(0, 1), seed)));
+    float d = nf_random(nf_hash(uint3(ii + uint2(1, 1), seed)));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// The whole display transform for one LUT cell: scene-linear (exposed, white-balanced) colour in,
+// display value out (sRGB-encoded for SDR, extended linear for EDR). Runs only when settings change.
+kernel void output_bake_lut(texture3d<float, access::write> baked [[texture(0)]],
+                            texture3d<float> gradeLUT [[texture(1)]],
+                            constant OutputParams& params [[buffer(NFBufferIndexPass)]],
+                            uint3 gid [[thread_position_in_grid]]) {
+    uint n = baked.get_width();
+    if (any(gid >= uint3(n))) return;
+    float3 x = float3(gid) / float(n - 1);
+    float3 c = exp2(mix(float3(params.sharpen.y), float3(params.sharpen.z), x));
+    bool edr = (params.flags & OutputFlagEDR) != 0u;
+    float headroom = edr ? params.film.w : 1.0f;
+    float3 lin;   // display-linear, 0…headroom
+    if ((params.flags & OutputFlagClamp) != 0u) {
+        lin = min(c, headroom);
+    } else {
+        lin = (params.flags & OutputFlagACES) != 0u ? aces_display(c) : agx_display(c, params);
+        lin = restore_hue(lin, c, params.curveC.y);
+        lin = gamut_compress(lin, 1.0f);
+        lin *= headroom;
+    }
+    // Grade LUT, in gamma-2.2 encoding of the (headroom-normalised) display colour.
+    if ((params.flags & OutputFlagLUT) != 0u) {
+        float g = params.curveC.w;
+        float3 enc = pow(saturate(lin / headroom), 1.0f / 2.2f);
+        float3 graded = gradeLUT.sample(nf_linear_clamp, enc * ((g - 1.0f) / g) + 0.5f / g).rgb;
+        enc = mix(enc, graded, params.curveC.z);
+        lin = pow(saturate(enc), 2.2f) * headroom;
+    }
+    float3 outV = edr ? lin : nf_linear_to_srgb(saturate(lin));
+    baked.write(float4(outV, 1.0f), gid);
 }
 
 fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
@@ -74,28 +234,67 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
                                 texture2d<float> reflections [[texture(12)]],
                                 texture2d<float> shadowMask [[texture(13)]],
                                 texture2d<float> debugTexture [[texture(14)]],
-                                texture2d<float> sceneColor [[texture(15)]]) {
+                                texture2d<float> sceneColor [[texture(15)]],
+                                texture3d<float> bakedLUT [[texture(16)]]) {
     float2 uv = in.uv;
-    float exposureValue = exposure.exposure;
-    // `display` holds display-referred values in [0, 1] (sRGB-encoded meaning).
+    float exposureValue = exposure.exposure > 0.0f ? exposure.exposure : frame.exposure;
+    // `display` holds display-referred values in [0, 1] (sRGB-encoded meaning) for SDR.
     float3 display = float3(0.0f);
+    float3 edrLinear = float3(0.0f);
+    bool edr = (params.flags & OutputFlagEDR) != 0u;
+    float headroom = edr ? params.film.w : 1.0f;
     uint view = frame.debugView;
 
     if (view == NFDebugViewFinal) {
-        float3 c = postColor.sample(nf_linear_clamp, uv).rgb;
-        c += bloom.sample(nf_linear_clamp, uv, level(0)).rgb * params.bloomStrength;
-        c += lensFlare.sample(nf_linear_clamp, uv).rgb;
+        // Optional lens distortion and lateral chromatic aberration (sampling side).
+        float3 c;
+        float2 centred = (uv - 0.5f) * float2(params.lens.z, 1.0f);
+        float r2 = dot(centred, centred);
+        float2 suv = uv;
+        if ((params.flags & OutputFlagLens) != 0u) {
+            suv = 0.5f + (uv - 0.5f) * (1.0f + params.lens.y * r2) / (1.0f + params.lens.y * 0.3f);
+            float2 dir = (suv - 0.5f) * frame.invOutputSize.x * params.lens.x * 2.0f / max(params.lens.z * 0.5f, 1e-3f);
+            dir *= float2(1.0f, params.lens.z);
+            c.r = postColor.sample(nf_linear_clamp, suv + dir).r;
+            c.g = postColor.sample(nf_linear_clamp, suv).g;
+            c.b = postColor.sample(nf_linear_clamp, suv - dir).b;
+        } else {
+            c = rcas(postColor, uint2(in.position.xy), exposureValue, params.sharpen.x);
+        }
+        c = nf_sanitize(c);
+        float s = params.film.x;
+        c = c * (1.0f - s) + nf_sanitize(bloom.sample(nf_linear_clamp, suv, level(0)).rgb) * s;
+        c += nf_sanitize(lensFlare.sample(nf_linear_clamp, suv).rgb);
         c *= exposureValue;
-        // Vignette (cos^4-like falloff), applied in scene-linear space.
-        float2 p = uv * 2.0f - 1.0f;
-        p.x *= frame.outputSize.x / frame.outputSize.y;
-        float r2 = dot(p, p) * 0.25f;
-        c *= mix(1.0f, 1.0f / ((1.0f + r2) * (1.0f + r2)), params.vignette * 4.0f);
-        display = nf_linear_to_srgb(tonemap(c, params.flags));
-        // Film grain: zero-mean noise, strongest in the mid-tones.
-        float g = nf_random(nf_hash(uint3(uint2(in.position.xy), frame.frameIndex))) - 0.5f;
-        float lum = nf_luminance(display);
-        display += g * params.grain * 4.0f * lum * (1.0f - lum);
+        // White balance (von Kries in CAT02 space, built on the CPU), scene-linear.
+        c = float3(dot(params.wbRow0.xyz, c), dot(params.wbRow1.xyz, c), dot(params.wbRow2.xyz, c));
+        // Vignette (cos^4-like natural falloff), scene-linear.
+        float2 pv = uv * 2.0f - 1.0f;
+        pv.x *= params.lens.z;
+        float rv = dot(pv, pv) * 0.25f;
+        c *= mix(1.0f, 1.0f / ((1.0f + rv) * (1.0f + rv)), saturate(params.film.y * 4.0f));
+        c = max(c, 0.0f);
+
+        // Display transform + hue restore + gamut + grade + encoding, baked into a 3D LUT over log2
+        // scene colour (output_bake_lut). SDR entries are sRGB-encoded, EDR entries extended linear.
+        float3 v = (log2(max(c, exp2(params.sharpen.y))) - params.sharpen.y) / (params.sharpen.z - params.sharpen.y);
+        float nb = params.sharpen.w;
+        float3 baked = bakedLUT.sample(nf_linear_clamp, saturate(v) * ((nb - 1.0f) / nb) + 0.5f / nb).rgb;
+        float3 lin = baked;
+        if (edr) {
+            edrLinear = lin;
+        } else {
+            display = saturate(baked);
+            // Film grain: clumped zero-mean noise, ∝ l(1-l) so pure black and white stay clean.
+            if (params.film.z > 0.0f) {
+                uint seed = frame.frameIndex;
+                float2 px = in.position.xy;
+                float n = (nf_random(nf_hash(uint3(uint2(px), seed))) - 0.5f) * 0.55f
+                        + (value_noise(px * 0.55f, seed * 3u + 1u) - 0.5f) * 0.9f;
+                float3 l = display;
+                display += n * params.film.z * 4.0f * l * (1.0f - l);
+            }
+        }
     } else if (view == NFDebugViewAlbedo) {
         display = nf_linear_to_srgb(gAlbedo.sample(nf_point_clamp, uv).rgb);
     } else if (view == NFDebugViewNormal) {
@@ -114,32 +313,40 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
         float2 v = velocity.sample(nf_point_clamp, uv).xy;
         display = float3(saturate(0.5f + v * 50.0f), 0.5f);
     } else if (view == NFDebugViewEmissive) {
-        display = nf_linear_to_srgb(tonemap(gEmissive.sample(nf_point_clamp, uv).rgb * exposureValue, params.flags));
+        display = nf_linear_to_srgb(debug_tonemap(gEmissive.sample(nf_point_clamp, uv).rgb * exposureValue, params));
     } else if (view == NFDebugViewDirect) {
         float3 c = directDiffuse.sample(nf_point_clamp, uv).rgb + directSpecular.sample(nf_point_clamp, uv).rgb;
-        display = nf_linear_to_srgb(tonemap(c * exposureValue, params.flags));
+        display = nf_linear_to_srgb(debug_tonemap(c * exposureValue, params));
     } else if (view == NFDebugViewGI) {
-        display = nf_linear_to_srgb(tonemap(giDiffuse.sample(nf_point_clamp, uv).rgb * exposureValue, params.flags));
+        display = nf_linear_to_srgb(debug_tonemap(giDiffuse.sample(nf_point_clamp, uv).rgb * exposureValue, params));
     } else if (view == NFDebugViewReflections) {
         float4 r = reflections.sample(nf_point_clamp, uv);
-        display = nf_linear_to_srgb(tonemap(r.rgb * exposureValue, params.flags));
+        display = nf_linear_to_srgb(debug_tonemap(r.rgb * exposureValue, params));
     } else if (view == NFDebugViewShadows) {
         display = float3(shadowMask.sample(nf_point_clamp, uv).r);
     } else if (view == NFDebugViewSceneColor) {
-        display = nf_linear_to_srgb(tonemap(sceneColor.sample(nf_linear_clamp, uv).rgb * exposureValue, params.flags));
+        display = nf_linear_to_srgb(debug_tonemap(nf_sanitize(sceneColor.sample(nf_linear_clamp, uv).rgb) * exposureValue, params));
     } else {
         // Pass-written views (clusters, fog, ray-traced): `debug` holds display-referred linear colour.
         display = nf_linear_to_srgb(saturate(debugTexture.sample(nf_point_clamp, uv).rgb));
     }
+    (void)heat;
 
-    if ((params.flags & 2u) != 0u) {
-        // Triangular dither of +-1 LSB in display space, before 8-bit quantisation.
+    if (edr && view == NFDebugViewFinal) return float4(edrLinear, 1.0f);
+    if (edr) return float4(nf_srgb_to_linear(saturate(display)), 1.0f);
+
+    if ((params.flags & OutputFlagDither) != 0u) {
+        // Triangular dither of ±1 LSB in display space before 8-bit quantisation. In the final image the
+        // amplitude never exceeds the distance to 0 or 1, so the noise is never clipped and black stays
+        // exactly black. Debug views get plain ±1 LSB dither.
         float n1 = nf_ign(in.position.xy, frame.frameIndex);
         float n2 = nf_ign(in.position.xy + 17.0f, frame.frameIndex + 7u);
-        display += (n1 + n2 - 1.0f) / 255.0f;
+        float3 amp = float3(1.0f / 255.0f);
+        if (view == NFDebugViewFinal) amp = min(amp, min(max(display, 0.0f), max(1.0f - display, 0.0f)));
+        display += (n1 + n2 - 1.0f) * amp;
     }
     display = saturate(display);
     // sRGB targets encode in hardware, so hand them linear values.
-    float3 outColor = (params.flags & 1u) != 0u ? nf_srgb_to_linear(display) : display;
+    float3 outColor = (params.flags & OutputFlagSRGBTarget) != 0u ? nf_srgb_to_linear(display) : display;
     return float4(outColor, 1.0f);
 }

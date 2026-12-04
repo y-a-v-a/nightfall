@@ -1,47 +1,160 @@
 import Metal
+import simd
 
-/// Presentation stage: exposure, tone mapping, film effects, output encoding,
-/// and the debug views.
+/// Presentation stage: display transform, colour grade, film effects, output
+/// encoding, and the debug views.
 ///
-/// final = display(tonemap(exposure × (postColor + bloomStrength × bloom + lensFlare)))
-/// with an AgX-style curve (log encoding + sigmoid: the filmic shoulder),
-/// vignette, film grain and triangular dithering. sRGB targets get linear
-/// values (hardware encodes); other 8-bit targets get sRGB-encoded values.
+/// final = encode(dither(grain(LUT(display(vignette(WB(exposure ·
+///         ((1 − s)·postColor + s·bloom + lensFlare))))))))
+///
+/// - Display transform (`post.toneMapper`): `agx` (AgX-style log-domain
+///   sigmoid with `toneContrast` / `toneShoulder`, solved in
+///   `ColorGrading.toneCurve`), `aces` (Hill's ACES fit) or `clamp`; then
+///   `hueRestore` brings the scene hue back (Oklab) and out-of-gamut colours
+///   desaturate towards grey instead of clipping per channel.
+/// - White balance `post.whiteBalance` (K) / `whiteBalanceTint`.
+/// - 3D grade LUT (32³): `post.colorGrade` (`neutral`, `nightFilm`) blended by
+///   `gradeIntensity`, or a custom LUT via `setCustomLUT`.
+/// - Output sharpening (RCAS, `upscaling.sharpness`) after the temporal resolve.
+/// - Vignette, film grain (∝ sqrt(ISO/800), zero at black and white),
+///   triangular dither that never lifts black, optional lateral chromatic
+///   aberration and distortion.
+/// - EDR: with `post.edr` and an rgba16Float target, writes extended linear
+///   Rec.709 (1.0 = SDR white) up to `post.edrHeadroom`.
 ///
 /// Inputs:  postColor, bloomPyramid mip 0, lensFlare, `exposure` buffer, and
 ///          the G-buffer / lighting textures / `debug` for debug views.
 /// Outputs: final.
-///
-/// Not done yet: colour-grade LUT, EDR (rgba16Float) output.
 public final class OutputPass: RenderPass {
     public let name = "Output"
     public var isEnabled = true
 
     private let fullscreen: FullscreenPass
+    private let bake: ComputeKernel
+    private let device: MTLDevice
+    private let lutSize = 32
+    private var lutTexture: MTLTexture
+    /// The display transform baked over log2 scene colour (48³), rebuilt when its inputs change.
+    private let bakedSize = 48
+    private var bakedTexture: MTLTexture
+    private var bakedKey: [Float]?
+    private var lutGeneration = 0
+    private var lutContents: RenderSettings.Post.ColorGrade?
+    private var customLUT: [SIMD4<Float>]?
+    private var curveCache: (key: SIMD3<Float>, curve: ColorGrading.ToneCurve)?
 
     struct Params {
-        var bloomStrength: Float
-        var vignette: Float
-        var grain: Float
+        var wbRow0: SIMD4<Float>
+        var wbRow1: SIMD4<Float>
+        var wbRow2: SIMD4<Float>
+        var curveA: SIMD4<Float>
+        var curveB: SIMD4<Float>
+        var curveC: SIMD4<Float>
+        var film: SIMD4<Float>
+        var lens: SIMD4<Float>
+        var sharpen: SIMD4<Float>
         var flags: UInt32
+        var pad0: UInt32 = 0, pad1: UInt32 = 0, pad2: UInt32 = 0
     }
 
     public init(context: RenderContext) throws {
+        device = context.device
         fullscreen = try FullscreenPass(context, file: "Output.metal", fragment: "output_fragment",
                                         prewarm: [.bgra8Unorm_srgb])
+        let d = MTLTextureDescriptor()
+        d.textureType = .type3D
+        d.pixelFormat = .rgba16Float
+        d.width = lutSize; d.height = lutSize; d.depth = lutSize
+        d.usage = [.shaderRead]
+        d.storageMode = .shared
+        lutTexture = try context.makeTexture(d, label: "output.gradeLUT")
+        let b = MTLTextureDescriptor()
+        b.textureType = .type3D
+        b.pixelFormat = .rgba16Float
+        b.width = bakedSize; b.height = bakedSize; b.depth = bakedSize
+        b.usage = [.shaderRead, .shaderWrite]
+        b.storageMode = .private
+        bakedTexture = try context.makeTexture(b, label: "output.displayLUT")
+        bake = try ComputeKernel(context, file: "Output.metal", function: "output_bake_lut")
     }
 
     public func resize(context: RenderContext, resources: FrameResources) throws {}
+
+    /// Replaces the built-in grade with a custom LUT (`size`³ RGBA entries, red fastest, in gamma-2.2
+    /// display encoding; `size` must be 32). Pass nil to go back to `post.colorGrade`.
+    public func setCustomLUT(_ data: [SIMD4<Float>]?) {
+        if let data { precondition(data.count == lutSize * lutSize * lutSize, "custom LUT must be 32³ entries") }
+        customLUT = data
+        lutContents = nil
+        if let data { upload(data) }
+        lutGeneration += 1
+    }
+
+    private func upload(_ data: [SIMD4<Float>]) {
+        var halfs = [Float16](repeating: 0, count: data.count * 4)
+        for (i, v) in data.enumerated() {
+            halfs[i * 4] = Float16(v.x); halfs[i * 4 + 1] = Float16(v.y); halfs[i * 4 + 2] = Float16(v.z); halfs[i * 4 + 3] = 1
+        }
+        halfs.withUnsafeBytes { raw in
+            lutTexture.replace(region: MTLRegionMake3D(0, 0, 0, lutSize, lutSize, lutSize), mipmapLevel: 0, slice: 0,
+                               withBytes: raw.baseAddress!, bytesPerRow: lutSize * 8, bytesPerImage: lutSize * lutSize * 8)
+        }
+    }
+
+    private func toneCurve(_ post: RenderSettings.Post, headroom: Float) -> ColorGrading.ToneCurve {
+        let key = SIMD3(post.toneContrast, post.toneShoulder, headroom)
+        if let c = curveCache, c.key == key { return c.curve }
+        let curve = ColorGrading.toneCurve(contrast: post.toneContrast, shoulder: post.toneShoulder, headroom: headroom)
+        curveCache = (key, curve)
+        return curve
+    }
 
     public func execute(frame: FrameContext) throws {
         let r = frame.resources
         let target = r.texture(.final)
         let post = frame.settings.post
+        let edr = post.edr && target.pixelFormat.isFloat
+        if customLUT == nil && lutContents != post.colorGrade {
+            // The GPU may still read the old LUT from frames in flight; this happens only when the grade changes.
+            upload(ColorGrading.lut(post.colorGrade, size: lutSize))
+            lutContents = post.colorGrade
+            lutGeneration += 1
+        }
         var flags: UInt32 = 0
         if target.pixelFormat.isSRGB { flags |= 1 }
         if post.dither && !target.pixelFormat.isFloat { flags |= 2 }
         if post.toneMapper == .clamp { flags |= 4 }
-        let params = Params(bloomStrength: post.bloom ? post.bloomStrength : 0, vignette: post.vignette, grain: post.grain, flags: flags)
+        if post.toneMapper == .aces { flags |= 8 }
+        if edr { flags |= 16 }
+        if post.gradeIntensity > 0 { flags |= 32 }
+        if post.chromaticAberration != 0 || post.distortion != 0 { flags |= 64 }
+        let headroom = edr ? max(post.edrHeadroom, 1) : 1
+        let curve = toneCurve(post, headroom: post.toneMapper == .aces ? 1 : headroom)
+        let wb = ColorGrading.whiteBalanceMatrix(kelvin: post.whiteBalance, tint: post.whiteBalanceTint).transpose
+        let iso = max(frame.camera.iso, 25)
+        let aspect = Float(target.width) / Float(target.height)
+        let params = Params(
+            wbRow0: SIMD4(wb.columns.0, 0), wbRow1: SIMD4(wb.columns.1, 0), wbRow2: SIMD4(wb.columns.2, 0),
+            curveA: SIMD4(curve.pivotX, curve.pivotY, curve.slope, curve.log2Min),
+            curveB: SIMD4(curve.log2Max, curve.toePower, curve.shoulderPower, curve.toeScale),
+            curveC: SIMD4(curve.shoulderScale, simd_clamp(post.hueRestore, 0, 1), simd_clamp(post.gradeIntensity, 0, 1), Float(lutSize)),
+            film: SIMD4(post.bloom ? simd_clamp(post.bloomStrength, 0, 1) : 0, post.vignette, post.grain * sqrt(iso / 800), headroom),
+            lens: SIMD4(post.chromaticAberration, post.distortion, aspect, simd_clamp(post.toneInset, 0, 1)),
+            sharpen: SIMD4(frame.settings.upscaling.mode == .native ? 0 : simd_clamp(frame.settings.upscaling.sharpness, 0, 1),
+                           -15, 5 + log2(headroom), Float(bakedSize)),
+            flags: flags)
+        // Re-bake the display LUT when anything it depends on changed.
+        let key: [Float] = [params.curveA.x, params.curveA.y, params.curveA.z, params.curveA.w, params.curveB.x, params.curveB.y,
+                            params.curveB.z, params.curveB.w, params.curveC.x, params.curveC.y, params.curveC.z,
+                            params.film.w, params.lens.w, params.sharpen.z, Float(flags & (4 | 8 | 16 | 32)), Float(lutGeneration)]
+        if key != bakedKey {
+            try bake.dispatch(frame, width: bakedSize, height: bakedSize, depth: bakedSize) { enc in
+                enc.setTexture(bakedTexture, index: 0)
+                enc.setTexture(lutTexture, index: 1)
+                enc.setValue(params, index: NFBufferIndex.pass)
+            }
+            bakedKey = key
+        }
         try fullscreen.draw(frame, to: [target]) { enc in
             enc.setFragmentBuffer(r.buffer(.exposure), offset: 0, index: NFBufferIndex.pass)
             enc.setFragmentValue(params, index: NFBufferIndex.pass + 1)
@@ -50,6 +163,7 @@ public final class OutputPass: RenderPass {
                 r.texture(.gbufferAlbedo), r.texture(.gbufferNormal), r.texture(.gbufferMaterial), r.texture(.gbufferEmissive),
                 r.texture(.velocity), r.texture(.linearDepthPyramid), r.texture(.directDiffuse), r.texture(.directSpecular),
                 r.texture(.giDiffuse), r.texture(.reflections), r.texture(.shadowMask), r.texture(.debug), r.texture(.sceneColor),
+                bakedTexture,
             ], startingAt: 0)
         }
     }
