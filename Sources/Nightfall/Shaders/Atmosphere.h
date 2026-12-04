@@ -271,6 +271,27 @@ inline float atmo_fog_vertical_optical_depth(constant AtmosphereParams& a, float
     return tau;
 }
 
+// Transmittance (rgb) of the fog and the low air between two world points
+// (m): height fog and marine layer in closed form (atmo_fog_vertical_optical_depth
+// divided by the direction cosine), plus the Rayleigh + Mie air
+// (atmo_segment_optical_depth). The same medium the far fog raymarch
+// integrates, without the near-camera noise. Fog.h points off-screen users
+// (the distant-light panorama) here.
+inline float3 atmo_view_transmittance(constant AtmosphereParams& a, float3 from, float3 to) {
+    float3 d = to - from;
+    float len = length(d);
+    if (len < 1e-3f) return float3(1.0f);
+    float dy = d.y / len;
+    float tauFog;
+    if (abs(dy) < 1e-3f) {
+        tauFog = atmo_fog_extinction(a, 0.5f * (from.y + to.y)) * len;
+    } else {
+        tauFog = atmo_fog_vertical_optical_depth(a, min(from.y, to.y), max(from.y, to.y)) / abs(dy);
+    }
+    float3 tauAir = atmo_segment_optical_depth(a, atmo_altitude_km(a, from.y), dy, len * 0.001f);
+    return exp(-(tauFog + tauAir));
+}
+
 // Height above which the fog is negligible (world y, m).
 inline float atmo_fog_ceiling(constant AtmosphereParams& a) {
     float heightFog = a.fog.z + 7.0f / max(a.fog.y, 1e-4f);

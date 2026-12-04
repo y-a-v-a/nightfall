@@ -29,7 +29,7 @@
 //               the critical angle) and transmits the sky above it (coarse).
 //
 // Inputs:  waterSurfaces, sceneColor copy, linearDepthPyramid, scene BVH,
-//          skyViewLUT, distantLightsPanorama, fogVolume, lightingResources
+//          skyViewLUT, distantLightsPanorama, fogVolume, fogFar*, lightingResources
 // Outputs: sceneColor, velocity, depth (water pixels)
 
 #include "ForwardShading.h"
@@ -187,6 +187,8 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
                                  texture2d<float> skyViewLUT [[texture(2)]],
                                  texture2d<float> panorama [[texture(3)]],
                                  texture3d<float> fogVolume [[texture(4)]],
+                                 texture2d<float> fogFarScatter [[texture(5)]],
+                                 texture2d<float> fogFarTransmittance [[texture(6)]],
                                  constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                                  constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
     constant NFSceneUniforms& su = *scene.uniforms;
@@ -255,7 +257,7 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
         float floorDepth = linearDepth.sample(nf_point_clamp, uvR, level(0)).r;
         float3 floorColor = sceneCopy.sample(nf_linear_clamp, uvR, level(0)).rgb;
         // Undo the fog the fog pass put on the floor; the water's own fog is applied below.
-        float4 floorFog = fw_fog_sample(fogVolume, uvR, floorDepth, floorP, cam, su);
+        float4 floorFog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uvR, floorDepth, su);
         floorColor = max((floorColor - floorFog.rgb) / max(floorFog.a, 1e-3f), 0.0f);
 
         // Caustics on the floor (see the header).
@@ -304,7 +306,7 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
 
         // Shoreline: fade the surface in over the first few cm of depth.
         float shore = saturate(verticalDepth / max(p.settings.w, 1e-3f));
-        float4 fog = fw_fog_sample(fogVolume, uv, waterDepth, P, cam, su);
+        float4 fog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uv, waterDepth, su);
         color = nf_apply_fog(color, fog);
         color = mix(background, color, shore);
 

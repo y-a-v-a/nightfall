@@ -70,11 +70,16 @@
 #define NF_LTC_LUT_SIZE 64.0f
 #define NF_LTC_LUT_SCALE ((NF_LTC_LUT_SIZE - 1.0f) / NF_LTC_LUT_SIZE)
 #define NF_LTC_LUT_BIAS (0.5f / NF_LTC_LUT_SIZE)
-// Polygons use at most this many vertices (disk, sphere silhouette).
-#define NF_LTC_MAX_VERTICES 8
+// Polygons use at most this many vertices (disk, sphere silhouette; 16 only
+// for the specular of near-mirror surfaces).
+#define NF_LTC_MAX_VERTICES 16
 // Radius of the area-matched octagon relative to the disk radius:
 // sqrt(pi / (4 * sin(pi / 4) * 2 / 2)) = sqrt(pi / (2 * sqrt(2))).
 #define NF_LTC_OCTAGON_SCALE 1.05390f
+// Same for a 16-gon: sqrt(2 pi / (16 sin(2 pi / 16))). Used for specular on
+// near-mirror surfaces (glass, water, polished floors), where the octagon's
+// corners would be visible in the highlight.
+#define NF_LTC_HEXADECAGON_SCALE 1.01300f
 // Prefiltered light textures: content fills [border, 1 - border] of a layer.
 #define NF_LIGHT_TEXTURE_BORDER 0.125f
 #define NF_LIGHT_TEXTURE_SIZE 256.0f
@@ -239,6 +244,15 @@ inline void nf_light_shape_octagon(NFLightOutline s, thread float3* pts) {
     pts[6] = c - ey;            pts[7] = c + (ex - ey) * k;
 }
 
+// Corners of a circle as a 16-gon with the same area (same winding as the octagon).
+inline void nf_light_shape_hexadecagon(NFLightOutline s, thread float3* pts) {
+    float3 ex = s.ex * NF_LTC_HEXADECAGON_SCALE, ey = s.ey * NF_LTC_HEXADECAGON_SCALE;
+    for (uint i = 0; i < 16u; ++i) {
+        float a = float(i) * (2.0f * NF_PI / 16.0f);
+        pts[i] = s.center + ex * cos(a) + ey * sin(a);
+    }
+}
+
 // The emitting polygon of `light` seen from P, vertices relative to P:
 // 4 corners for rectangles, an octagon for circles. Returns false when the
 // light cannot reach P. Kept for passes that want the polygon itself.
@@ -394,9 +408,16 @@ inline NFLightSample nf_eval_area_light_ltc(constant NFLightingResources& R, NFL
 
     // Specular. A circle needs its real outline (an octagon) only when it
     // looks large next to the lobe's width (~alpha radians); otherwise the
-    // same-area square gives the same integral.
+    // same-area square gives the same integral. On near-mirror surfaces a
+    // light much larger than the lobe shows its outline sharply, so it gets
+    // 16 corners.
     float3 Fs;
-    if (shape.round && length(shape.ex) * 4.0f > s.alpha * length(shape.center)) {
+    float circleRadius = length(shape.ex), circleDistance = length(shape.center);
+    if (shape.round && circleRadius > 2.0f * s.alpha * circleDistance) {
+        float3 poly[16];
+        nf_light_shape_hexadecagon(shape, poly);
+        Fs = nf_ltc_polygon_vector_n<16>(s.toSpecular, poly);
+    } else if (shape.round && circleRadius * 4.0f > s.alpha * circleDistance) {
         float3 oct[8];
         nf_light_shape_octagon(shape, oct);
         Fs = nf_ltc_polygon_vector_n<8>(s.toSpecular, oct);

@@ -15,6 +15,8 @@ import Nightfall
 // ghosts, halo, anamorphic, ca, distortion, tonemap (agx|aces|clamp), contrast, shoulder, hueRestore,
 // inset, whiteBalance, tint, grade (neutral|nightFilm|none), gradeIntensity, vignette, grain, dither,
 // edr, headroom, passTiming (0 = one command buffer per frame, for honest totals).
+// Feature switches of the other groups (1/0): shadows, pcss, gi, reflections, fog, farFog, fogRTShadows,
+// clouds, distantLights, dlHalo (distant-light halo strength, a number), panorama, water, glass, skin.
 
 /// Names of the flags main.swift should collect (each takes one value).
 let postOptionFlags: Set<String> = ["--ev", "--focus", "--aperture", "--set"]
@@ -100,6 +102,20 @@ private func applySetting(_ name: String, _ v: String, _ s: inout RenderSettings
     case "edr": s.post.edr = b()
     case "headroom": s.post.edrHeadroom = f()
     case "passTiming": s.debug.perPassTiming = b()
+    case "shadows": s.shadows.enabled = b()
+    case "pcss": s.shadows.pcss = b()
+    case "gi": s.gi.enabled = b()
+    case "reflections": s.reflections.enabled = b()
+    case "fog": s.volumetrics.enabled = b()
+    case "farFog": s.volumetrics.farRaymarch = b()
+    case "fogRTShadows": s.volumetrics.rayTracedShadowFallback = b()
+    case "clouds": s.clouds.enabled = b()
+    case "distantLights": s.distantLights.enabled = b()
+    case "dlHalo": s.distantLights.haloStrength = f()
+    case "panorama": s.distantLights.panorama = b()
+    case "water": s.water.enabled = b()
+    case "glass": s.transparents.enabled = b()
+    case "skin": s.skin.enabled = b()
     default: fail("unknown setting '\(name)' (see PostOptions.swift)")
     }
 }

@@ -63,6 +63,8 @@ public final class SceneGPU {
     /// Per scene mesh: its LOD submesh ranges, bounds and BLAS index.
     public private(set) var meshes: [MeshEntry]
     public let instanceMaterialOffsets: [UInt32]
+    /// TLAS mask of each instance when it is ray traced (`NF_RT_MASK_*`), from its LOD 0 materials.
+    public let instanceRayMasks: [UInt32]
     public let distantLightTiles: [NFDistantLightTile]
     public let distantLightCount: Int
     public let waterSurfaceCount: Int
@@ -162,6 +164,14 @@ public final class SceneGPU {
             }
         }
         instanceMaterialOffsets = offsets
+        instanceRayMasks = scene.instances.indices.map { i in
+            let lod0 = meshes[scene.instances[i].mesh.index].lods[0]
+            var mask: UInt32 = 0
+            for k in 0..<lod0.submeshCount where submeshes[lod0.firstSubmesh + k].indexCount > 0 {
+                mask |= Self.rayMask(gpuMaterials[Int(instanceMaterials[Int(offsets[i]) + k])])
+            }
+            return mask == 0 ? NFConstants.rtMaskOpaque : mask
+        }
         instanceMaterialBuffer = try context.makeBuffer(array: instanceMaterials, label: "Scene.instanceMaterials")
 
         // Textures.
@@ -248,7 +258,7 @@ public final class SceneGPU {
             g.flags = inst.flags.rawValue
             ptr[i] = g
             if let descriptors {
-                descriptors[i] = Self.instanceDescriptor(inst, blasIndex: mesh.blasIndex)
+                descriptors[i] = Self.instanceDescriptor(inst, blasIndex: mesh.blasIndex, mask: instanceRayMasks[i])
             }
         }
         for i in 0..<instanceCount where !scene.instances[i].flags.contains(.isStatic) {
@@ -401,7 +411,14 @@ public final class SceneGPU {
         residency = set
     }
 
-    static func instanceDescriptor(_ inst: Instance, blasIndex: Int?) -> MTLAccelerationStructureInstanceDescriptor {
+    /// `NF_RT_MASK_*` bit for a material: glass (alpha blend), water (shading model), else opaque.
+    static func rayMask(_ m: NFMaterial) -> UInt32 {
+        if m.alphaMode == AlphaMode.blend.rawValue { return NFConstants.rtMaskGlass }
+        if m.shadingModel == ShadingModel.water.rawValue { return NFConstants.rtMaskWater }
+        return NFConstants.rtMaskOpaque
+    }
+
+    static func instanceDescriptor(_ inst: Instance, blasIndex: Int?, mask: UInt32 = NFConstants.rtMaskOpaque) -> MTLAccelerationStructureInstanceDescriptor {
         var d = MTLAccelerationStructureInstanceDescriptor()
         let m = inst.transform
         d.transformationMatrix = MTLPackedFloat4x3(columns: (
@@ -410,7 +427,7 @@ public final class SceneGPU {
             MTLPackedFloat3Make(m.columns.2.x, m.columns.2.y, m.columns.2.z),
             MTLPackedFloat3Make(m.columns.3.x, m.columns.3.y, m.columns.3.z)))
         d.options = .opaque
-        d.mask = (inst.flags.contains(.rayTraced) && blasIndex != nil) ? 0xFF : 0
+        d.mask = (inst.flags.contains(.rayTraced) && blasIndex != nil) ? mask : 0
         d.intersectionFunctionTableOffset = 0
         d.accelerationStructureIndex = UInt32(blasIndex ?? 0)
         return d
@@ -497,7 +514,7 @@ public final class SceneGPU {
             let b = try context.makeBuffer(length: max(1, instanceCount) * stride, label: "TLAS instances[\(i)]")
             let p = b.contents().bindMemory(to: MTLAccelerationStructureInstanceDescriptor.self, capacity: max(1, instanceCount))
             for (k, inst) in scene.instances.enumerated() {
-                p[k] = Self.instanceDescriptor(inst, blasIndex: mutableMeshes[inst.mesh.index].blasIndex)
+                p[k] = Self.instanceDescriptor(inst, blasIndex: mutableMeshes[inst.mesh.index].blasIndex, mask: instanceRayMasks[k])
             }
             instanceDescriptorBuffers.append(b)
         }

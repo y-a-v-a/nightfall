@@ -43,9 +43,16 @@ public final class Renderer {
         var jitter: SIMD2<Float>
     }
 
-    /// The contract's pass order, plus the ray-traced debug view after the depth pyramid.
+    /// The contract's pass order (docs/ARCHITECTURE.md), plus the ray-traced
+    /// debug view after the depth pyramid. Data flow that fixes the order:
+    /// the sky LUTs and the distant-light panorama are built before GI and
+    /// reflections, which sample them on a miss; the fog composite applies the
+    /// clouds and fogs every pixel; distant lights are drawn over the fogged
+    /// scene with the fog's own transmittance; water then glass go last, each
+    /// fogged at its own depth over everything behind it.
     public static func makeDefaultPasses(context: RenderContext) throws -> [RenderPass] {
-        [
+        let distantLights = try DistantLightsPass(context: context)
+        return [
             try SceneUpdatePass(context: context),
             try ShadowPass(context: context),
             try GBufferPass(context: context),
@@ -53,14 +60,15 @@ public final class Renderer {
             try DebugRayTracePass(context: context),
             try LightClusterPass(context: context),
             try DeferredLightingPass(context: context),
-            try DiffuseGIPass(context: context),
-            try ReflectionPass(context: context),
             try SkyPass(context: context),
             try CloudPass(context: context),
+            DistantLightsPanoramaPass(lights: distantLights),
+            try DiffuseGIPass(context: context),
+            try ReflectionPass(context: context),
             try LightingCompositePass(context: context),
             try SkinPass(context: context),
-            try DistantLightsPass(context: context),
             try VolumetricFogPass(context: context),
+            distantLights,
             try WaterPass(context: context),
             try TransparentPass(context: context),
             try TemporalResolvePass(context: context),

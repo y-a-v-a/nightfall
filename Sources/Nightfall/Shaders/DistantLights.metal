@@ -18,8 +18,8 @@
 //                       how many of the tile's lights to draw (thinning), emit
 //                       32-light chunks for the view and for the panorama
 //   dl_view_vertex      one point per light, vertex-pulled from the chunks:
-//                       project, near fade, twinkle/flicker, haze, 2x2 depth
-//                       test; point size = 6 sigma of the footprint
+//                       project, near fade, twinkle/flicker, 2x2 depth test,
+//                       fog; point size = 6 sigma of the footprint
 //   dl_point_fragment   exact normalised Gaussian / pixel solid angle, added
 //                       (blending in tile memory) into the pass's `direct`
 //                       target; alpha carries the luminance of the light the
@@ -30,12 +30,24 @@
 //                       equirectangular map around the camera, read by water
 //                       and glass when a reflection leaves the screen
 //
-// Inputs:  distantLights, distantLightTiles, depth, environment fog
+// Fog. This pass runs after VolumetricFogPass, over the fogged scene. Each
+// light is dimmed by the fog's own transmittance at the light's depth
+// (Fog.h nf_fog_transmittance: near froxels times the far raymarch), the same
+// factor the surface behind it got, so it is dimmed exactly once and agrees
+// with the fog. The panorama uses the same medium in closed form
+// (Atmosphere.h atmo_view_transmittance). The fog's in-scattering of city
+// light comes from the emission map and is not duplicated here; the optional
+// halo (haloStrength, off by default) adds a glow on top and is not part of
+// that energy budget.
+//
+// Inputs:  distantLights, distantLightTiles, depth, fogVolume, fogFarScatter,
+//          fogFarTransmittance, AtmosphereParams (panorama, in the cull)
 // Outputs: sceneColor (additive), distantLightsPanorama
 
 #include "Common.h"
 #include "Fullscreen.h"
-#include "ForwardFog.h"
+#include "Fog.h"
+#include "Atmosphere.h"
 #include "ForwardPanorama.h"
 
 #define DL_CHUNK 32u
@@ -47,7 +59,7 @@ struct DLParams {
     float4 thinning;       // x thinning start (m), y thinning fully on (m), z max lights per pixel, w pixel solid angle at centre (sr)
     float4 fade;           // x near fade start (m), y near fade end (m), z max distance (m), w smallest footprint sigma (px)
     float4 twinkle;        // x amount, y start distance (m), z full distance (m), w flicker fraction
-    float4 misc;           // x largest point size (px), y fog applied later (1/0), z time (s), w halo strength
+    float4 misc;           // x largest point size (px), y fog range (m), z time (s), w halo strength
     float4 panorama;       // xy panorama size (texels), z max lights per texel, w 1 = panorama enabled
     float4 halo;           // xy halo target size (texels), z halo blur sigma (texels), w 0
     uint4 counts;          // x tile count, y chunk capacity per list, z 0, w 0
@@ -94,13 +106,25 @@ static void dl_emit_chunks(device uint* args, uint argBase, device uint2* work, 
     }
 }
 
-// tileInfo[i] = (lights to draw incl. the partial one, weight of the last one, energy boost, 0).
+// Three values in [0, 1] packed as 10-bit unorm into one word (panorama tile transmittance).
+static uint dl_pack_unorm10(float3 v) {
+    uint3 q = uint3(round(saturate(v) * 1023.0f));
+    return q.x | (q.y << 10) | (q.z << 20);
+}
+
+static float3 dl_unpack_unorm10(uint w) {
+    return float3(float(w & 1023u), float((w >> 10) & 1023u), float((w >> 20) & 1023u)) * (1.0f / 1023.0f);
+}
+
+// tileInfo[i] = (lights to draw incl. the partial one, weight of the last one, energy boost,
+//                view: 0, panorama: transmittance to the tile packed by dl_pack_unorm10).
 kernel void dl_cull_tiles(constant DLParams& p [[buffer(NFBufferIndexPass)]],
                           device uint* args [[buffer(NFBufferIndexPass + 1)]],
                           device uint2* viewWork [[buffer(NFBufferIndexPass + 2)]],
                           device float4* viewTileInfo [[buffer(NFBufferIndexPass + 3)]],
                           device uint2* panoWork [[buffer(NFBufferIndexPass + 4)]],
                           device float4* panoTileInfo [[buffer(NFBufferIndexPass + 5)]],
+                          constant AtmosphereParams& atmo [[buffer(NFBufferIndexPass + 6)]],
                           constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
                           uint tid [[thread_position_in_grid]]) {
     if (tid >= p.counts.x) return;
@@ -121,7 +145,10 @@ kernel void dl_cull_tiles(constant DLParams& p [[buffer(NFBufferIndexPass)]],
         float texelSolidAngle = (2.0f * NF_PI / p.panorama.x) * (NF_PI / p.panorama.y);
         float keep = dl_tile_keep(tile, camera, distance, texelSolidAngle, p.panorama.z, 0.0f, 1.0f);
         uint count = uint(ceil(keep));
-        panoTileInfo[tid] = float4(float(count), keep - float(count - 1u), n / keep, 0.0f);
+        // Fog and air between the camera and the tile centre (the same medium the fog pass
+        // integrates); it hardly changes across a 250 m tile, so it is worked out once here.
+        float3 t = atmo_view_transmittance(atmo, camera, 0.5f * (lo + hi));
+        panoTileInfo[tid] = float4(float(count), keep - float(count - 1u), n / keep, as_type<float>(dl_pack_unorm10(t)));
         dl_emit_chunks(args, DL_ARG_PANO, panoWork, p.counts.y, tid, count);
     }
 
@@ -162,6 +189,7 @@ struct DLLight {
     float size;           // emitter radius (m)
     float seed;
     float weight;         // thinning weight x boost
+    float tileInfoW;      // tileInfo.w of the light's tile
 };
 
 static bool dl_fetch(constant NFSceneResources& scene, device const uint2* work, device const float4* tileInfo,
@@ -179,6 +207,7 @@ static bool dl_fetch(constant NFSceneResources& scene, device const uint2* work,
     out.intensity = l.colorSeed.rgb;
     out.seed = l.colorSeed.w;
     out.weight = info.z * (k + 1u == count ? info.y : 1.0f);
+    out.tileInfoW = info.w;
     return true;
 }
 
@@ -218,6 +247,9 @@ vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                               device const uint2* work [[buffer(NFBufferIndexPass + 1)]],
                               device const float4* tileInfo [[buffer(NFBufferIndexPass + 2)]],
                               depth2d<float> depth [[texture(0)]],
+                              texture3d<float> fogVolume [[texture(1)]],
+                              texture2d<float> fogFarScatter [[texture(2)]],
+                              texture2d<float> fogFarTransmittance [[texture(3)]],
                               constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                               constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
     DLLight l;
@@ -244,20 +276,12 @@ vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float4 pass = select(float4(0.0f), float4(1.0f), lightDepth * 1.003f >= g);
     float visibility = dot(w, pass);
     if (visibility <= 0.0f) return dl_culled();
-    float behindDepth = 1.0f;
-    for (uint i = 0; i < 4; ++i) if (pass[i] > 0.0f) behindDepth = min(behindDepth, g[i]);
 
-    // Haze: the light's own extinction. When the fog pass will later fog the surface behind
-    // the light, divide that surface's extinction out so the product comes out right.
-    constant NFSceneUniforms& su = *scene.uniforms;
-    float tLight = fw_height_fog_transmittance(p.camera.xyz, l.position, su);
-    float compensation = 1.0f;
-    if (p.misc.y > 0.0f && behindDepth > 0.0f) {
-        float3 behind = nf_world_position(uv, behindDepth, frame);
-        compensation = min(1.0f / max(fw_height_fog_transmittance(p.camera.xyz, behind, su), 1e-4f), 64.0f);
-    }
+    // Fog between the camera and the light (clip.w is the light's linear view depth).
+    float3 T = nf_fog_transmittance(uv, clip.w, fogVolume, fogFarScatter, fogFarTransmittance, p.misc.y);
+    float tLight = max(nf_luminance(T), 1e-4f);
     float temporal = dl_temporal(l.seed, d, p.misc.z, p);
-    float3 e = l.intensity * (l.weight * nearFade * temporal * visibility * compensation / (d * d));
+    float3 e = l.intensity * T * (l.weight * nearFade * temporal * visibility / (d * d));
     DLPoint o;
     o.position = float4(nf_uv_to_ndc(px * frame.invRenderSize), 0.5f, 1.0f);
     // The square covers pixel centres within +-3 sigma of the light.
@@ -265,8 +289,8 @@ vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     o.centre = px;
     o.invTwoSigma2 = 0.5f / (sigma * sigma);
     // Normalised 2D Gaussian per unit pixel area; the +-3 sigma square holds 99.46% of it.
-    o.energy = e * tLight / (2.0f * NF_PI * sigma * sigma * 0.9946f);
-    o.haloRatio = p.misc.w * (1.0f - tLight) / max(tLight, 1e-4f);
+    o.energy = e / (2.0f * NF_PI * sigma * sigma * 0.9946f);
+    o.haloRatio = p.misc.w * (1.0f - tLight) / tLight;
     return o;
 }
 
@@ -341,8 +365,9 @@ vertex DLPoint dl_panorama_vertex(uint vid [[vertex_id]], uint iid [[instance_id
     float d = length(toLight);
     float nearFade = smoothstep(p.fade.x, p.fade.y, d);
     if (nearFade <= 0.0f || d > p.fade.z) return dl_culled();
-    // Reflections are not fogged afterwards, so the light carries its full extinction here.
-    float t = fw_height_fog_transmittance(p.camera.xyz, l.position, *scene.uniforms);
+    // Reflections are not fogged afterwards, so the light carries its full extinction here,
+    // from the same medium the fog pass integrates (per tile, see dl_cull_tiles).
+    float3 t = dl_unpack_unorm10(as_type<uint>(l.tileInfoW));
     float2 size = p.panorama.xy;
     float2 px = fw_panorama_uv(toLight / d) * size;
     float sigma = p.fade.w;

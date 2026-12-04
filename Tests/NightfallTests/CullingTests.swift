@@ -87,4 +87,25 @@ final class CullingTests: XCTestCase {
             XCTAssertLessThanOrEqual(t.boundsMax.x - t.boundsMin.x, SceneGPU.distantLightTileSize)
         }
     }
+
+    /// TLAS instance masks: opaque, glass and water geometry get their own bits (NF_RT_MASK_*), and an
+    /// instance that mixes them gets every bit, so a ray mask can skip glass without losing frames.
+    func testRayTracingInstanceMasks() throws {
+        let context = try RenderContext()
+        let scene = Scene()
+        let opaque = scene.add(Material(name: "opaque"))
+        var glass = Material.glass(name: "glass")
+        glass.alphaMode = .blend
+        let glassID = scene.add(glass)
+        var water = Material(name: "water")
+        water.shadingModel = .water
+        let waterID = scene.add(water)
+        let box = scene.add(MeshBuilder.box(size: SIMD3(1, 1, 1)).mesh(name: "box", material: opaque))
+        scene.addInstance(of: box, transform: .identity)
+        scene.addInstance(of: box, transform: .identity, materials: [glassID])
+        scene.addInstance(of: box, transform: .identity, materials: [waterID])
+        let gpu = try SceneGPU(context: context, scene: scene)
+        XCTAssertEqual(gpu.instanceRayMasks, [NFConstants.rtMaskOpaque, NFConstants.rtMaskGlass, NFConstants.rtMaskWater])
+        XCTAssertEqual(NFConstants.rtMaskAll & NFConstants.rtMaskGlass, NFConstants.rtMaskGlass, "the default mask sees glass")
+    }
 }

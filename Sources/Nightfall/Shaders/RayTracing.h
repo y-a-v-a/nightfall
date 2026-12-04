@@ -7,6 +7,12 @@
 // submesh g of that instance's mesh. Instances without the ray-traced flag
 // have mask 0 and are never hit. Check NFFrameFlagRayTracing (or
 // NFSceneUniforms.flags & 1) before tracing.
+//
+// Instance masks (ShaderTypes.h): NF_RT_MASK_OPAQUE, NF_RT_MASK_GLASS,
+// NF_RT_MASK_WATER. Every helper takes an optional `mask` (default
+// NF_RT_MASK_ALL, which sees everything), e.g.
+//   nf_trace_closest(scene, P, dir, tMin, tMax, NF_RT_MASK_OPAQUE)   // skip glass and water
+//   nf_trace_occluded(scene, P, L, tMin, tMax, NF_RT_MASK_OPAQUE)    // shadow ray through glass
 
 #ifndef NF_RAY_TRACING_H
 #define NF_RAY_TRACING_H
@@ -30,7 +36,8 @@ inline bool nf_scene_has_ray_tracing(constant NFSceneResources& scene) {
 }
 
 // Closest hit along a ray. All scene geometry is opaque.
-inline NFRayHit nf_trace_closest(constant NFSceneResources& scene, float3 origin, float3 direction, float tMin, float tMax) {
+inline NFRayHit nf_trace_closest(constant NFSceneResources& scene, float3 origin, float3 direction, float tMin, float tMax,
+                                 uint mask = NF_RT_MASK_ALL) {
     NFRayHit r;
     r.hit = false;
     r.distance = tMax;
@@ -42,7 +49,7 @@ inline NFRayHit nf_trace_closest(constant NFSceneResources& scene, float3 origin
     intersector<triangle_data, instancing> isect;
     isect.assume_geometry_type(geometry_type::triangle);
     isect.force_opacity(forced_opacity::opaque);
-    auto result = isect.intersect(ry, scene.accelerationStructure, 0xFFu);
+    auto result = isect.intersect(ry, scene.accelerationStructure, mask);
     if (result.type == intersection_type::triangle) {
         r.hit = true;
         r.distance = result.distance;
@@ -56,14 +63,15 @@ inline NFRayHit nf_trace_closest(constant NFSceneResources& scene, float3 origin
 }
 
 // Any hit (shadow / visibility rays). True when something blocks the segment.
-inline bool nf_trace_occluded(constant NFSceneResources& scene, float3 origin, float3 direction, float tMin, float tMax) {
+inline bool nf_trace_occluded(constant NFSceneResources& scene, float3 origin, float3 direction, float tMin, float tMax,
+                              uint mask = NF_RT_MASK_ALL) {
     if (!nf_scene_has_ray_tracing(scene)) return false;
     ray ry(origin, direction, tMin, tMax);
     intersector<triangle_data, instancing> isect;
     isect.assume_geometry_type(geometry_type::triangle);
     isect.force_opacity(forced_opacity::opaque);
     isect.accept_any_intersection(true);
-    auto result = isect.intersect(ry, scene.accelerationStructure, 0xFFu);
+    auto result = isect.intersect(ry, scene.accelerationStructure, mask);
     return result.type != intersection_type::none;
 }
 

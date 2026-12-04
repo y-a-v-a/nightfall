@@ -9,13 +9,15 @@ import Metal
 /// Fresnel with total internal reflection from below, reflections
 /// (screen space → BVH → sky + distant-city panorama), and GGX specular from
 /// the moon and the clustered area lights. Writes sceneColor, velocity and
-/// depth, so TransparentPass and the temporal resolve see the water.
+/// depth, then rebuilds `linearDepthPyramid` from the new depth, so
+/// TransparentPass, the temporal resolve (disocclusion test) and depth of field
+/// all see the water surface rather than the pool floor.
 ///
 /// `.mesh` water surfaces are not drawn yet.
 ///
 /// Inputs:  water surfaces, sceneColor, linearDepthPyramid, scene BVH,
 ///          skyViewLUT, distantLightsPanorama, fogVolume, lightingResources.
-/// Outputs: sceneColor, velocity, depth (water pixels).
+/// Outputs: sceneColor, velocity, depth (water pixels), linearDepthPyramid.
 public final class WaterPass: RenderPass {
     public let name = "Water"
     public var isEnabled = true
@@ -25,6 +27,8 @@ public final class WaterPass: RenderPass {
 
     private let pipeline: MTLRenderPipelineState
     private let depthState: MTLDepthStencilState
+    /// Rebuilds the depth pyramid after the water wrote depth.
+    private let pyramid: DepthPyramidPass
 
     public init(context: RenderContext) throws {
         pipeline = try context.shaders.renderPipeline(RenderPipelineDescription(
@@ -38,6 +42,7 @@ public final class WaterPass: RenderPass {
             throw NightfallError.resourceCreationFailed("water depth state")
         }
         depthState = state
+        pyramid = try DepthPyramidPass(context: context)
     }
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
@@ -86,10 +91,13 @@ public final class WaterPass: RenderPass {
         enc.setFragmentValue(p, index: NFBufferIndex.pass)
         enc.setFragmentBuffer(frame.buffer(.lightingResources), offset: 0, index: NFBufferIndex.pass + 1)
         enc.setFragmentTextures([copy, r.texture(.linearDepthPyramid), r.texture(.skyViewLUT),
-                                 r.texture(.distantLightsPanorama), r.texture(.fogVolume)], startingAt: 0)
+                                 r.texture(.distantLightsPanorama), r.texture(.fogVolume),
+                                 r.texture(.fogFarScatter), r.texture(.fogFarTransmittance)], startingAt: 0)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Self.grid * Self.grid * 6,
                            instanceCount: scene.waterSurfaceCount)
         enc.endEncoding()
+
+        try pyramid.execute(frame: frame)
     }
 }
 

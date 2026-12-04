@@ -22,6 +22,11 @@ public enum NFConstants {
     public static let clusterFar: Float = 2000
     public static let maxShadowCascades = 4
     public static let skyLinearDepth: Float = 1.0e8
+    /// TLAS instance masks (`NF_RT_MASK_*` in ShaderTypes.h).
+    public static let rtMaskOpaque: UInt32 = 0x01
+    public static let rtMaskGlass: UInt32 = 0x02
+    public static let rtMaskWater: UInt32 = 0x04
+    public static let rtMaskAll: UInt32 = 0xFF
 }
 
 public struct NFFrameFlags: OptionSet {

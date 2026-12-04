@@ -48,6 +48,16 @@ enum NFBufferIndex {
 // Linear depth written for sky pixels in linearDepthPyramid.
 #define NF_SKY_LINEAR_DEPTH 1.0e8f
 
+// TLAS instance masks (SceneGPU sets one per instance from its LOD 0
+// materials; a ray hits an instance when (rayMask & instanceMask) != 0).
+// An instance mixing kinds (a window frame and its pane in one mesh) gets
+// every bit that applies, so masking it out removes all of it. Instances
+// without the ray-traced flag get mask 0 and are never hit.
+#define NF_RT_MASK_OPAQUE 0x01u   // opaque or alpha-tested submeshes
+#define NF_RT_MASK_GLASS  0x02u   // alpha-blend submeshes (glass, transmission tint)
+#define NF_RT_MASK_WATER  0x04u   // water-proxy geometry (shading model water)
+#define NF_RT_MASK_ALL    0xFFu   // everything (the default of every trace helper)
+
 // Shading model ids, stored in gbufferAlbedo.a as id / 255.
 enum NFShadingModel {
     NFShadingModelDefaultLit   = 0,

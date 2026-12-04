@@ -224,12 +224,10 @@ public struct RenderSettings: Equatable, Sendable {
         public var twinkleFullDistance: Float = 20_000
         /// Fraction of lights that flicker like failing lamps (chosen by their flicker seed).
         public var flickerFraction: Float = 0.003
-        /// Part of the light scattered by haze that is drawn as a soft glow around each light (0 = off).
-        public var haloStrength: Float = 0.6
-        /// VolumetricFogPass runs after this pass and fogs opaque pixels at their own depth. When true, a light in
-        /// front of a surface is drawn with its extinction divided by the surface's, so that after the fog pass the
-        /// light ends up with exactly its own extinction. Set false when nothing fogs the opaque scene later.
-        public var fogAppliedLater = true
+        /// Fraction of the light the fog removes from each beam that is drawn back as a soft glow around the light
+        /// (0 = off). The fog pass already adds the city light scattered by haze (from the emission map), so this
+        /// is an artistic extra on top of a physically complete picture, not part of its energy budget.
+        public var haloStrength: Float = 0
         /// Also splat the lights into a small panorama around the camera, used by water and glass for reflections
         /// that leave the screen (`distantLightsPanorama`).
         public var panorama = true

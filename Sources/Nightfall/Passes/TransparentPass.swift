@@ -109,7 +109,8 @@ public final class TransparentPass: RenderPass {
         enc.setFragmentValue(p, index: NFBufferIndex.pass + 1)
         enc.setFragmentBuffer(frame.buffer(.lightingResources), offset: 0, index: NFBufferIndex.pass + 2)
         enc.setFragmentTextures([copy, r.texture(.linearDepthPyramid), r.texture(.skyViewLUT), r.texture(.distantLightsPanorama),
-                                 r.texture(.fogVolume), r.texture(.reflections), r.texture(.gbufferNormal)], startingAt: 0)
+                                 r.texture(.fogVolume), r.texture(.reflections), r.texture(.gbufferNormal),
+                                 r.texture(.fogFarScatter), r.texture(.fogFarTransmittance)], startingAt: 0)
         drawItems(items, encoder: enc, scene: frame.scene)
         enc.endEncoding()
 

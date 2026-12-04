@@ -22,12 +22,17 @@ import simd
 ///      so the total energy is exact and nothing pops.
 ///   2. Draw one point sprite per kept light (vertex pulling, instanced 32-light
 ///      chunks, indirect draw). The vertex shader projects the light and applies
-///      the near fade, twinkle and flicker, haze, and a 2×2 depth test. The
+///      the near fade, twinkle and flicker, a 2×2 depth test, and the fog: the
+///      pass runs after VolumetricFogPass and dims each light by the fog's own
+///      transmittance at the light's depth (Fog.h `nf_fog_transmittance`), so a
+///      light is dimmed once, by the same amount as the surface behind it. The
 ///      fragment shader evaluates the normalised Gaussian, divides by the
 ///      pixel's solid angle and adds the result to sceneColor. No atomics:
 ///      blending happens in tile memory.
-///   3. Halo: the part of each light scattered by haze, drawn as a 2×2 point at
-///      quarter resolution, blurred, and added.
+///   3. Optional halo (`haloStrength`, off by default): a fraction of the light
+///      the fog removed from each beam, drawn as a soft glow at quarter
+///      resolution. The fog already adds the city's scattered light (emission
+///      map), so a non-zero halo adds energy on top of that.
 ///   4. The same lights, thinned for a 1024×512 panorama around the camera
 ///      (`distantLightsPanorama`), for reflections that leave the screen.
 ///
@@ -37,8 +42,9 @@ import simd
 /// strength, the footprint never drops below one pixel, and thinning changes
 /// smoothly with distance, so the temporal resolve has nothing to reject.
 ///
-/// Inputs:  scene distantLights + distantLightTiles, depth, environment fog.
-/// Outputs: sceneColor (additive), distantLightsPanorama.
+/// Inputs:  scene distantLights + distantLightTiles, depth, fogVolume,
+///          fogFarScatter, fogFarTransmittance, environment (panorama).
+/// Outputs: sceneColor (additive, over the fogged scene), distantLightsPanorama.
 public final class DistantLightsPass: RenderPass {
     public let name = "DistantLights"
     public var isEnabled = true
@@ -122,11 +128,19 @@ public final class DistantLightsPass: RenderPass {
         panoramaWork = try context.makeBuffer(length: workCapacity * 8, label: "DistantLights.panoramaWork", options: .storageModePrivate)
     }
 
-    public func execute(frame: FrameContext) throws {
+    /// Frame index whose cull and panorama are done (by `DistantLightsPanoramaPass` or by `execute`).
+    private var preparedFrame = -1
+    private var preparedParams = DLParams()
+
+    /// Step 1 and 5: cull the tiles and draw the panorama. `DistantLightsPanoramaPass` calls this early in the
+    /// frame so reflections can read `distantLightsPanorama`; `execute` calls it itself when nothing did.
+    func prepare(frame: FrameContext) throws {
+        guard preparedFrame != frame.frameIndex else { return }
+        preparedFrame = frame.frameIndex
         let scene = frame.scene
         let settings = frame.settings.distantLights
         let tiles = scene.distantLightTiles.count
-        guard settings.enabled, tiles > 0 else { return try writeNeutral(frame: frame) }
+        guard settings.enabled, tiles > 0 else { return try clearPanorama(frame: frame) }
         try ensureCapacity(context: frame.context, tiles: tiles, lights: scene.distantLightCount)
         guard let viewTileInfo, let panoramaTileInfo, let viewWork, let panoramaWork else { return }
         let words = args.contents().bindMemory(to: UInt32.self, capacity: 16)
@@ -135,9 +149,10 @@ public final class DistantLightsPass: RenderPass {
                                 tiles: tiles, sceneLights: scene.distantLightCount)
 
         let r = frame.resources
-        let halo = r.texture(Self.haloKey), haloTemp = r.texture(Self.haloTempKey)
+        let halo = r.texture(Self.haloKey)
         let p = Self.makeParams(frame: frame, settings: settings, tileCount: tiles, workCapacity: workCapacity,
                                 halo: SIMD2(halo.width, halo.height))
+        preparedParams = p
 
         // 1. Cull tiles, build the chunk lists and the indirect draw arguments.
         let enc = try frame.makeComputeEncoder("cull")
@@ -150,8 +165,27 @@ public final class DistantLightsPass: RenderPass {
         enc.setBuffer(viewTileInfo, offset: 0, index: NFBufferIndex.pass + 3)
         enc.setBuffer(panoramaWork, offset: 0, index: NFBufferIndex.pass + 4)
         enc.setBuffer(panoramaTileInfo, offset: 0, index: NFBufferIndex.pass + 5)
+        enc.setValue(AtmosphereModel.params(frame: frame), index: NFBufferIndex.pass + 6)
         cull.encode(enc, width: tiles)
         enc.endEncoding()
+
+        // 5. Panorama for reflections.
+        if settings.panorama {
+            try drawPoints(frame, pipeline: panoramaPipeline, target: r.texture(.distantLightsPanorama), load: .clear, params: p,
+                           work: panoramaWork, tileInfo: panoramaTileInfo, argsOffset: 4 * 4, label: "panorama")
+        } else {
+            try clearPanorama(frame: frame)
+        }
+    }
+
+    public func execute(frame: FrameContext) throws {
+        let settings = frame.settings.distantLights
+        guard settings.enabled, frame.scene.distantLightTiles.count > 0 else { return try writeNeutral(frame: frame) }
+        try prepare(frame: frame)
+        guard let viewTileInfo, let viewWork else { return }
+        let r = frame.resources
+        let halo = r.texture(Self.haloKey), haloTemp = r.texture(Self.haloTempKey)
+        let p = preparedParams
 
         // 2. Points into the pass's own target (rgb = radiance, a = halo luminance).
         let direct = r.texture(Self.directKey)
@@ -177,14 +211,6 @@ public final class DistantLightsPass: RenderPass {
             e.setFragmentTextures([direct, halo], startingAt: 0)
             e.setFragmentValue(p, index: NFBufferIndex.pass)
         }
-
-        // 5. Panorama for reflections.
-        if settings.panorama {
-            try drawPoints(frame, pipeline: panoramaPipeline, target: r.texture(.distantLightsPanorama), load: .clear, params: p,
-                           work: panoramaWork, tileInfo: panoramaTileInfo, argsOffset: 4 * 4, label: "panorama")
-        } else {
-            try clearPanorama(frame: frame)
-        }
     }
 
     private func drawPoints(_ frame: FrameContext, pipeline: MTLRenderPipelineState, target: MTLTexture, load: MTLLoadAction,
@@ -200,12 +226,16 @@ public final class DistantLightsPass: RenderPass {
         enc.setVertexValue(params, index: NFBufferIndex.pass)
         enc.setVertexBuffer(work, offset: 0, index: NFBufferIndex.pass + 1)
         enc.setVertexBuffer(tileInfo, offset: 0, index: NFBufferIndex.pass + 2)
-        enc.setVertexTexture(frame.texture(.depth), index: 0)
+        let r = frame.resources
+        enc.setVertexTextures([r.texture(.depth), r.texture(.fogVolume), r.texture(.fogFarScatter),
+                               r.texture(.fogFarTransmittance)], range: 0..<4)
         enc.drawPrimitives(type: .point, indirectBuffer: args, indirectBufferOffset: argsOffset)
         enc.endEncoding()
     }
 
     public func writeNeutral(frame: FrameContext) throws {
+        guard preparedFrame != frame.frameIndex else { return }
+        preparedFrame = frame.frameIndex
         try clearPanorama(frame: frame)
     }
 
@@ -234,11 +264,32 @@ public final class DistantLightsPass: RenderPass {
         p.twinkle = SIMD4(settings.twinkle, settings.twinkleStartDistance,
                           max(settings.twinkleFullDistance, settings.twinkleStartDistance + 1), settings.flickerFraction)
         // x: largest point size (px); larger lights are clamped (they are real geometry by then).
-        p.misc = SIMD4(128, settings.fogAppliedLater ? 1 : 0, u.time, settings.haloStrength)
+        p.misc = SIMD4(128, frame.settings.volumetrics.froxelRange, u.time, settings.haloStrength)
         p.panorama = SIMD4(Float(panoramaSize.x), Float(panoramaSize.y), 2, settings.panorama ? 1 : 0)
         p.halo = SIMD4(Float(halo.x), Float(halo.y), 1.5, 0)
         p.counts = SIMD4(UInt32(tileCount), UInt32(workCapacity), 0, 0)
         return p
+    }
+}
+
+/// Runs the cull and the panorama of a `DistantLightsPass` early in the frame (before DiffuseGIPass and
+/// ReflectionPass), so `distantLightsPanorama` is this frame's when reflections read it. The sprites themselves
+/// are drawn later by the `DistantLightsPass`, after the fog.
+public final class DistantLightsPanoramaPass: RenderPass {
+    public let name = "DistantLightsPanorama"
+    public var isEnabled = true
+    public let lights: DistantLightsPass
+
+    public init(lights: DistantLightsPass) { self.lights = lights }
+
+    public func resize(context: RenderContext, resources: FrameResources) throws {}
+
+    public func execute(frame: FrameContext) throws {
+        guard lights.isEnabled else { return try lights.writeNeutral(frame: frame) }
+        guard frame.settings.distantLights.enabled, frame.scene.distantLightTiles.count > 0 else {
+            return try lights.writeNeutral(frame: frame)
+        }
+        try lights.prepare(frame: frame)
     }
 }
 

@@ -88,8 +88,8 @@ inline GlassShading tr_shade(GlassVaryings in, bool frontFacing, constant Transp
                              constant NFDrawData& draw, constant NFLightingResources& lighting,
                              texture2d<float> sceneCopy, texture2d<float> linearDepth, texture2d<float> skyViewLUT,
                              texture2d<float> panorama, texture3d<float> fogVolume, texture2d<float> reflections,
-                             texture2d<float> gbufferNormal,
-                             constant NFFrameUniforms& frame, constant NFSceneResources& scene) {
+                             texture2d<float> gbufferNormal, texture2d<float> fogFarScatter,
+                             texture2d<float> fogFarTransmittance, constant NFFrameUniforms& frame, constant NFSceneResources& scene) {
     constant NFSceneUniforms& su = *scene.uniforms;
     NFMaterial m = scene.materials[draw.materialIndex];
     NFSurface s = nf_eval_material(scene, m, in.uv, in.color, 0.0f);
@@ -171,7 +171,7 @@ inline GlassShading tr_shade(GlassVaryings in, bool frontFacing, constant Transp
     }
 
     // Fog for this pane: what the pane adds is fogged at its own depth.
-    float4 fog = fw_fog_sample(fogVolume, uv, paneDepth, P, cam, su);
+    float4 fog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uv, paneDepth, su);
     color = color * fog.a + fog.rgb * (1.0f - nf_luminance(transmittance));
 
     GlassShading g;
@@ -200,10 +200,12 @@ fragment GlassOut transparent_fragment(GlassVaryings in [[stage_in]],
                                        texture3d<float> fogVolume [[texture(4)]],
                                        texture2d<float> reflections [[texture(5)]],
                                        texture2d<float> gbufferNormal [[texture(6)]],
+                                       texture2d<float> fogFarScatter [[texture(7)]],
+                                       texture2d<float> fogFarTransmittance [[texture(8)]],
                                        constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                                        constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
     GlassShading g = tr_shade(in, frontFacing, p, draw, lighting, sceneCopy, linearDepth, skyViewLUT, panorama, fogVolume,
-                              reflections, gbufferNormal, frame, scene);
+                              reflections, gbufferNormal, fogFarScatter, fogFarTransmittance, frame, scene);
     GlassOut o;
     o.added = float4(g.added, 0.0f);
     o.transmittance = float4(g.transmittance, 1.0f);

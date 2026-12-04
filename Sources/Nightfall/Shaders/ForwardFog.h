@@ -1,17 +1,17 @@
 // ForwardFog.h — the forward group's single entry point to fog (Fog.h, owned by
-// VolumetricFogPass). Owner: forward group (DistantLights, Water, Transparent).
+// VolumetricFogPass). Owner: forward group (Water, Transparent).
 //
-// Every fog lookup of these passes goes through the two functions below, so
-// when VolumetricFogPass lands only this file needs to follow it:
+// Water and glass run after VolumetricFogPass, so they fog each layer with the
+// fog pass's own results (near froxels and far raymarch, Fog.h), the same
+// numbers the opaque scene behind them was fogged with:
 //
-//   fw_fog_sample(fogVolume, uv, linearDepth, su)
-//       in-scattered radiance (rgb) and transmittance (a) from the camera to a
-//       point at `linearDepth` along pixel `uv`. Uses the froxel volume
-//       (Fog.h) inside its range and the analytic height fog beyond it.
+//   fw_fog_sample(fogVolume, farScatter, farTransmittance, uv, linearDepth, su)
+//       in-scattered radiance (rgb) and grey transmittance (a) from the camera
+//       to a point at `linearDepth` along pixel `uv`.
 //   fw_height_fog_transmittance(a, b, su)
 //       transmittance of the Environment's exponential height fog between two
-//       world points (density, falloff and base height from
-//       NFSceneUniforms.fogParams). Used for distant lights tens of km away.
+//       world points (NFSceneUniforms.fogParams). A cheap stand-in for short
+//       reflection rays, where the fog textures do not apply.
 
 #ifndef NF_FORWARD_FOG_H
 #define NF_FORWARD_FOG_H
@@ -33,20 +33,15 @@ inline float fw_height_fog_transmittance(float3 a, float3 b, constant NFSceneUni
     return exp(-fw_height_fog_optical_depth(a, b, su));
 }
 
-// Fog between the camera and a point at `linearDepth` (−z_view, m) seen through pixel `uv`.
-// Inside the froxel range this is the fog volume; beyond it the analytic height fog
-// (grey, in-scattering from the ambient term). rgb = in-scatter (nits), a = transmittance.
-inline float4 fw_fog_sample(texture3d<float> fogVolume, float2 uv, float linearDepth, float3 worldPos,
-                            float3 cameraPos, constant NFSceneUniforms& su) {
+// Fog between the camera and a point at `linearDepth` (−z_view, m) seen through pixel `uv`:
+// near froxels and far raymarch. rgb = in-scatter (nits), a = grey transmittance.
+inline float4 fw_fog_sample(texture3d<float> fogVolume, texture2d<float> farScatter, texture2d<float> farTransmittance,
+                            float2 uv, float linearDepth, constant NFSceneUniforms& su) {
     float range = su.fogAlbedo.w;
-    float4 near = nf_sample_fog(fogVolume, uv, min(linearDepth, range), range);
-    if (linearDepth <= range) return near;
-    // Beyond the froxels: extend with height fog from the range boundary to the point.
-    float3 dir = normalize(worldPos - cameraPos);
-    float3 boundary = cameraPos + dir * (range * length(worldPos - cameraPos) / max(linearDepth, 1e-3f));
-    float t = fw_height_fog_transmittance(boundary, worldPos, su);
-    float3 inscatter = su.ambient.rgb * su.fogAlbedo.rgb * (1.0f - t);
-    return float4(near.rgb + near.a * inscatter, near.a * t);
+    float4 near = nf_sample_fog(fogVolume, uv, linearDepth, range);
+    float3 farT;
+    float4 far = nf_sample_fog_far(farScatter, farTransmittance, uv, linearDepth, range, farT);
+    return float4(near.rgb + near.a * far.rgb, near.a * far.a);
 }
 
 #endif // NF_FORWARD_FOG_H

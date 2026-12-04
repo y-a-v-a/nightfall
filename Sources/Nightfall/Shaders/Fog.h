@@ -27,6 +27,17 @@
 // with textures from the frame keys .fogVolume, .fogFarScatter and
 // .fogFarTransmittance. Blend the layer's coverage after fogging. Cost: one 3D
 // and two 2D bilinear fetches.
+//
+// Single source of truth for extinction along a view ray. Everything that
+// dims light on its way to the camera uses what this pass computed, so a
+// light is dimmed exactly once and by the same amount as the surface behind it:
+//   on screen   nf_fog_transmittance(): the fog textures above (near froxels
+//               times the far raymarch, which includes the air's aerial
+//               perspective for geometry). DistantLightsPass runs after this
+//               pass and dims every city light with it.
+//   off screen  atmo_view_transmittance() in Atmosphere.h: the same medium
+//               (height fog, marine layer, air) integrated in closed form, for
+//               the distant-light panorama used by reflections.
 
 #ifndef NF_FOG_H
 #define NF_FOG_H
@@ -81,6 +92,17 @@ inline float4 nf_sample_fog_far(texture2d<float> farScatter, texture2d<float> fa
     float scale = 1.0f - t.a > 1e-3f ? (1.0f - pow(max(t.a, 1e-4f), f)) / g : f;
     transmittance = Tf;
     return float4(s.rgb * scale, dot(Tf, float3(0.2126f, 0.7152f, 0.0722f)));
+}
+
+// Transmittance (rgb) of the whole fog, near froxels times far raymarch,
+// between the camera and a point at `linearDepth` seen through pixel `uv`:
+// the factor the fog composite multiplied the surface at that depth by.
+inline float3 nf_fog_transmittance(float2 uv, float linearDepth, texture3d<float> fogVolume,
+                                   texture2d<float> fogFarScatter, texture2d<float> fogFarTransmittance, float range) {
+    float nearT = nf_sample_fog(fogVolume, uv, linearDepth, range).a;
+    float3 farT;
+    nf_sample_fog_far(fogFarScatter, fogFarTransmittance, uv, linearDepth, range, farT);
+    return nearT * farT;
 }
 
 // The whole fog (near froxels and far raymarch) for a surface of radiance
