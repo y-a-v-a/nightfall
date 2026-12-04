@@ -116,6 +116,48 @@ the irradiance cache was stuck in its fast-update mode (see below). The full
 tables for all cameras are in `bench/baseline/passes.txt` and
 `bench/final-0.67/passes.txt`.
 
+### The fixed part of the frame (latest round)
+
+Two changes cut the part of the frame that does not shrink with the render
+scale. Their savings are the same at every scale (see "What each change
+bought"):
+
+- The froxel fog lights half of its cells each frame (0.9 ms).
+- The city lights no longer need a full-size pass to add them onto the
+  picture (0.9 ms).
+
+Cost model, from whole-frame times at three scales (shulman, interior and
+pool, still and moving, dynamic resolution off):
+
+| | 0.30 | 0.40 | 0.67 | Fit: fixed + per pixel |
+|---|---|---|---|---|
+| Before | 21.0 | 26.4 | 47.0 | about 14.3 ms + 74 ms × scale² |
+| After | 19.1 | 24.1 | 44.7 | 12.5 ms + 72.6 ms × scale² |
+
+Times are in ms. "Before" at 0.30 and 0.67 was measured with the fog change
+already in (20.1 and 46.1 ms), so its 0.9 ms is added back.
+
+Render scale chosen by dynamic resolution (target 28 ms), standing still.
+`Scripts/benchmark.sh` with 60 warm-up frames, then 120 frames (short) or
+600 frames (long). Raw tables: `bench/C_before_short`, `bench/C_after_short`,
+`bench/C_before_long`, `bench/C_after_long` (not in git):
+
+| Camera | Short: before → after | Long: before → after |
+|---|---|---|
+| shulman | 0.40 → 0.42 | 0.40 → 0.44 |
+| pool | 0.40 → 0.42 | 0.40 → 0.42 |
+| interior | 0.40 → 0.42 | 0.40 → 0.42 |
+| terrace | 0.52 → 0.54 | 0.52 → 0.54 |
+| house | 0.52 → 0.54 | 0.52 → 0.54 |
+| aerial, grid, skyline | 0.64–0.67 → 0.67 | 0.67 → 0.67 |
+
+The heavy views go up one or two steps of the ladder (5–20 % more
+pixels). Frame times stay under the target: average 25.4 → 25.1 ms (short)
+and 24.9 → 24.4 ms (long), worst camera mean 26.8–27.5 ms. The moving
+cases end wherever their path ends, so their scales say less; they are in
+the raw tables. The gain is real but not large: most of the frame still
+grows with the pixel count (GI, reflections, lighting).
+
 ## Visible trade-offs
 
 - **Lower render scale.** The real-time tiers now render at 0.40–0.67 of the
@@ -150,6 +192,8 @@ folder), standing still and moving.
 | Dynamic resolution (real-time tiers) | keeps every camera under 28 ms | render scale drops to 0.40–0.47 on the heaviest views |
 | Render into part of textures allocated once (dynamic resolution) | the 20–60 ms frame after each scale change is gone (worst benchmark frame 53 → 29 ms) | identical in `film` (78–84 dB against the old build, within run-to-run noise) |
 | Controller: fixed-plus-pixels cost model, 95 % aim, step 0.025 | moving views that get cheaper climb higher (400-frame warm-up: shulman 0.47 → 0.52, terrace 0.57 → 0.67) | higher scale where there is room |
+| Fog lights half of its froxels each frame (`volumetrics.halfRateLighting`, real-time tiers) | 0.9 ms at any scale (26.37 → 25.47 ms at 0.4) | same picture: PSNR 72–75 dB, at most 1 level; flicker unchanged |
+| City lights drawn onto a copy that the temporal resolve writes, no composite pass | 0.9 ms at any scale (25.45 → 24.5 ms at 0.4) | film: PSNR 72–75 dB against the old build, at most 2 levels, only along the horizon (two runs of the old build: 76 dB) |
 
 **The fire flicker.** The fireplace light changes by ±20 % every frame. The
 irradiance cache took each change as a "lights changed" event and stayed in
@@ -165,6 +209,32 @@ waves sampled 1.2 km apart, which crumpled the plane into overlapping thin
 slivers. A tile-based GPU pays a lot for that: about 10 ms in the water pass
 and the forward-reflection pre-pass. Such planes are now drawn flat; the
 waves stay in the pixel shader's normals, so the picture is the same.
+
+**Half-rate fog.** The fog's froxel grid (160×88×64 cells) was lit in
+full every frame: moon shadows, nearby lamps and the noise of the fog's
+density, about 2 ms at any render scale. Now each frame lights only half of
+the cells, in alternating slabs of four depth slices. The other half keeps
+last frame's value, moved to where the camera now looks. Cells that are lit
+blend in the new value twice as strongly, so the fog still follows a change
+in the light at the same speed. A cell that just came into view has no old
+value and is lit at once. A finer checkerboard (every other cell) saved
+nothing: the GPU runs threads in groups of 32, and half the threads in
+every group still did the work. Slabs of four slices match the groups.
+
+**The city lights' composite.** The lights were drawn into a separate
+full-size image, and a full-size pass then added that image (and the haze
+glow) onto the picture. Skipping that pass saved 1.0 ms. A replacement pass
+that read nothing but the pixel already in the GPU's tile memory still cost
+0.75 ms: at 2560×1440, any pass that touches every pixel costs about that
+much here. So now no pass is spent on it:
+
+- the temporal resolve writes its result twice, once for its own history
+  and once as a copy for the lights, in the same pass;
+- the lights are drawn straight onto the copy, and each point adds itself
+  to the pixel under it (read from tile memory) and keeps the sum below
+  the 16-bit float limit;
+- the soft haze glow around the lights (quarter size) is added by the final
+  output pass, which reads every pixel anyway.
 
 **Mirrored city lights in flat glass.** `DistantLightsPass` draws the city a
 second time across each mirror plane (up to 4), and `ForwardReflectionsPass`
@@ -200,6 +270,15 @@ got it there from a first version that cost about 2 ms on interior:
 | Blending far procedural windows into their flat average | stopped the blinking, but turned distant buildings into pale glowing slabs. Replaced by averaging four samples per pixel |
 | Denser glass and water reflections (2×2 blocks) in `high` | +0.6 ms; crisper ladder reflection at dusk, no measurable flicker gain |
 | Fixed rotation of the glossy-reflection spatial filter | small gain (fire 0.41 → 0.39 levels while panning); not kept, the film tier relies on the per-frame rotation |
+| TAA: work out the 3×3 colour statistics once per render pixel (a small pass at render size) instead of once per output pixel | TAA encoder 3.06 → 2.81 ms, but the whole frame did not change (25.7 vs 25.7 ms): reverted |
+| TAA: plain bilinear history instead of Catmull-Rom | only 0.2 ms, and a softer picture: not tried further |
+| Fog: light every other froxel (checkerboard) or every other slice | no saving (see "Half-rate fog"); slabs of four slices kept |
+| Drop the copy of last frame's depth for TAA (0.4 ms in per-encoder timing) | under 0.1 ms in the whole frame: not pursued |
+| City lights: fewer lights per pixel (`dlDensity=0.5`), 1-pixel sprites, a trivial pixel shader, no per-light depth test | none of them saved anything measurable. Even skipping every sprite's vertex work saved only 0.4 ms. So merging far lights into the emission map, culling, binning or overdraw work cannot pay much either; they were not built |
+| City lights: halo downsample with 4 bilinear reads instead of 16, or without its blur | no measurable saving |
+| City lights: a last full-screen pass to add the haze glow | 0.75 ms; the output pass adds it instead |
+| Irradiance cache: update probes less often | not tried: its periods are already 64–256 frames, and probes that scroll into view would fill more slowly in the fly-through |
+| Bloom and lens at lower resolution | they already run at half and quarter size and cost 0.3 and 0.1 ms |
 
 ## Temporal stability
 
@@ -262,8 +341,8 @@ controller chose for that frame:
   predicted to fit in 95 % of the target. The 95–100 % gap stops it from
   going back and forth.
 - Cost model: a fixed part plus a part that grows with the pixel count.
-  About 18 ms of a frame does not shrink with the scale (at 0.25, shulman
-  still takes 18.9 ms). The two parts are fitted from the times at the
+  On the heavy views about 12.5 ms of a frame does not shrink with the
+  scale (fit from 0.30, 0.40 and 0.67; see "The fixed part of the frame"). The two parts are fitted from the times at the
   current step and the last other step; if those disagree (the view got
   heavier in between), it falls back to "time grows with pixel count",
   which is the cautious choice.
@@ -349,39 +428,50 @@ reflections instead of quarter. On the M2 the GI trace runs at about
 20 million rays per second, and most of that time is walking the BVH, not
 shading hits. Hardware traversal should make GI, reflections and the
 water and glass rays several times cheaper. That lowers the part of the
-frame that does not shrink with the render scale (about 18 ms at scale 0.25
-on the M2), so dynamic resolution would stay at or near its top scale.
+frame that does not shrink with the render scale (about 12.5 ms on the M2),
+so dynamic resolution would stay at or near its top scale.
 
 ## Where the fixed time goes
 
-Whole-frame A/B, shulman still, scale 0.4, dynamic resolution off (26.0 ms;
-18.9 ms at 0.25). Saving when each feature is switched off with `--set`:
+How to read the table: each feature was switched off with `--set`, and the
+whole frame was timed at two render scales, 0.30 and 0.40. A saving that is
+the same at both scales does not depend on the render scale: it is fixed.
+Shulman, interior and pool, still and moving, dynamic resolution off,
+after the half-rate fog change and before the city-light change:
 
-| Off | Saves (ms) | Scales with render size? |
-|---|---|---|
-| `gi` | 4.2 | mostly |
-| `distantLights` | 2.5 | no: 445,000 lights drawn at output size |
-| `reflections` | 2.4 | mostly |
-| `fog` | 2.2 | mostly not: the froxel grid has a fixed size |
-| `glass` | 1.8 | partly |
-| `water` | 0.5 | partly |
-| `dlMirrors` | 0.4 | no |
-| `bloom` | 0.3 | no |
-| `farFog`, `grain`, `lens` | 0.2–0.3 each | no |
-| `autoExposure`, `star`, `clouds` (clear night) | none measurable | |
+| Off | Saves at 0.30 (ms) | Saves at 0.40 (ms) | Fixed part (ms) |
+|---|---|---|---|
+| `distantLights` (city lights) | 2.45 | 2.48 | about 2.4 (now 1.5) |
+| `fog` | 1.32 | 1.45 | about 1.2 |
+| `glass` | 1.15 | 1.68 | about 0.5 |
+| `water` | 0.82 | 1.23 | about 0.3 (pool only) |
+| `bloom` | 0.30 | 0.27 | about 0.3 |
+| `reflections` | 1.17 | 2.02 | about 0.1 |
+| `gi` | 2.9 | 4.3 | about 1.1 (the irradiance cache) |
+
+- The city lights' fixed cost, taken apart, before the latest change:
+  - the full-size composite pass: 1.0 ms (now gone);
+  - the haze glow around the lights: 0.6 ms;
+  - the mirrored lights in glass: 0.4 ms;
+  - all the sprites' vertex work: 0.4 ms;
+  - storing their full-size image: 0.15 ms.
+- `shadows=0` makes the frame slower (other passes then trace rays for
+  shadows instead of reading shadow maps), so it is not in the table.
 
 Per-encoder timings (`NIGHTFALL_ENCODER_TIMING=1`) are a poor guide to what
 a pass costs the frame: encoders overlap, so a pass can show 2 ms and save
 nothing when removed. Use them to find candidates, then A/B the whole frame.
+One rule did show up clearly: at 2560×1440 on the M2, a pass that touches
+every output pixel costs about 0.7–1 ms, however little it does per pixel.
 
 ## Next steps
 
-- The city lights (2.5 ms) and the froxel fog (about 2 ms of fixed cost) are
-  the largest parts of the frame that do not shrink with the render scale.
-  Neither has a cut found yet that keeps the picture: fewer lights or a
-  smaller froxel grid both change it.
-- The output-size passes (TAA, distant-light composite, output) still cost
-  their full price at every scale.
+- The largest fixed costs left are the fog (about 1.2 ms), the city lights
+  (about 1.5 ms: haze glow, mirrored lights, sprites) and the irradiance
+  cache (about 1 ms). None has a cut found yet that keeps the picture.
+- Output-size passes still cost their full price at every scale: the
+  temporal resolve (about 3 ms) and the output pass. Merging more work into
+  them, as the city lights now do, is the pattern that pays.
 - The DeferredLighting kernel is the largest single kernel on interior
   views (6 ms at 0.5).
 - Fixed since: the blocky steps in the pool seen from above. WaterPass read
