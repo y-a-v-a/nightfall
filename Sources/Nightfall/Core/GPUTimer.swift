@@ -91,7 +91,9 @@ public final class GPUTimings: @unchecked Sendable {
         cpuHistory.removeAll(); cpuWaitHistory.removeAll()
     }
 
-    func record(frame samples: [(name: String, start: CFTimeInterval, end: CFTimeInterval)]) {
+    /// Returns the frame's GPU time (ms), or nil if it could not be measured.
+    @discardableResult
+    func record(frame samples: [(name: String, start: CFTimeInterval, end: CFTimeInterval)]) -> Double? {
         lock.lock(); defer { lock.unlock() }
         // Command buffers run in submission order, but each one's start time
         // includes waiting for its predecessor. Charge every buffer only for
@@ -106,7 +108,7 @@ public final class GPUTimings: @unchecked Sendable {
             total += ms
             previousEnd = max(previousEnd, s.end)
         }
-        guard previousEnd > lastEnd else { return }
+        guard previousEnd > lastEnd else { return nil }
         lastEnd = previousEnd
         frames += 1
         frameHistory.append(total)
@@ -116,6 +118,7 @@ public final class GPUTimings: @unchecked Sendable {
             history.append(entry)
             if history.count > _window { history.removeFirst(history.count - _window) }
         }
+        return total
     }
 
     /// A printable table: one line per pass, then the frame total.
@@ -140,11 +143,14 @@ final class FrameTimingCollector: @unchecked Sendable {
     private var samples: [(name: String, start: CFTimeInterval, end: CFTimeInterval)?]
     private var remaining: Int
     private let sink: GPUTimings
+    private let onFrame: (@Sendable (Double) -> Void)?
 
-    init(count: Int, sink: GPUTimings) {
+    /// `onFrame` receives the frame's GPU time (ms) once every buffer has completed.
+    init(count: Int, sink: GPUTimings, onFrame: (@Sendable (Double) -> Void)? = nil) {
         samples = Array(repeating: nil, count: count)
         remaining = count
         self.sink = sink
+        self.onFrame = onFrame
     }
 
     func attach(_ commandBuffer: MTLCommandBuffer, index: Int, name: String) {
@@ -155,7 +161,7 @@ final class FrameTimingCollector: @unchecked Sendable {
             let done = remaining == 0
             let all = done ? samples.compactMap { $0 } : []
             lock.unlock()
-            if done { sink.record(frame: all) }
+            if done, let ms = sink.record(frame: all) { onFrame?(ms) }
         }
     }
 }

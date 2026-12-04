@@ -27,8 +27,10 @@ public struct RenderSettings: Equatable, Sendable {
         /// Length of the contact-shadow ray (m).
         public var contactShadowLength: Float = 0.25
         /// Work out shadow visibility at half resolution and upsample it
-        /// with a depth-aware filter (cheaper; edges a little softer).
-        public var halfResolutionVisibility = false
+        /// with a depth-aware filter (cheaper; edges a little softer). On in
+        /// every real-time preset (saves 3-4 ms on an M2 at 1440p output; the
+        /// difference is confined to a pixel along shadow edges), off for `film`.
+        public var halfResolutionVisibility = true
     }
 
     /// Fraction of render pixels that trace a GI ray each frame. The chosen
@@ -330,10 +332,33 @@ public struct RenderSettings: Equatable, Sendable {
         public var defaultScatterWidth: Float = 0.012
     }
 
+    /// Dynamic resolution: the renderer lowers the render scale when the GPU
+    /// frame time goes over `targetFrameMilliseconds` and raises it again
+    /// when there is room, within `minScale ... maxScale` (fractions of the
+    /// output size; `upscaling.renderScale` is not used while this is on).
+    /// The scale moves in steps of `step`, so the render-size textures are
+    /// reallocated only when it changes, and the controller waits before
+    /// going up (hysteresis) so it does not oscillate. Off for `film`, and
+    /// with `upscaling.mode == .native`. See `DynamicResolutionController`.
+    public struct DynamicResolution: Equatable, Sendable {
+        public var enabled = false
+        /// GPU frame time to stay under (ms). 28 ms leaves headroom under the
+        /// 33.3 ms of 30 frames per second (a frame that misses a 60 Hz vsync
+        /// pair waits for a third one).
+        public var targetFrameMilliseconds: Float = 28
+        public var minScale: Float = 0.5
+        public var maxScale: Float = 0.67
+        /// Size of one scale step.
+        public var step: Float = 0.05
+        public init() {}
+    }
+
     public struct Debug: Equatable, Sendable {
-        /// One command buffer per pass so each pass has a GPU time. Costs a
-        /// little CPU; the frame total is measured either way.
-        public var perPassTiming = true
+        /// One command buffer per pass so each pass has a GPU time (read
+        /// `Renderer.timings.passes`). A diagnostic: it costs CPU time and
+        /// lets passes overlap less, so it is off by default and the frame
+        /// is one command buffer. The frame total is measured either way.
+        public var perPassTiming = false
     }
 
     public var quality: Quality = .high
@@ -344,6 +369,7 @@ public struct RenderSettings: Equatable, Sendable {
     public var clouds = Clouds()
     public var post = Post()
     public var upscaling = Upscaling()
+    public var dynamicResolution = DynamicResolution()
     public var distantLights = DistantLights()
     public var water = Water()
     public var transparents = Transparents()
@@ -442,6 +468,7 @@ public struct RenderSettings: Equatable, Sendable {
             s.gi.raysPerPixel = 2
             s.gi.maxHistory = 128
             s.gi.ignoreLightFlicker = false
+            s.shadows.halfResolutionVisibility = false
             s.upscaling.renderScale = 1
         }
         return s

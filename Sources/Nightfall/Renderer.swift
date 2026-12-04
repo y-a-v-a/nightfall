@@ -23,6 +23,11 @@ public final class Renderer {
     /// GPU time per encoder, filled while `diagnostics.encoderTiming` is on.
     public let encoderTimings = EncoderTimings()
     private var profiler: EncoderProfiler?
+    /// Present while `settings.dynamicResolution.enabled`.
+    private var dynamicResolution: DynamicResolutionController?
+    /// GPU times of completed frames (ms, render scale), handed over from
+    /// Metal's completion threads to the next `render` call.
+    private let frameTimeInbox = FrameTimeInbox()
     /// Passes in execution order.
     public private(set) var passes: [RenderPass]
     public private(set) var frameIndex = 0
@@ -110,18 +115,47 @@ public final class Renderer {
     /// Discards temporal history next frame (camera cut).
     public func resetHistory() { historyResetRequested = true }
 
-    /// Render size relative to output size used by the last frame.
+    /// Render scale of the last frame (render width / output width).
     public var currentRenderScale: Float {
         Float(resources.renderSize.x) / Float(max(1, resources.outputSize.x))
     }
 
-    /// Forgets the dynamic-resolution controller's state (starts again from the largest scale).
-    public func resetDynamicResolution() {}
+    /// The render scale dynamic resolution has chosen (nil when it is off).
+    public var dynamicRenderScale: Float? { dynamicResolution?.scale }
+
+    /// Starts dynamic resolution again from its largest scale.
+    public func resetDynamicResolution() {
+        dynamicResolution?.reset()
+        frameTimeInbox.drain()
+    }
+
+    /// The render scale for the next frame: dynamic resolution's choice when
+    /// it is on (and the mode upscales), otherwise `upscaling.effectiveRenderScale`.
+    private func updateRenderScale() -> Float {
+        let dyn = settings.dynamicResolution
+        guard dyn.enabled, settings.upscaling.mode != .native else {
+            dynamicResolution = nil
+            frameTimeInbox.drain()
+            return settings.upscaling.effectiveRenderScale
+        }
+        if let controller = dynamicResolution {
+            if controller.settings != dyn { controller.configure(dyn) }
+        } else {
+            dynamicResolution = DynamicResolutionController(settings: dyn)
+        }
+        let controller = dynamicResolution!
+        for (ms, scale) in frameTimeInbox.drain() { controller.addSample(gpuMilliseconds: ms, scale: scale) }
+        return controller.scale
+    }
+
+    static func renderSize(output: SIMD2<Int>, scale s: Float) -> SIMD2<Int> {
+        SIMD2(max(1, Int((Float(output.x) * s).rounded())), max(1, Int((Float(output.y) * s).rounded())))
+    }
 
     /// Internal render size for an output size under `settings`.
+    /// (Dynamic resolution, when on, picks the scale per frame instead.)
     public static func renderSize(output: SIMD2<Int>, settings: RenderSettings) -> SIMD2<Int> {
-        let s = settings.upscaling.effectiveRenderScale
-        return SIMD2(max(1, Int((Float(output.x) * s).rounded())), max(1, Int((Float(output.y) * s).rounded())))
+        renderSize(output: output, scale: settings.upscaling.effectiveRenderScale)
     }
 
     /// Uploads `scene` if it is new or structurally changed. Called by `render`;
@@ -163,9 +197,17 @@ public final class Renderer {
 
     // MARK: - Frame
 
-    private func applySizesAndSettings(output: SIMD2<Int>) throws -> Bool {
-        let render = Self.renderSize(output: output, settings: settings)
-        let sizeChanged = render != resources.renderSize || output != resources.outputSize
+    /// Resizes and re-applies settings when needed. Returns true when the
+    /// temporal history must be discarded: the output size changed, or the
+    /// render size changed for any reason other than dynamic resolution.
+    /// (When only dynamic resolution moved the render size, the output-size
+    /// TAA history and the world-space caches stay; the render-size history
+    /// textures are recreated, which marks them invalid by themselves.)
+    private func applySizesAndSettings(output: SIMD2<Int>, scale: Float) throws -> Bool {
+        let render = Self.renderSize(output: output, scale: scale)
+        let renderChanged = render != resources.renderSize
+        let outputChanged = output != resources.outputSize
+        let sizeChanged = renderChanged || outputChanged
         let settingsChanged = appliedSettings != settings || appliedDiagnostics != diagnostics
         guard sizeChanged || settingsChanged else { return false }
         // Resizing replaces textures and residency sets that frames still on
@@ -179,7 +221,7 @@ public final class Renderer {
         for pass in passes { try pass.resize(context: context, resources: resources) }
         appliedSettings = settings
         appliedDiagnostics = diagnostics
-        return sizeChanged
+        return outputChanged || (renderChanged && dynamicResolution == nil)
     }
 
     private func encodeFrame(scene: Scene, camera: Camera, target: MTLTexture, drawable: MTLDrawable?,
@@ -187,7 +229,9 @@ public final class Renderer {
         let cpuStart = CACurrentMediaTime()
         let gpu = try prepare(scene: scene)
         let output = SIMD2(target.width, target.height)
-        if try applySizesAndSettings(output: output) { historyResetRequested = true }
+        let scale = updateRenderScale()
+        if try applySizesAndSettings(output: output, scale: scale) { historyResetRequested = true }
+        let frameScale = currentRenderScale
 
         let waitStart = CACurrentMediaTime()
         inFlight.wait()
@@ -216,7 +260,13 @@ public final class Renderer {
 
         let usePerPassBuffers = settings.debug.perPassTiming
         let bufferCount = usePerPassBuffers ? passes.count : 1
-        let collector = FrameTimingCollector(count: bufferCount, sink: timings)
+        let inbox = frameTimeInbox
+        let reportsTime = dynamicResolution != nil
+        var onFrame: (@Sendable (Double) -> Void)?
+        if reportsTime {
+            onFrame = { (ms: Double) in inbox.add(ms, scale: frameScale) }
+        }
+        let collector = FrameTimingCollector(count: bufferCount, sink: timings, onFrame: onFrame)
         let semaphore = inFlight
 
         // `encoding` is the command buffer being filled (never committed);
@@ -300,6 +350,22 @@ public final class Renderer {
         frameIndex += 1
         let cpuSeconds = CACurrentMediaTime() - cpuStart - waitSeconds
         timings.recordCPU(encode: cpuSeconds * 1000, wait: waitSeconds * 1000)
+    }
+
+    /// Completed frames' GPU times, from completion handlers to the render thread.
+    private final class FrameTimeInbox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [(Double, Float)] = []
+        func add(_ ms: Double, scale: Float) {
+            lock.lock(); items.append((ms, scale)); lock.unlock()
+        }
+        @discardableResult
+        func drain() -> [(Double, Float)] {
+            lock.lock(); defer { lock.unlock() }
+            let out = items
+            items.removeAll()
+            return out
+        }
     }
 
     private func makeUniforms(camera: Camera, time: Float, deltaTime: Float, historyInvalid: Bool, hasRT: Bool) -> NFFrameUniforms {

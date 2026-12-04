@@ -9,7 +9,8 @@ import Nightfall
 //   --aperture <f-number> camera aperture (exposure is kept: the shutter compensates)
 //   --set name=value      any setting below, e.g. --set bloom=0 --set upscaler=metalfx
 //
-// Setting names: upscaler (native|taa|metalfx), renderScale, sharpness, taaMinBlend, taaAntiFlicker,
+// Setting names: upscaler (native|taa|metalfx), renderScale, dynres (dynamic resolution 1/0), dynresTarget (ms),
+// dynresMin, dynresMax (render scale bounds), sharpness, taaMinBlend, taaAntiFlicker,
 // autoExposure, exposureCompensation, dof, blades, bladeRotation, roundness, catsEye, maxBokeh,
 // bloom, bloomStrength, bloomTail, bloomThreshold, firefly, lens, lensThreshold, star, starLength,
 // ghosts, halo, anamorphic, ca, distortion, tonemap (agx|aces|clamp), contrast, shoulder, hueRestore,
@@ -60,6 +61,10 @@ private func applySetting(_ name: String, _ v: String, _ s: inout RenderSettings
         default: fail("upscaler: native|taa|metalfx")
         }
     case "renderScale": s.upscaling.renderScale = f()
+    case "dynres": s.dynamicResolution.enabled = b()
+    case "dynresTarget": s.dynamicResolution.targetFrameMilliseconds = f()
+    case "dynresMin": s.dynamicResolution.minScale = f()
+    case "dynresMax": s.dynamicResolution.maxScale = f()
     case "sharpness": s.upscaling.sharpness = f()
     case "taaMinBlend": s.upscaling.taaMinBlend = f()
     case "taaAntiFlicker": s.upscaling.taaAntiFlicker = f()

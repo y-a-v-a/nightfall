@@ -38,20 +38,35 @@ final class ShadowGeometry {
         }
         positions = try context.makeBuffer(array: packed, label: "Shadow.positions")
 
+        let built = Self.buildChunks(scene: gpu, submeshes: submeshes, targetTriangles: targetTriangles)
+        chunks = built.chunks
+        chunkRanges = built.ranges
+        triangleCount = built.triangles
+        indices = try context.makeBuffer(array: built.indices, label: "Shadow.indices")
+    }
+
+    /// The indices of `submeshes`, reordered so each submesh is a run of
+    /// spatial chunks of about `targetTriangles` triangles, with the chunks'
+    /// object-space bounds. Also used by GBufferPass for its large meshes.
+    static func buildChunks(scene gpu: SceneGPU, submeshes: [Int], targetTriangles: Int)
+        -> (indices: [UInt32], chunks: [Chunk], ranges: [Int: Range<Int>], triangles: Int) {
+        let vertexCount = gpu.vertexBuffer.length / MemoryLayout<NFVertex>.stride
+        let verts = gpu.vertexBuffer.contents().bindMemory(to: NFVertex.self, capacity: vertexCount)
         let indexTotal = gpu.indexBuffer.length / 4
         let src = gpu.indexBuffer.contents().bindMemory(to: UInt32.self, capacity: indexTotal)
         var out: [UInt32] = []
+        var chunks: [Chunk] = []
+        var ranges: [Int: Range<Int>] = [:]
         var tris = 0
-        for sub in submeshes where chunkRanges[sub] == nil {
+        for sub in submeshes where ranges[sub] == nil {
             let s = gpu.submeshes[sub]
             let first = chunks.count
-            Self.split(source: src, first: Int(s.indexOffset), count: Int(s.indexCount), base: Int(s.vertexOffset),
-                       verts: verts, target: targetTriangles, out: &out, chunks: &chunks)
-            chunkRanges[sub] = first..<chunks.count
+            split(source: src, first: Int(s.indexOffset), count: Int(s.indexCount), base: Int(s.vertexOffset),
+                  verts: verts, target: targetTriangles, out: &out, chunks: &chunks)
+            ranges[sub] = first..<chunks.count
             tris += Int(s.indexCount) / 3
         }
-        triangleCount = tris
-        indices = try context.makeBuffer(array: out, label: "Shadow.indices")
+        return (out, chunks, ranges, tris)
     }
 
     func chunks(ofSubmesh sub: Int) -> ArraySlice<Chunk> {
