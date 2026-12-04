@@ -20,6 +20,14 @@ import Nightfall
 //           [--bench-out file.tsv] [--bench-images dir]
 //                                     time a list of cameras off-screen (Benchmark.swift, Scripts/benchmark.sh)
 //   --ev, --focus, --aperture, --set name=value   headless: post-chain options (PostOptions.swift)
+//   --flythrough                      window: fly a looping path (terrace, pool, glass corner, over
+//                                     the city) and print frame timing every 2 s
+//   --log-timing                      window: print frame timing every 2 s
+//   --quit-after seconds              window: quit after this long
+//   --fly-at seconds                  headless: follow the flythrough path, the last frame at this
+//                                     time (frames are 1/35 s apart, as in the window)
+//   --drawable WxH                    window: render and present at this size whatever the window
+//                                     size (e.g. 2560x1440 on a smaller display)
 
 /// The scene content: `--scene name`, see SceneRegistry.swift.
 let requestedSceneName: String? = {
@@ -56,6 +64,13 @@ struct Options {
     var benchMotion = "both"
     var benchOut: String?
     var benchImages: String?
+    // Window mode (WindowApp.swift).
+    var flythrough = false
+    var logTiming = false
+    var quitAfter: Double?
+    var drawableSize: SIMD2<Int>?
+    /// Headless: render the flythrough path, ending at this time (s).
+    var flyAt: Double?
 }
 
 func fail(_ message: String) -> Never {
@@ -106,6 +121,18 @@ func parseOptions(_ args: [String]) -> Options {
         case "--bench-motion": o.benchMotion = value(a)
         case "--bench-out": o.benchOut = value(a)
         case "--bench-images": o.benchImages = value(a)
+        case "--flythrough": o.flythrough = true; o.logTiming = true
+        case "--log-timing": o.logTiming = true
+        case "--fly-at":
+            guard let t = Double(value(a)), t >= 0 else { fail("--fly-at expects seconds") }
+            o.flyAt = t
+        case "--quit-after":
+            guard let t = Double(value(a)), t > 0 else { fail("--quit-after expects seconds") }
+            o.quitAfter = t
+        case "--drawable":
+            let d = value(a).split(separator: "x").compactMap { Int($0) }
+            guard d.count == 2, d[0] > 0, d[1] > 0 else { fail("--drawable expects WxH") }
+            o.drawableSize = SIMD2(d[0], d[1])
         case _ where postOptionFlags.contains(a): o.post.append((a, value(a)))
         case "-NSDocumentRevisionsDebugMode", "YES": break   // Xcode noise, harmless
         default: fail("unknown argument '\(a)'")
@@ -146,8 +173,12 @@ func runHeadless(_ o: Options) {
         let start = Date()
         try renderer.prepare(scene: scene)
         let uploadSeconds = Date().timeIntervalSince(start)
+        let path = o.flyAt != nil ? try Flythrough(start: cam) : nil
         for frame in 0..<o.frames {
             provider.update(scene: scene, time: Double(frame) / 60.0)
+            if let path, let end = o.flyAt {
+                cam = path.camera(at: max(0, end - Double(o.frames - 1 - frame) / 35))
+            }
             if let m = o.motion, frame > 0 {
                 cam.position += SIMD3(m.x, m.y, m.z)
                 let yp = cam.yawPitch
