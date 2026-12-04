@@ -369,6 +369,7 @@ Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
     sky. (Stage 7)
 19. `TemporalResolvePass` — in-house TAA with variance clipping, or MetalFX
     temporal upscaling when available (the PSSR role). (Presentation)
+    It first applies the double exposure's far-field gain to `sceneColor`.
 20. `ExposurePass` — histogram auto exposure with adaptation. Writes `exposure`.
 21. `DepthOfFieldPass` — physically parameterised CoC, gather bokeh.
     `resolved` → `postColor`. Off by default; when off it does nothing and
@@ -528,9 +529,15 @@ normal) and scenecolor. Clusters, fog and the ray-traced views are drawn into
   only. Glass and water add the city-light panorama per pixel, in their own
   mirror direction (`fw_front_miss_fraction`). On long lenses glass rebuilds
   each panorama light as a sharp point (`fw_distant_light_mirror`).
-- `Post.farExposureOffset/Start/End` adds stops by linear depth after
-  exposure (Shulman's double exposure). Per-camera exposure tweaks like this
-  come from `SceneProvider.look(forCamera:)`.
+- `Post.farExposureOffset/Start/End` adds stops by linear depth (Shulman's
+  double exposure). The gain is `nf_far_exposure_gain` (Common.h), set in
+  `NFFrameUniforms.farExposure`. `TemporalResolvePass` applies it to each
+  render pixel of `sceneColor` before it resolves, so a pixel always gets the
+  gain of its own depth. Applied after the resolve, it read the jittered
+  depth at the wrong place every frame, and window frames against the city
+  flickered. The city lights, drawn after the resolve, apply it themselves.
+  Screen traces that read last frame's image divide it out. Per-camera
+  exposure tweaks like this come from `SceneProvider.look(forCamera:)`.
 - One directional light lights surfaces and casts the cascaded shadows:
   `Environment.directionalLight(cameraPosition:)`, the sun while it is
   brighter at the ground than the moon, otherwise the moon (where the two are

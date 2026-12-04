@@ -71,6 +71,11 @@ inline RTHybridResult rt_trace_hybrid(constant NFSceneResources& scene, RTLighti
                 float2 prevUV = r.uv - t.velocity.read(hp).xy;
                 if (all(prevUV > 0.0f) && all(prevUV < 1.0f)) {
                     float3 c = t.colorHistory.sample(nf_linear_clamp, prevUV, level(0)).rgb;
+                    // Last frame's image carries the double exposure's far-field gain: take it out.
+                    if (frame.farExposure.x != 0.0f) {
+                        float3 hitP = origin + dir * r.distance;
+                        c /= nf_far_exposure_gain(-(frame.prevView * float4(hitP, 1.0f)).z, frame);
+                    }
                     if (t.unfog) {
                         // The history was fogged along last frame's camera ray: undo
                         // color = surface * T + S to get the light leaving the surface.

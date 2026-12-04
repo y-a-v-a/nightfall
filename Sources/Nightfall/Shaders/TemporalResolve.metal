@@ -208,6 +208,19 @@ kernel void taa_resolve(texture2d<float> sceneColor [[texture(0)]],
     resolved.write(float4(nf_sanitize(outC), outWeight), gid);
 }
 
+// Double exposure, before the temporal resolve: each render pixel of sceneColor gets the gain of
+// its own depth (same jittered pixel, so the two always line up). Doing it after the resolve, at
+// output resolution, read the jittered depth at the wrong place every frame, and silhouettes
+// against the far field (window frames against the city) flickered with the jitter pattern.
+kernel void taa_far_exposure(texture2d<float, access::read_write> sceneColor [[texture(0)]],
+                             texture2d<float, access::read> linearDepth [[texture(1)]],
+                             constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
+                             uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= uint(frame.renderSize.x) || gid.y >= uint(frame.renderSize.y)) return;
+    float4 c = sceneColor.read(gid);
+    sceneColor.write(float4(c.rgb * nf_far_exposure_gain(linearDepth.read(gid).r, frame), c.a), gid);
+}
+
 // Bilinear upscale of sceneColor into resolved: the pass's neutral output
 // (disabled pass, or the `.native` mode where the sizes match).
 kernel void taa_passthrough(texture2d<float> sceneColor [[texture(0)]],

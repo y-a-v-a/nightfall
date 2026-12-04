@@ -50,6 +50,9 @@ public final class TemporalResolvePass: RenderPass {
     private let passthrough: ComputeKernel
     private let exposureToTexture: ComputeKernel
     private let sanitize: ComputeKernel
+    private let farExposure: ComputeKernel
+    /// The frame whose sceneColor already has the far-field gain (execute and writeNeutral both apply it).
+    private var farExposureFrame = -1
     private let supportsMetalFX: Bool
 
     private var scaler: MTLFXTemporalScaler?
@@ -71,6 +74,7 @@ public final class TemporalResolvePass: RenderPass {
         passthrough = try ComputeKernel(context, file: file, function: "taa_passthrough")
         exposureToTexture = try ComputeKernel(context, file: file, function: "taa_exposure_texture")
         sanitize = try ComputeKernel(context, file: file, function: "taa_sanitize")
+        farExposure = try ComputeKernel(context, file: file, function: "taa_far_exposure")
         supportsMetalFX = context.capabilities.supportsMetalFXTemporal
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float, width: 1, height: 1, mipmapped: false)
         d.usage = [.shaderRead, .shaderWrite]
@@ -143,6 +147,7 @@ public final class TemporalResolvePass: RenderPass {
     }
 
     public func execute(frame: FrameContext) throws {
+        try applyFarExposure(frame: frame)
         let mode = frame.settings.upscaling.mode
         if mode == .native {
             activePath = .native
@@ -158,6 +163,18 @@ public final class TemporalResolvePass: RenderPass {
             try encodeTAA(frame: frame)
         }
         Self.aliasPostColor(frame)
+    }
+
+    /// Double exposure (`Post.farExposureOffset`): scales sceneColor by each pixel's far-field gain
+    /// before any of the three paths reads it.
+    private func applyFarExposure(frame: FrameContext) throws {
+        guard frame.uniforms.farExposure.x != 0, farExposureFrame != frame.frameIndex else { return }
+        farExposureFrame = frame.frameIndex
+        let r = frame.resources
+        try farExposure.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y, label: "farExposure") { enc in
+            enc.setTexture(r.texture(.sceneColor), index: 0)
+            enc.setTexture(r.texture(.linearDepthPyramid), index: 1)
+        }
     }
 
     /// Points `postColor` at this frame's `resolved` (no copy). DepthOfFieldPass undoes it when it runs.
@@ -223,6 +240,7 @@ public final class TemporalResolvePass: RenderPass {
 
     /// Bilinear upscale of sceneColor into resolved (also the `.native` path); postColor aliases it.
     public func writeNeutral(frame: FrameContext) throws {
+        try applyFarExposure(frame: frame)
         let r = frame.resources
         let target = r.texture(.resolved)
         try passthrough.dispatch(frame, width: target.width, height: target.height) { enc in

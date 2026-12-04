@@ -543,6 +543,8 @@ vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
         float reflectance = glassFront.read(q).w;
         if (reflectance > 0.0f && glassFrontDepth.read(q) > lightDepth) T *= saturate(1.0f - reflectance);
     }
+    // Double exposure: the lights are drawn after the temporal resolve, which applied it to the rest.
+    T *= nf_far_exposure_gain(clip.w, frame);
     return dl_finish(l, d, px, sigma, coreOnScreen, T, tLight, nearFade * visibility, p, args, stars, exposure, frame);
 }
 
@@ -610,6 +612,8 @@ vertex DLPoint dl_mirror_vertex(uint vid [[vertex_id]],
 
     float3 T = dl_unpack_unorm10(as_type<uint>(info.w));
     float tLight = max(nf_luminance(T), 1e-4f);
+    // Double exposure, by the length of the reflected path (the mirror image is that far away).
+    T *= nf_far_exposure_gain(clip.w, frame);
     return dl_finish(l, d, px, sigma, coreOnScreen, T, tLight, nearFade * visibility, p, args, stars, exposure, frame);
 }
 

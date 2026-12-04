@@ -165,4 +165,13 @@ inline void nf_basis(float3 n, thread float3& t, thread float3& b) {
     b = float3(c, s + n.y * n.y * a, -n.y);
 }
 
+// Double exposure (RenderSettings.Post.farExposureOffset): the gain for a surface at this linear
+// view depth. It is applied to sceneColor before the temporal resolve (taa_far_exposure), so the
+// temporal filter smooths its edge like any other edge; passes drawn after the resolve (the city
+// lights) apply it themselves, and screen traces that read last frame's image divide it out.
+inline float nf_far_exposure_gain(float linearDepth, constant NFFrameUniforms& frame) {
+    if (frame.farExposure.x == 0.0f) return 1.0f;
+    return exp2(frame.farExposure.x * smoothstep(frame.farExposure.y, frame.farExposure.z, linearDepth));
+}
+
 #endif // NF_COMMON_H

@@ -75,6 +75,7 @@ public struct NFFrameUniforms {
     public var _pad1: UInt32 = 0
     public var invRenderCapacity = SIMD2<Float>(repeating: 1)
     public var prevRenderSize = SIMD2<Float>(repeating: 1)
+    public var farExposure = SIMD4<Float>(0, 40, 400, 0)
     public init() {}
 }
 

@@ -431,6 +431,9 @@ public final class Renderer {
         u.invRenderCapacity = 1 / u.renderCapacity
         let prevRender = historyInvalid ? render : resources.previousRenderSize
         u.prevRenderSize = SIMD2(Float(prevRender.x), Float(prevRender.y))
+        let post = settings.post
+        u.farExposure = SIMD4(post.farExposureOffset, max(post.farExposureStart, 0),
+                              max(post.farExposureEnd, post.farExposureStart + 1), 0)
         u.outputSize = SIMD2(Float(output.x), Float(output.y))
         u.invOutputSize = 1 / u.outputSize
         u.time = time

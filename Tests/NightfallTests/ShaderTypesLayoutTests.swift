@@ -51,7 +51,7 @@ final class ShaderTypesLayoutTests: XCTestCase {
     }
 
     func testExpectedSizes() {
-        XCTAssertEqual(MemoryLayout<NFFrameUniforms>.stride, 864)
+        XCTAssertEqual(MemoryLayout<NFFrameUniforms>.stride, 880)
         XCTAssertEqual(MemoryLayout<NFVertex>.stride, 64)
         XCTAssertEqual(MemoryLayout<NFSubmesh>.stride, 16)
         XCTAssertEqual(MemoryLayout<NFInstance>.stride, 240)

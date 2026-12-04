@@ -204,6 +204,8 @@ typedef struct NFFrameUniforms {
     uint32_t _pad1;
     simd_float2 invRenderCapacity;
     simd_float2 prevRenderSize;          // last frame's renderSize: the valid region of render-size histories
+    simd_float4 farExposure;             // double exposure: x extra stops for the far field (0 = off),
+                                         // y / z linear view depth (m) where it starts / is complete, w = 0
 } NFFrameUniforms;
 
 // MARK: - Scene
