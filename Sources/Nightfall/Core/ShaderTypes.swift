@@ -26,6 +26,8 @@ public enum NFConstants {
     public static let rtMaskOpaque: UInt32 = 0x01
     public static let rtMaskGlass: UInt32 = 0x02
     public static let rtMaskWater: UInt32 = 0x04
+    /// Instances with alpha-tested submeshes (and no other bit).
+    public static let rtMaskCutout: UInt32 = 0x08
     public static let rtMaskAll: UInt32 = 0xFF
 }
 
@@ -189,6 +191,8 @@ public struct NFSceneUniforms {
     public var wind = SIMD4<Float>(repeating: 0)
     public var stars = SIMD4<Float>(repeating: 0)
     public var cityEmissionBounds = SIMD4<Float>(repeating: 0)
+    public var directionalLight = SIMD4<Float>(0, 1, 0, 0)
+    public var directionalColor = SIMD4<Float>(1, 1, 1, 0)
     public var cityEmissionScale: Float = 0
     public var cityEmissionTexture: Int32 = -1
     public var moonAngularRadius: Float = 0

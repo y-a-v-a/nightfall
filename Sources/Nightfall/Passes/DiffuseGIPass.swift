@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import simd
 
 /// Stage 3 of the article: per-pixel ray-traced diffuse GI.
 ///
@@ -293,6 +294,37 @@ public final class DiffuseGIPass: RenderPass {
             enc.setValue(p, index: NFBufferIndex.pass)
         }
         referenceSamples += 1
+    }
+
+    /// Traces rays through the scene with the shader trace helpers, for tests:
+    /// per ray (origin, unit direction, tMax), x = `nf_trace_closest` distance
+    /// (-1 on a miss), y = `nf_trace_occluded` (1 = blocked), z = `rt_trace_opaque`
+    /// distance (-1 on a miss), w = `rt_occluded` (1 = blocked).
+    public static func traceForTesting(context: RenderContext, scene: Scene,
+                                       rays: [(origin: SIMD3<Float>, direction: SIMD3<Float>, tMax: Float)]) throws -> [SIMD4<Float>] {
+        guard !rays.isEmpty else { return [] }
+        let gpu = try SceneGPU(context: context, scene: scene)
+        let kernel = try ComputeKernel(context, file: "DiffuseGI.metal", function: "rt_test_trace")
+        let origins = try context.makeBuffer(array: rays.map { SIMD4($0.origin, $0.tMax) }, label: "TraceTest.origins")
+        let directions = try context.makeBuffer(array: rays.map { SIMD4(simd_normalize($0.direction), 0) }, label: "TraceTest.directions")
+        let results = try context.makeBuffer(length: rays.count * 16, label: "TraceTest.results")
+        let cb = try context.makeCommandBuffer(label: "TraceTest")
+        try gpu.update(scene: scene, slot: 0, time: 0, commandBuffer: cb)
+        guard let enc = cb.makeComputeCommandEncoder() else { throw NightfallError.resourceCreationFailed("TraceTest encoder") }
+        enc.setBuffer(origins, offset: 0, index: 0)
+        enc.setBuffer(directions, offset: 0, index: 2)
+        enc.setBuffer(results, offset: 0, index: 3)
+        var count = UInt32(rays.count)
+        enc.setBytes(&count, length: 4, index: 4)
+        enc.setBuffer(gpu.resourcesSlice.buffer, offset: gpu.resourcesSlice.offset, index: Int(NFBufferIndex.scene))
+        gpu.useAccelerationStructure(enc)
+        kernel.encode(enc, width: rays.count)
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        if let error = cb.error { throw NightfallError.unsupported("trace test failed: \(error)") }
+        let values = results.contents().bindMemory(to: SIMD4<Float>.self, capacity: rays.count)
+        return (0..<rays.count).map { values[$0] }
     }
 
     private func copy(frame: FrameContext, from: MTLTexture, to: MTLTexture) throws {

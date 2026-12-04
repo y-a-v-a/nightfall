@@ -151,7 +151,8 @@ Extra flags:
 - `--bench`: time the cameras off-screen; `Scripts/benchmark.sh` runs the
   whole set and writes tables to `bench/` (see docs/PERFORMANCE.md)
 
-- `--scene name`: `stahl` (default) or a test scene: `lighting`, `rt`,
+- `--scene name`: `stahl` (default), `stahl-dusk` (the same scene with the
+  sun low in the west, same cameras) or a test scene: `lighting`, `rt`,
   `atmosphere`, `post`, `forward`, `demo`
 - `--set name=value`: switch a pass group off or tune it (see
   `Sources/StahlHouse/PostOptions.swift`)

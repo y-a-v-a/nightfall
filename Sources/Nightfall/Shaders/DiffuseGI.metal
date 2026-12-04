@@ -650,3 +650,25 @@ kernel void gi_stats(texture2d<float> gi [[texture(0)]],
         atomic_fetch_add_explicit(&sums[i * 4u + 3u], 1.0f, memory_order_relaxed);
     }
 }
+
+// MARK: - Test kernel (RayCutoutTests)
+
+// One ray per thread through the four trace helpers: x = nf_trace_closest
+// distance (-1 on a miss), y = nf_trace_occluded, z = rt_trace_opaque
+// distance (-1 on a miss), w = rt_occluded (1 = blocked).
+kernel void rt_test_trace(device const float4* origins [[buffer(0)]],     // xyz origin, w = tMax
+                          device const float4* directions [[buffer(2)]],  // xyz unit direction
+                          device float4* results [[buffer(3)]],
+                          constant uint& count [[buffer(4)]],
+                          constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
+                          uint id [[thread_position_in_grid]]) {
+    if (id >= count) return;
+    float3 o = origins[id].xyz, d = directions[id].xyz;
+    float tMax = origins[id].w;
+    NFRayHit closest = nf_trace_closest(scene, o, d, 0.0f, tMax);
+    bool occluded = nf_trace_occluded(scene, o, d, 0.0f, tMax);
+    NFRayHit opaque = rt_trace_opaque(scene, o, d, 0.0f, tMax);
+    bool blocked = rt_occluded(scene, o, d, tMax);
+    results[id] = float4(closest.hit ? closest.distance : -1.0f, occluded ? 1.0f : 0.0f,
+                         opaque.hit ? opaque.distance : -1.0f, blocked ? 1.0f : 0.0f);
+}

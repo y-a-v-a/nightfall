@@ -8,6 +8,14 @@
 // result is blended into the probe with hysteresis. Slots whose world
 // coordinate changed (the clipmap scrolled) are reset. Probes that see mostly
 // back faces are inside geometry and are switched off.
+//
+// One writer per probe, and no reads of half-written probes: probe rays read
+// the cache while it is being updated, so the update kernel only reads the
+// cache buffers and writes its results to a staging area (one entry per probe
+// it updates); `rt_cache_commit` then copies them into the cache in a second
+// dispatch. Every ray of one update sees the cache as it was before that
+// dispatch, so the result does not depend on the order the GPU runs the probe
+// groups in (it used to: two runs of the same frames gave different probes).
 
 #include "HitLighting.h"
 
@@ -22,19 +30,32 @@ static float3x3 rt_random_rotation(uint seed) {
                     float3(2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)));
 }
 
-kernel void rt_cache_update(device RTCacheProbe* probes [[buffer(NFBufferIndexPass)]],
+// Staged result of one probe update (the probe and its distance map) for
+// rt_cache_commit. `target` is the probe index, RT_CACHE_NO_TARGET when the
+// group wrote nothing.
+#define RT_CACHE_NO_TARGET 0xFFFFFFFFu
+
+kernel void rt_cache_update(device const RTCacheProbe* probes [[buffer(NFBufferIndexPass)]],
                             constant RTCacheParams& cp [[buffer(NFBufferIndexPass + 1)]],
                             constant RTCacheUpdate& up [[buffer(NFBufferIndexPass + 2)]],
-                            device half2* visibility [[buffer(NFBufferIndexPass + 3)]],
+                            device const half2* visibility [[buffer(NFBufferIndexPass + 3)]],
                             constant NFLightingResources& lighting [[buffer(NFBufferIndexPass + 4)]],
+                            device RTCacheProbe* stagedProbes [[buffer(NFBufferIndexPass + 5)]],
+                            device half2* stagedVisibility [[buffer(NFBufferIndexPass + 6)]],
+                            device uint* stagedTarget [[buffer(NFBufferIndexPass + 7)]],
+                            constant uint& groupOffset [[buffer(NFBufferIndexPass + 8)]],
                             texture2d<float> skyLUT [[texture(0)]],
                             constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                             constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
                             uint tid [[thread_position_in_grid]],
                             uint lane [[thread_index_in_simdgroup]]) {
-    uint group = tid / RT_CACHE_RAYS;
+    // `local`: this dispatch's staging entry; `group`: the probe update of this
+    // frame it processes (a frame's updates may be split over several dispatches).
+    uint local = tid / RT_CACHE_RAYS;
+    uint group = groupOffset + local;
     uint total = up.count.x + up.count.y + up.count.z;
     if (group >= total) return;
+    if (lane == 0u) stagedTarget[local] = RT_CACHE_NO_TARGET;
     uint c = group < up.count.x ? 0u : (group < up.count.x + up.count.y ? 1u : 2u);
     uint k = group - up.firstGroup[c];
     uint slot = k * up.period[c] + up.phase[c];
@@ -112,7 +133,8 @@ kernel void rt_cache_update(device RTCacheProbe* probes [[buffer(NFBufferIndexPa
     bool farFromSurfaces = simd_min(hitDistance) > 2.5f * spacing;
 
     // Distance map: each lane filters two texels from the 32 rays (cosine-power lobe).
-    device half2* vis = visibility + index * RT_CACHE_VIS_TEXELS;
+    device const half2* vis = visibility + index * RT_CACHE_VIS_TEXELS;
+    device half2* visOut = stagedVisibility + local * RT_CACHE_VIS_TEXELS;
     for (uint t = lane; t < RT_CACHE_VIS_TEXELS; t += RT_CACHE_RAYS) {
         float2 e = (float2(t % RT_CACHE_VIS_RES, t / RT_CACHE_VIS_RES) + 0.5f) / float(RT_CACHE_VIS_RES) * 2.0f - 1.0f;
         float3 td = nf_oct_decode(e);
@@ -127,7 +149,7 @@ kernel void rt_cache_update(device RTCacheProbe* probes [[buffer(NFBufferIndexPa
         }
         float2 m = wsum > 1e-4f ? sum / wsum : float2(maxVis, maxVis * maxVis);
         float2 prev = float2(vis[t]);
-        vis[t] = half2(same && wsum > 1e-4f ? mix(m, prev, 0.85f) : (same ? prev : m));
+        visOut[t] = half2(same && wsum > 1e-4f ? mix(m, prev, 0.85f) : (same ? prev : m));
     }
 
     if (lane != 0u) return;
@@ -147,5 +169,24 @@ kernel void rt_cache_update(device RTCacheProbe* probes [[buffer(NFBufferIndexPa
     int count = same ? min(oldCount + 1, 255) : 1;
     p.coord = int4(coord, (backFraction > 0.25f ? RT_PROBE_INSIDE : RT_PROBE_VALID)
                           | (farFromSurfaces ? RT_PROBE_FAR_BIT : 0) | (count << 8));
-    probes[index] = p;
+    stagedProbes[local] = p;
+    stagedTarget[local] = index;
+}
+
+// Copies the staged updates of one rt_cache_update dispatch into the cache:
+// one thread per distance-map texel, the first of each probe also copies the SH.
+kernel void rt_cache_commit(device RTCacheProbe* probes [[buffer(NFBufferIndexPass)]],
+                            device half2* visibility [[buffer(NFBufferIndexPass + 3)]],
+                            device const RTCacheProbe* stagedProbes [[buffer(NFBufferIndexPass + 5)]],
+                            device const half2* stagedVisibility [[buffer(NFBufferIndexPass + 6)]],
+                            device const uint* stagedTarget [[buffer(NFBufferIndexPass + 7)]],
+                            constant uint& groupCount [[buffer(NFBufferIndexPass + 8)]],
+                            uint tid [[thread_position_in_grid]]) {
+    uint local = tid / RT_CACHE_VIS_TEXELS;
+    uint t = tid % RT_CACHE_VIS_TEXELS;
+    if (local >= groupCount) return;
+    uint index = stagedTarget[local];
+    if (index == RT_CACHE_NO_TARGET) return;
+    visibility[index * RT_CACHE_VIS_TEXELS + t] = stagedVisibility[local * RT_CACHE_VIS_TEXELS + t];
+    if (t == 0u) probes[index] = stagedProbes[local];
 }

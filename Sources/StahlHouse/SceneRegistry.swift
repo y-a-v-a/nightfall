@@ -9,6 +9,7 @@ let sceneRegistry: [String: () -> SceneProvider] = [
     "rt": { RTTestScene() },
     "post": { PostTestScene() },
     "stahl": { StahlScene() },
+    "stahl-dusk": { StahlDuskScene() },
     "lighting": { LightingTestScene() },
     "forward": { ForwardTestScene() },
 ]

@@ -191,7 +191,7 @@ when the producer is switched off:
 
 | Key | Kind | Producer | Contents |
 |---|---|---|---|
-| `shadowCascades` | depth32Float 2D array | ShadowPass | moon cascades, reverse-Z ortho |
+| `shadowCascades` | depth32Float 2D array | ShadowPass | directional light (sun or moon) cascades, reverse-Z ortho |
 | `shadowAtlas` | depth32Float | ShadowPass | local-light shadow atlas |
 | `shadowData` | buffer, per frame | ShadowPass | `NFShadowData` |
 | `localShadows` | buffer, per frame | ShadowPass | `NFLocalShadow[]`, indexed by `NFAreaLight.shadowIndex` |
@@ -442,8 +442,24 @@ normal) and scenecolor. Clusters, fog and the ray-traced views are drawn into
 - `Post.farExposureOffset/Start/End` adds stops by linear depth after
   exposure (Shulman's double exposure). Per-camera exposure tweaks like this
   come from `SceneProvider.look(forCamera:)`.
+- One directional light lights surfaces and casts the cascaded shadows:
+  `Environment.directionalLight(cameraPosition:)`, the sun while it is
+  brighter at the ground than the moon, otherwise the moon (where the two are
+  close, the light fades out and back in from the new direction). It is in
+  `NFSceneUniforms.directionalLight` / `directionalColor`; deferred, forward,
+  ray-traced hits and the fog's shadowed term use it. `sunIlluminance` is
+  given at the top of the atmosphere; the air dims and reddens it. With no
+  sun the light is exactly the moon, as before. Shader helpers that say
+  "moon" (`nf_eval_moon`, `nf_moon_visibility`) mean this light.
 - TLAS instance masks: `NF_RT_MASK_OPAQUE` (0x01), `NF_RT_MASK_GLASS` (0x02),
-  `NF_RT_MASK_WATER` (0x04). The trace helpers default to `NF_RT_MASK_ALL`.
+  `NF_RT_MASK_WATER` (0x04), `NF_RT_MASK_CUTOUT` (0x08). The trace helpers
+  default to `NF_RT_MASK_ALL`. An instance with an alpha-tested submesh gets
+  only `NF_RT_MASK_CUTOUT`, and its alpha-tested submeshes are non-opaque in
+  the BLAS. The helpers trace everything else with the usual opaque query,
+  then, only when `NFSceneUniforms.flags` has `NF_SCENE_FLAG_CUTOUTS`, run a
+  second query over the cutout instances that keeps a hit only where the
+  base-colour alpha passes the cutoff. A mask with `NF_RT_MASK_OPAQUE` also
+  sees cutouts.
 - `InstanceFlags.rayTracingOnly` (additive): the Stahl hillside is traced as a
   36 k-triangle ground proxy while its 2.8 M-triangle render meshes are
   raster-only.

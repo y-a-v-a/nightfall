@@ -130,11 +130,14 @@ kernel void fog_inject(texture3d<float, access::write> outInject [[texture(0)]],
     float3 Lin = 0.0f;   // phase-weighted incoming radiance (nits)
     if (sigmaT > 1e-8f) {
         bool lit = (fp.grid.w & FogFlagLighting) != 0u;
-        // Moon (and sun) with cascade shadow visibility (tinted by glass).
+        // Moon and sun. The cascades follow whichever of them is the
+        // directional light (NF_SCENE_FLAG_SUN_KEY); that one gets their
+        // shadow visibility (tinted by glass), the other none.
         float3 vis = lit ? fog_moon_visibility(lighting, P) : float3(1.0f);
-        Lin += a.moonGround.rgb * atmo_fog_phase(a, dot(a.moonDir.xyz, dir)) * vis;
+        bool sunKey = (scene.uniforms->flags & NF_SCENE_FLAG_SUN_KEY) != 0u;
+        Lin += a.moonGround.rgb * atmo_fog_phase(a, dot(a.moonDir.xyz, dir)) * (sunKey ? float3(1.0f) : vis);
         if (a.sunE.w > 0.0f) {
-            Lin += a.sunGround.rgb * atmo_fog_phase(a, dot(a.sunDir.xyz, dir)) * vis;
+            Lin += a.sunGround.rgb * atmo_fog_phase(a, dot(a.sunDir.xyz, dir)) * (sunKey ? vis : float3(1.0f));
         }
         // Local lights of this froxel's cluster.
         uint2 range2 = lit ? fog_cluster_lights(lighting, uv, depth) : uint2(0u);

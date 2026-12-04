@@ -9,6 +9,11 @@ extension BufferKey {
     static let rtCacheParams: BufferKey = "rt.cacheParams"
     /// half2 (mean distance, mean squared distance) × 8×8 octahedral texels per probe.
     static let rtCacheVisibility: BufferKey = "rt.cacheVisibility"
+    /// Staging for one update dispatch (IrradianceCache.metal): RTCacheProbe,
+    /// distance-map texels and target probe index per updated probe.
+    static let rtCacheStagedProbes: BufferKey = "rt.cacheStagedProbes"
+    static let rtCacheStagedVisibility: BufferKey = "rt.cacheStagedVisibility"
+    static let rtCacheStagedTarget: BufferKey = "rt.cacheStagedTarget"
 }
 
 extension SceneGPU {
@@ -40,7 +45,13 @@ final class IrradianceCache {
     static let boostPeriods: [UInt32] = [4, 8, 16]
     static let boostHysteresis: Float = 0.4
 
+    /// Most probe updates in one update dispatch (the size of the staging
+    /// buffers). A frame with more (the cold start updates every probe) is
+    /// split into several update + commit pairs.
+    static let maxProbesPerDispatch = 16384
+
     private let updateKernel: ComputeKernel?
+    private let commitKernel: ComputeKernel?
     private var framesUpdated = 0
     private var lightSignature: [Float] = []
     /// Signature when the last change was detected (`settings.gi.ignoreLightFlicker`).
@@ -53,8 +64,9 @@ final class IrradianceCache {
     private weak var probeBuffer: MTLBuffer?
 
     init(context: RenderContext) throws {
-        updateKernel = context.capabilities.supportsRayTracing
-            ? try ComputeKernel(context, file: "IrradianceCache.metal", function: "rt_cache_update") : nil
+        let rt = context.capabilities.supportsRayTracing
+        updateKernel = rt ? try ComputeKernel(context, file: "IrradianceCache.metal", function: "rt_cache_update") : nil
+        commitKernel = rt ? try ComputeKernel(context, file: "IrradianceCache.metal", function: "rt_cache_commit") : nil
     }
 
     static func register(_ resources: FrameResources) throws {
@@ -63,6 +75,10 @@ final class IrradianceCache {
         try resources.register(.rtCacheParams, BufferSpec(length: MemoryLayout<RTCacheParams>.stride, perFrame: true))
         let visibility = 4 * RTConstants.cacheVisibilityTexels * RTConstants.probesPerCascade * RTConstants.cacheCascades
         try resources.register(.rtCacheVisibility, BufferSpec(length: visibility, storage: .shared))
+        let n = maxProbesPerDispatch
+        try resources.register(.rtCacheStagedProbes, BufferSpec(length: MemoryLayout<RTCacheProbe>.stride * n, storage: .private))
+        try resources.register(.rtCacheStagedVisibility, BufferSpec(length: 4 * RTConstants.cacheVisibilityTexels * n, storage: .private))
+        try resources.register(.rtCacheStagedTarget, BufferSpec(length: 4 * n, storage: .private))
     }
 
     static func spacing(cascade: Int) -> Float { baseSpacing * pow(3, Float(cascade)) }
@@ -79,9 +95,12 @@ final class IrradianceCache {
     /// Returns true when the cache holds data that rays may read.
     func update(frame: FrameContext, enabled: Bool) throws -> Bool {
         let r = frame.resources
-        guard enabled, let kernel = updateKernel, frame.scene.hasRayTracing,
+        guard enabled, let kernel = updateKernel, let commit = commitKernel, frame.scene.hasRayTracing,
               let probes = r.bufferIfPresent(.rtCacheProbes), let paramsBuffer = r.bufferIfPresent(.rtCacheParams),
-              let visibility = r.bufferIfPresent(.rtCacheVisibility) else {
+              let visibility = r.bufferIfPresent(.rtCacheVisibility),
+              let stagedProbes = r.bufferIfPresent(.rtCacheStagedProbes),
+              let stagedVisibility = r.bufferIfPresent(.rtCacheStagedVisibility),
+              let stagedTarget = r.bufferIfPresent(.rtCacheStagedTarget) else {
             framesUpdated = 0
             Self.writeDisabled(r)
             return false
@@ -157,13 +176,33 @@ final class IrradianceCache {
         paramsBuffer.contents().storeBytes(of: p, as: RTCacheParams.self)
 
         let sky = r.textureIfPresent(.skyViewLUT) ?? r.texture(.debug)
-        try kernel.dispatch(frame, width: Int(first) * RTConstants.cacheRays, label: "updateCache") { enc in
-            enc.setBuffer(probes, offset: 0, index: NFBufferIndex.pass)
-            enc.setBuffer(paramsBuffer, offset: 0, index: NFBufferIndex.pass + 1)
-            enc.setValue(u, index: NFBufferIndex.pass + 2)
-            enc.setBuffer(visibility, offset: 0, index: NFBufferIndex.pass + 3)
-            enc.setBuffer(lighting ?? paramsBuffer, offset: 0, index: NFBufferIndex.pass + 4)
-            enc.setTexture(sky, index: 0)
+        // Update (reads the cache, writes staging), then commit (staging into the
+        // cache), in chunks of at most maxProbesPerDispatch probes. Separate
+        // encoders: Metal orders them, so each update sees the previous commit.
+        var offset: UInt32 = 0
+        while offset < first {
+            let groups = min(first - offset, UInt32(Self.maxProbesPerDispatch))
+            try kernel.dispatch(frame, width: Int(groups) * RTConstants.cacheRays, label: "updateCache") { enc in
+                enc.setBuffer(probes, offset: 0, index: NFBufferIndex.pass)
+                enc.setBuffer(paramsBuffer, offset: 0, index: NFBufferIndex.pass + 1)
+                enc.setValue(u, index: NFBufferIndex.pass + 2)
+                enc.setBuffer(visibility, offset: 0, index: NFBufferIndex.pass + 3)
+                enc.setBuffer(lighting ?? paramsBuffer, offset: 0, index: NFBufferIndex.pass + 4)
+                enc.setBuffer(stagedProbes, offset: 0, index: NFBufferIndex.pass + 5)
+                enc.setBuffer(stagedVisibility, offset: 0, index: NFBufferIndex.pass + 6)
+                enc.setBuffer(stagedTarget, offset: 0, index: NFBufferIndex.pass + 7)
+                enc.setValue(offset, index: NFBufferIndex.pass + 8)
+                enc.setTexture(sky, index: 0)
+            }
+            try commit.dispatch(frame, width: Int(groups) * RTConstants.cacheVisibilityTexels, label: "commitCache") { enc in
+                enc.setBuffer(probes, offset: 0, index: NFBufferIndex.pass)
+                enc.setBuffer(visibility, offset: 0, index: NFBufferIndex.pass + 3)
+                enc.setBuffer(stagedProbes, offset: 0, index: NFBufferIndex.pass + 5)
+                enc.setBuffer(stagedVisibility, offset: 0, index: NFBufferIndex.pass + 6)
+                enc.setBuffer(stagedTarget, offset: 0, index: NFBufferIndex.pass + 7)
+                enc.setValue(groups, index: NFBufferIndex.pass + 8)
+            }
+            offset += groups
         }
         framesUpdated += 1
         return true
@@ -179,6 +218,8 @@ final class IrradianceCache {
         }
         let m = scene.environment.moon
         v += [m.illuminance, m.direction.x, m.direction.y, m.direction.z]
+        let sun = scene.environment.sunDirection
+        v += [scene.environment.sunIlluminance, sun.x, sun.y, sun.z]
         v += [scene.environment.ambient.x, scene.environment.ambient.y, scene.environment.ambient.z]
         return v
     }

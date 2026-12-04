@@ -16,6 +16,18 @@
 //   average direction. Cells are parameterised like the shader looks them up:
 //   u = perceptual roughness (alpha = u^2), v = sqrt(1 - cos(theta_v)).
 //
+//   Phase 3 (our addition): the cubic error is dominated by the peak, and the
+//   fixed frame puts all of the LTC's light in the hemisphere around the
+//   BRDF's average direction. At grazing views that hemisphere leaves out
+//   light near the normal and behind the view (the BRDF's tail), so area
+//   lights there came out 15-30 % too dark. Each cell is refitted over four
+//   parameters (m11, m22, m13 and the frame's angle from the normal) to a sum
+//   of two errors, each relative to the phase 2 fit: the error of the
+//   integral over 288 spherical caps (96 directions x 3 sizes, each error
+//   divided by brdf + cosine/2, so dim tails and bright peaks both count)
+//   plus the cubic error (so the peak stays sharp). The table format does
+//   not change: the inverse matrix still has four non-zero entries.
+//
 // Outputs, 64 x 64 RGBA float each:
 //   matrix:    inverse(M) / inverse(M)[1][1]  stored as (m00, m02, m20, m22)
 //              in column-major [column][row] order, so the shader rebuilds
@@ -161,10 +173,10 @@ func averageTerms(_ V: V3, _ alpha: Double) -> (norm: Double, fresnel: Double, d
     return (norm / n, fresnel / n, simd_normalize(dir))
 }
 
-// MARK: - Nelder-Mead (3 parameters)
+// MARK: - Nelder-Mead
 
 func nelderMead(start: [Double], delta: Double, tolerance: Double, maxIterations: Int, _ f: ([Double]) -> Double) -> [Double] {
-    let dim = 3
+    let dim = start.count
     var s = [[Double]](repeating: start, count: dim + 1)
     for i in 1...dim { s[i][i - 1] += delta }
     var fv = s.map(f)
@@ -284,6 +296,108 @@ DispatchQueue.concurrentPerform(iterations: N) { a in
     lock.unlock()
 }
 print(String(format: "fitted %d cells in %.1f s", N * N, Date().timeIntervalSince(startTime)))
+
+// MARK: - Phase 3: refit against integrals over spherical caps
+
+/// A cap on the sphere: its octagon (about the same solid angle, for the LTC
+/// side), the BRDF integral over it and its cosine form factor (what a white
+/// diffuse surface gets from it).
+struct Cap { var octagon: [V3]; var brdf: Double; var cosine: Double }
+
+func makeCaps(_ V: V3, _ alpha: Double) -> [Cap] {
+    var caps: [Cap] = []
+    let count = 96
+    let radii = [max(0.6 * alpha, 0.02), 0.2, 0.45]
+    for k in 0..<count {
+        // Fibonacci directions over the upper hemisphere (z from 0.05 to 1).
+        let z = 0.05 + 0.95 * (Double(k) + 0.5) / Double(count)
+        let r = (1 - z * z).squareRoot(), phi = Double(k) * 2.399963229728653
+        let d = V3(r * cos(phi), r * sin(phi), z)
+        let t1 = simd_normalize(simd_cross(d, abs(d.z) > 0.99 ? V3(1, 0, 0) : V3(0, 0, 1))), t2 = simd_cross(d, t1)
+        for rho in radii {
+            // Octagon on the tangent plane at distance 1 with about the cap's solid angle.
+            let tr = tan(rho) * 1.05390
+            var oct: [V3] = []
+            for i in 0..<8 { let a = Double(i) * .pi / 4; oct.append(d + (t1 * cos(a) + t2 * sin(a)) * tr) }
+            // BRDF and cosine integrals over the cap (uniform in solid angle).
+            let n = 20
+            let omega = 2 * Double.pi * (1 - cos(rho))
+            var b = 0.0, c = 0.0
+            for j in 0..<n { for i in 0..<n {
+                let ct = 1 - (1 - cos(rho)) * (Double(j) + 0.5) / Double(n)
+                let st = (1 - ct * ct).squareRoot(), ph = 2 * Double.pi * (Double(i) + 0.5) / Double(n)
+                let L = d * ct + (t1 * cos(ph) + t2 * sin(ph)) * st
+                if L.z <= 0 { continue }
+                b += evalBRDF(V, L, alpha).value
+                c += L.z / Double.pi
+            } }
+            caps.append(Cap(octagon: oct, brdf: b * omega / Double(n * n), cosine: c * omega / Double(n * n)))
+        }
+    }
+    return caps
+}
+
+func capError(_ ltc: LTC, _ caps: [Cap]) -> Double {
+    var e = 0.0
+    for c in caps {
+        let l = ltc.magnitude * polygonFormFactor(c.octagon.map { ltc.invM * $0 })
+        let r = (l - c.brdf) / (c.brdf + 0.5 * c.cosine + 1e-6)
+        e += r * r
+    }
+    return e
+}
+
+do {
+    let t3 = Date()
+    let capIterations = Int(ProcessInfo.processInfo.environment["LTC_CAP_ITERATIONS"] ?? "") ?? 300
+    let fitted = cells
+    DispatchQueue.concurrentPerform(iterations: N) { a in
+        // The mirror row (a = 0, alpha = 1e-5) keeps its phase 2 fit: no cap is
+        // small enough to see a lobe that narrow, and the cubic error is not
+        // reliable there at 32 x 32 samples (it swings by 10 orders of magnitude).
+        if a == 0 { return }
+        var row: [(Int, Cell)] = []
+        var previous: [Double]? = nil
+        for t in 0..<N {
+            let (V, alpha) = viewAndAlpha(a: a, t: t)
+            let caps = makeCaps(V, alpha)
+            var ltc = fitted[a + t * N].ltc
+            let base = ltc
+            // Parameters: m11, m22, m13 and the frame's angle from the normal (in the xz plane).
+            func apply(_ p: [Double], _ l: inout LTC) {
+                l.m11 = max(p[0], 1e-7); l.m22 = max(p[1], 1e-7); l.m13 = p[2]
+                l.Z = V3(sin(p[3]), 0, cos(p[3])); l.X = V3(l.Z.z, 0, -l.Z.x); l.Y = V3(0, 1, 0)
+                l.update()
+            }
+            let own = [base.m11, base.m22, base.m13, atan2(base.Z.x, base.Z.z)]
+            var phase2 = base
+            apply(own, &phase2)
+            let cap0 = max(capError(phase2, caps), 1e-12), cubic0 = max(computeError(phase2, V, alpha), 1e-30)
+            // Start from the previous view angle's result or this cell's phase 2
+            // fit, whichever matches the caps better.
+            var start = own
+            if let p = previous {
+                var warm = base
+                apply(p, &warm)
+                if capError(warm, caps) <= capError(phase2, caps) { start = p }
+            }
+            func objective(_ p: [Double]) -> Double {
+                var l = base
+                apply(p, &l)
+                return capError(l, caps) / cap0 + computeError(l, V, alpha) / cubic0
+            }
+            var best = nelderMead(start: start, delta: 0.05, tolerance: 1e-6, maxIterations: capIterations, objective)
+            best = nelderMead(start: best, delta: 0.02, tolerance: 1e-6, maxIterations: capIterations, objective)
+            apply(best, &ltc)
+            previous = best
+            row.append((a + t * N, Cell(M: ltc.M, magnitude: ltc.magnitude, fresnel: ltc.fresnel, ltc: ltc)))
+        }
+        lock.lock()
+        for (i, c) in row { cells[i] = c }
+        lock.unlock()
+    }
+    print(String(format: "cap refinement in %.1f s", Date().timeIntervalSince(t3)))
+}
 
 // MARK: - Horizon-clipped sphere table
 

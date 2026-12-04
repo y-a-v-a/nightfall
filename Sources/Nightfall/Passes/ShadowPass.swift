@@ -501,7 +501,7 @@ public final class ShadowPass: RenderPass {
         return simd_length_squared(q - c) <= r * r
     }
 
-    // MARK: - Moon cascades
+    // MARK: - Directional light cascades (sun or moon, Environment.directionalLight)
 
     /// What one cascade slice currently holds.
     private struct CascadeRecord {
@@ -528,10 +528,10 @@ public final class ShadowPass: RenderPass {
 
     private func renderCascades(_ frame: FrameContext, casters: [Caster], changes: Changes) throws {
         let s = frame.settings.shadows
-        let env = frame.sceneModel.environment
+        let light = frame.sceneModel.environment.directionalLight(cameraPosition: frame.uniforms.cameraPosition.xyz)
         let count = min(max(s.cascadeCount, 1), NFConstants.maxShadowCascades)
         var data = NFShadowData()
-        guard env.moon.illuminance > 0 else {
+        guard light.illuminance > 0 else {
             frame.buffer(.shadowData).contents().storeBytes(of: data, as: NFShadowData.self)
             return
         }
@@ -540,7 +540,7 @@ public final class ShadowPass: RenderPass {
         let u = frame.uniforms
         let fitted = CascadeFitting.fit(cameraView: u.view, tanHalfFovY: u.tanHalfFovY, aspect: u.aspect, near: u.nearPlane,
                                         maxDistance: s.maxDistance, count: count, resolution: s.cascadeResolution,
-                                        towardsLight: env.moon.direction, casterBounds: casterBounds,
+                                        towardsLight: light.direction, casterBounds: casterBounds,
                                         snapFraction: cascadeSnapFraction)
         if cascadeRecords.count != count { cascadeRecords = Array(repeating: nil, count: count) }
         let depth = frame.texture(.shadowCascades)
@@ -666,7 +666,7 @@ public final class ShadowPass: RenderPass {
         data.cascadeTexelWorldSize = texels
         // params.z is the normal bias in metres for cascade 0 (Shadows.h scales it
         // by each cascade's texel size).
-        data.params = SIMD4(env.moon.angularRadius, cascadeDepthBias, cascadeNormalBias * texels[0], 1)
+        data.params = SIMD4(light.angularRadius, cascadeDepthBias, cascadeNormalBias * texels[0], 1)
         data.cascadeCount = UInt32(published.count)
         frame.buffer(.shadowData).contents().storeBytes(of: data, as: NFShadowData.self)
     }

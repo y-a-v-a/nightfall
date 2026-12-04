@@ -274,9 +274,9 @@ final class LightingTests: XCTestCase {
         // standards:
         //  - in the highlight, against the reference specular itself;
         //  - in the lobe's tail, against the pixel's total light (diffuse +
-        //    specular). A single fitted LTC lobe underestimates GGX's tail at
-        //    low viewing angles (the CPU fit check in Tools/LTCFit shows the
-        //    same, so it is the fit, not the shader); it is what the eye sees.
+        //    specular), which is what the eye sees. One LTC lobe cannot follow
+        //    GGX's tail exactly at low viewing angles; the error comes from the
+        //    fit (Tools/LTCFit reproduces these cases on the CPU), not the shader.
         var worstDiffuse: Float = 0, worstHighlight: Float = 0, worstTail: Float = 0
         for (r, (c, label)) in zip(results, zip(cases, labels)) {
             let ed = abs(r.ltcDiffuse - r.referenceDiffuse) / max(r.referenceDiffuse, 1e-3)
@@ -286,18 +286,17 @@ final class LightingTests: XCTestCase {
             if isHighlight(c.point) {
                 let es = ds / max(r.referenceSpecular, 1e-3)
                 worstHighlight = max(worstHighlight, es)
-                // A small light inside a sharp lobe samples the very peak of the
-                // fitted lobe, which is about 21 % low there (roughness 0.25,
-                // this view angle). That is the fit (Tools/LTCFit), not the
-                // shader's small-light shortcut, which does not apply at this
-                // roughness.
-                let limit: Float = label.hasPrefix("small") ? 0.25 : 0.20
-                XCTAssertLessThan(es, limit, "highlight \(label): LTC \(r.ltcSpecular) vs reference \(r.referenceSpecular)")
+                // Measured at up to 16 %: a small light inside a sharp lobe
+                // (roughness 0.25) samples the very peak of the fitted lobe,
+                // which is a little low there. Before the phase 3 refit in
+                // Tools/LTCFit this was 22 %.
+                XCTAssertLessThan(es, 0.18, "highlight \(label): LTC \(r.ltcSpecular) vs reference \(r.referenceSpecular)")
             } else {
                 let es = ds / max(r.referenceSpecular + r.referenceDiffuse, 1e-3)
                 worstTail = max(worstTail, es)
-                // Measured at up to 15% (roughness 0.5, about 70 degrees from the normal).
-                XCTAssertLessThan(es, 0.20, "specular tail \(label): LTC \(r.ltcSpecular) vs reference \(r.referenceSpecular)")
+                // Measured at up to 11.5 % (roughness 0.5, about 65 degrees from
+                // the normal). Before the phase 3 refit in Tools/LTCFit: 16 %.
+                XCTAssertLessThan(es, 0.13, "specular tail \(label): LTC \(r.ltcSpecular) vs reference \(r.referenceSpecular)")
             }
         }
         print(String(format: "LTC vs Monte Carlo over %d cases: worst diffuse error %.1f%%, highlight %.1f%%, tail (of total light) %.1f%%",

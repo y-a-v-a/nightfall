@@ -62,16 +62,26 @@ enum AtmosphereModel {
                time: frame.uniforms.time, frameIndex: frame.frameIndex, settings: frame.settings)
     }
 
-    static func params(environment env: Environment, cameraPosition cam: SIMD3<Float>, time: Float,
-                       frameIndex: Int, settings: RenderSettings) -> AtmosphereParams {
+    /// The sun's colour outside the atmosphere and its angular radius (radians).
+    static let sunColor = SIMD3<Float>(1, 0.98, 0.95)
+    static let sunAngularRadius: Float = 0.00465
+
+    /// Just the fields that describe the air (enough for `transmittance`).
+    static func airParams(_ atm: Environment.Atmosphere) -> AtmosphereParams {
         var p = AtmosphereParams()
-        let atm = env.atmosphere
         p.rayleigh = SIMD4(rayleighScattering * atm.rayleighScale, rayleighScaleHeight)
         p.mie = SIMD4(SIMD3(repeating: mieScattering * atm.mieScale), mieScaleHeight)
         p.mieExtinction = SIMD4(SIMD3(repeating: mieExtinction * atm.mieScale), mieG)
         p.ozone = SIMD4(ozoneAbsorption * atm.ozoneScale, ozonePeak)
         let ground = atm.planetRadius / 1000
         p.planet = SIMD4(ground, ground + max(atm.thickness, 1000) / 1000, atm.worldOriginAltitude / 1000, ozoneHalfWidth)
+        return p
+    }
+
+    static func params(environment env: Environment, cameraPosition cam: SIMD3<Float>, time: Float,
+                       frameIndex: Int, settings: RenderSettings) -> AtmosphereParams {
+        var p = airParams(env.atmosphere)
+        let atm = env.atmosphere
         let cameraAltitudeKm = cam.y / 1000 + p.planet.z
         p.camera = SIMD4(cam, cameraAltitudeKm)
 
@@ -94,14 +104,13 @@ enum AtmosphereModel {
         let solidAngle = 2 * Float.pi * (1 - cos(p.moonDir.w))
         p.moonDisc = SIMD4(axis, 1 / max(solidAngle * moonMeanShade(phaseAngle: phaseAngle), 1e-9))
 
-        // Sun.
+        // Sun. The content gives the illuminance at the top of the atmosphere;
+        // the air dims and reddens it on the way down.
         let sunDir = simd_normalize(env.sunDirection)
         let sunOn = env.sunIlluminance > 0
-        let sunT = max(transmittance(p, altitudeKm: cameraAltitudeKm, direction: sunDir), 0.05)
-        let sunGround = SIMD3<Float>(1, 0.98, 0.95) * env.sunIlluminance
-        p.sunDir = SIMD4(sunDir, 0.00465)
-        p.sunE = SIMD4(sunGround / sunT, sunOn ? 1 : 0)
-        p.sunGround = SIMD4(sunGround, 0)
+        p.sunDir = SIMD4(sunDir, sunAngularRadius)
+        p.sunE = SIMD4(sunColor * max(env.sunIlluminance, 0), sunOn ? 1 : 0)
+        p.sunGround = SIMD4(sunGround(env, p, altitudeKm: cameraAltitudeKm), 0)
 
         // City emission.
         let bmin = env.cityEmissionBoundsMin, bmax = env.cityEmissionBoundsMax
@@ -136,17 +145,64 @@ enum AtmosphereModel {
         return p
     }
 
+    /// Sun illuminance at the ground (rgb lux) seen from `altitudeKm`. The air
+    /// dims and reddens the top-of-atmosphere value; the light then fades out
+    /// as the sun's disc sinks below the horizon. Continuous: the air is
+    /// measured no lower than the horizon, so nothing jumps while the disc sets.
+    static func sunGround(_ env: Environment, _ p: AtmosphereParams, altitudeKm: Float) -> SIMD3<Float> {
+        guard env.sunIlluminance > 0 else { return .zero }
+        let dir = simd_normalize(env.sunDirection)
+        let towardsHorizon = simd_normalize(SIMD3(dir.x, max(dir.y, 0) + 1e-6, dir.z))
+        let air = transmittanceRGB(p, altitudeKm: altitudeKm, direction: towardsHorizon)
+        let s = sin(sunAngularRadius)
+        let x = simd_clamp((dir.y + s) / (2 * s), 0, 1)
+        let discAbove = x * x * (3 - 2 * x)
+        return sunColor * env.sunIlluminance * air * discAbove
+    }
+
+    /// The one directional light that lights surfaces and casts the cascaded
+    /// shadows (see `Environment.DirectionalLight`): the brighter of sun and
+    /// moon at the ground. When both are close, the winner is dimmed by the
+    /// loser's share, so the light fades out and back in from the new
+    /// direction instead of jumping. With no sun it is exactly the moon.
+    static func directionalLight(environment env: Environment, cameraPosition: SIMD3<Float>) -> Environment.DirectionalLight {
+        let moon = env.moon
+        var light = Environment.DirectionalLight(source: moon.illuminance > 0 ? .moon : .none,
+                                                 direction: simd_normalize(moon.direction), color: moon.color,
+                                                 illuminance: max(moon.illuminance, 0), angularRadius: moon.angularRadius)
+        guard env.sunIlluminance > 0 else { return light }
+        let p = airParams(env.atmosphere)
+        let sun = sunGround(env, p, altitudeKm: cameraPosition.y / 1000 + p.planet.z)
+        let sunLum = luminance(sun)
+        guard sunLum > 0 else { return light }
+        let moonLum = luminance(moon.color) * light.illuminance
+        if sunLum >= moonLum {
+            light = Environment.DirectionalLight(source: .sun, direction: simd_normalize(env.sunDirection), color: sun / sunLum,
+                                                 illuminance: sunLum - moonLum, angularRadius: sunAngularRadius)
+        } else {
+            light.illuminance *= 1 - sunLum / moonLum
+        }
+        return light
+    }
+
+    static func luminance(_ c: SIMD3<Float>) -> Float { simd_dot(c, SIMD3(0.2126, 0.7152, 0.0722)) }
+
     /// Transmittance of the atmosphere from `altitudeKm` towards `direction`
     /// (Rayleigh + Mie + ozone, numerically integrated; CPU twin of the LUT).
     static func transmittance(_ p: AtmosphereParams, altitudeKm: Float, direction: SIMD3<Float>) -> Float {
+        luminance(transmittanceRGB(p, altitudeKm: altitudeKm, direction: direction))
+    }
+
+    /// The same per colour channel.
+    static func transmittanceRGB(_ p: AtmosphereParams, altitudeKm: Float, direction: SIMD3<Float>) -> SIMD3<Float> {
         let r = p.planet.x + max(altitudeKm, 0.0005)
         let mu = direction.y
         let top = p.planet.y
         let disc = r * r * (mu * mu - 1) + top * top
-        guard disc >= 0 else { return 0 }
+        guard disc >= 0 else { return .zero }
         // Below the horizon the path hits the ground.
         let groundDisc = r * r * (mu * mu - 1) + p.planet.x * p.planet.x
-        if mu < 0 && groundDisc >= 0 { return 0 }
+        if mu < 0 && groundDisc >= 0 { return .zero }
         let tTop = -r * mu + sqrt(disc)
         let steps = 64
         let dt = tTop / Float(steps)
@@ -160,8 +216,7 @@ enum AtmosphereModel {
             let ext = p.rayleigh.xyz * dR + p.mieExtinction.xyz * dM + p.ozone.xyz * dO
             tau += ext * dt
         }
-        let t = SIMD3<Float>(exp(-tau.x), exp(-tau.y), exp(-tau.z))
-        return simd_dot(t, SIMD3(0.2126, 0.7152, 0.0722))
+        return SIMD3<Float>(exp(-tau.x), exp(-tau.y), exp(-tau.z))
     }
 
     /// Mean of the moon disc's shading function over the disc (matches

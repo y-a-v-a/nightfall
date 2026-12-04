@@ -76,6 +76,9 @@ public final class SceneGPU {
     /// overrides turn glass into opaque (or the reverse) needs `.opaque` or
     /// `.nonOpaque` so ray queries treat it like its shading does.
     let instanceOpacityOptions: [MTLAccelerationStructureInstanceOptions]
+    /// Some ray-traced instance has alpha-tested submeshes (`NF_SCENE_FLAG_CUTOUTS`):
+    /// the trace helpers then run their second, alpha-testing query.
+    public let hasCutouts: Bool
     public let distantLightTiles: [NFDistantLightTile]
     public let distantLightCount: Int
     public let waterSurfaceCount: Int
@@ -185,6 +188,9 @@ public final class SceneGPU {
             for k in 0..<lod0.submeshCount where submeshes[lod0.firstSubmesh + k].indexCount > 0 {
                 mask |= Self.rayMask(gpuMaterials[Int(instanceMaterials[Int(offsets[i]) + k])])
             }
+            // Cutout instances carry only their own bit: the fast queries mask
+            // them out and a second query alpha-tests them (RayTracing.h).
+            if mask & NFConstants.rtMaskCutout != 0 { return NFConstants.rtMaskCutout }
             return mask == 0 ? NFConstants.rtMaskOpaque : mask
         }
         instanceOpacityOptions = scene.instances.indices.map { i in
@@ -192,9 +198,9 @@ public final class SceneGPU {
             var mismatch = false, allOpaque = true, allClear = true
             for k in 0..<lod0.submeshCount where submeshes[lod0.firstSubmesh + k].indexCount > 0 {
                 let own = Int(submeshes[lod0.firstSubmesh + k].materialIndex)
-                let ownOpaque = own >= gpuMaterials.count || gpuMaterials[own].alphaMode != AlphaMode.blend.rawValue
+                let ownOpaque = own >= gpuMaterials.count || Self.isOpaqueForRays(gpuMaterials[own])
                 let resolved = gpuMaterials[Int(instanceMaterials[Int(offsets[i]) + k])]
-                let opaque = resolved.alphaMode != AlphaMode.blend.rawValue
+                let opaque = Self.isOpaqueForRays(resolved)
                 mismatch = mismatch || opaque != ownOpaque
                 allOpaque = allOpaque && opaque
                 allClear = allClear && !opaque
@@ -208,6 +214,11 @@ public final class SceneGPU {
             return []
         }
         instanceMaterialBuffer = try context.makeBuffer(array: instanceMaterials, label: "Scene.instanceMaterials")
+        let masks = instanceRayMasks, excluded = diagnostics.rayTracingExcludedPrefixes
+        hasCutouts = scene.instances.indices.contains { i in
+            masks[i] == NFConstants.rtMaskCutout && scene.instances[i].flags.contains(.rayTraced)
+                && !excluded.contains { scene.instances[i].name.hasPrefix($0) }
+        }
 
         // Textures.
         textures = try Self.uploadTextures(scene.textures, context: context)
@@ -260,8 +271,9 @@ public final class SceneGPU {
     /// Uploads per-frame data for `slot` and refits the TLAS. Called by SceneUpdatePass.
     /// `fogRange` is the froxel range (`settings.volumetrics.froxelRange`), stored in
     /// `NFSceneUniforms.fogAlbedo.w` for passes that apply the fog (Fog.h).
+    /// `cameraPosition` picks the directional light (`Environment.directionalLight`).
     public func update(scene: Scene, slot: Int, time: Float, fogRange: Float = 160,
-                       commandBuffer: MTLCommandBuffer) throws {
+                       cameraPosition: SIMD3<Float> = .zero, commandBuffer: MTLCommandBuffer) throws {
         frameSlot = slot
         guard scene.instances.count == instanceCount else {
             throw NightfallError.invalidScene("instance count changed from \(instanceCount) to \(scene.instances.count) without a re-upload")
@@ -328,7 +340,8 @@ public final class SceneGPU {
         for (i, l) in scene.areaLights.enumerated() { lights[i] = l.gpu }
 
         // Scene uniforms.
-        var u = scene.environment.uniforms(time: time, fogRange: fogRange)
+        let light = scene.environment.directionalLight(cameraPosition: cameraPosition)
+        var u = scene.environment.uniforms(time: time, fogRange: fogRange, light: light)
         u.areaLightCount = UInt32(areaLightCount)
         u.distantLightCount = UInt32(distantLightCount)
         u.distantLightTileCount = UInt32(distantLightTiles.count)
@@ -336,7 +349,8 @@ public final class SceneGPU {
         u.materialCount = UInt32(materials.count)
         u.waterSurfaceCount = UInt32(waterSurfaceCount)
         u.textureCount = UInt32(textures.count)
-        u.flags = hasRayTracing ? 1 : 0
+        // NF_SCENE_FLAG_RAY_TRACING, NF_SCENE_FLAG_CUTOUTS, NF_SCENE_FLAG_SUN_KEY
+        u.flags = (hasRayTracing ? 1 : 0) | (hasRayTracing && hasCutouts ? 2 : 0) | (light.source == .sun ? 4 : 0)
         uniformBuffers[slot].contents().storeBytes(of: u, as: NFSceneUniforms.self)
 
         // Argument buffer.
@@ -473,11 +487,19 @@ public final class SceneGPU {
         for r in rows { log(String(format: "  %9d  %5.1f%%  %@", r.tris, 100 * Double(r.tris) / Double(max(total, 1)), r.name)) }
     }
 
-    /// `NF_RT_MASK_*` bit for a material: glass (alpha blend), water (shading model), else opaque.
+    /// `NF_RT_MASK_*` bit for a material: glass (alpha blend), cutout (alpha
+    /// tested), water (shading model), else opaque.
     static func rayMask(_ m: NFMaterial) -> UInt32 {
         if m.alphaMode == AlphaMode.blend.rawValue { return NFConstants.rtMaskGlass }
+        if m.alphaMode == AlphaMode.mask.rawValue { return NFConstants.rtMaskCutout }
         if m.shadingModel == ShadingModel.water.rawValue { return NFConstants.rtMaskWater }
         return NFConstants.rtMaskOpaque
+    }
+
+    /// Opaque BLAS geometry: everything but glass (alpha blend) and cutouts
+    /// (alpha tested), which ray queries must see as candidates.
+    static func isOpaqueForRays(_ m: NFMaterial) -> Bool {
+        m.alphaMode != AlphaMode.blend.rawValue && m.alphaMode != AlphaMode.mask.rawValue
     }
 
     static func instanceDescriptor(_ inst: Instance, blasIndex: Int?, mask: UInt32 = NFConstants.rtMaskOpaque,
@@ -490,8 +512,8 @@ public final class SceneGPU {
             MTLPackedFloat3Make(m.columns.1.x, m.columns.1.y, m.columns.1.z),
             MTLPackedFloat3Make(m.columns.2.x, m.columns.2.y, m.columns.2.z),
             MTLPackedFloat3Make(m.columns.3.x, m.columns.3.y, m.columns.3.z)))
-        // Glass geometry is marked non-opaque in the BLAS, so ray queries can
-        // cull it (opacity_cull_mode::non_opaque). Only instances whose material
+        // Glass and alpha-tested geometry is marked non-opaque in the BLAS, so
+        // ray queries can cull or test it. Only instances whose material
         // overrides change that get an override (`instanceOpacityOptions`).
         // Queries that use force_opacity(opaque) still see everything as before.
         // The instance mask (NF_RT_MASK_*) selects by kind; see RayTracing.h.
@@ -522,9 +544,10 @@ public final class SceneGPU {
                 g.indexBufferOffset = Int(s.indexOffset) * 4
                 g.indexType = .uint32
                 g.triangleCount = Int(s.indexCount) / 3
-                // Blend (glass) materials are non-opaque so rays can skip them cheaply.
+                // Blend (glass) materials are non-opaque so rays can skip them
+                // cheaply; alpha-tested ones so the cutout query can test them.
                 let mat = Int(s.materialIndex)
-                g.opaque = mat >= materials.count || materials[mat].alphaMode != AlphaMode.blend.rawValue
+                g.opaque = mat >= materials.count || Self.isOpaqueForRays(materials[mat])
                 geometries.append(g)
             }
             // Keep geometry indices equal to submesh indices: empty submeshes still get a slot.
