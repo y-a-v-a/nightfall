@@ -233,7 +233,9 @@ public final class SceneGPU {
     public func update(scene: Scene, slot: Int, time: Float, fogRange: Float = 160,
                        commandBuffer: MTLCommandBuffer) throws {
         frameSlot = slot
-        precondition(scene.instances.count == instanceCount, "Scene instance count changed without a re-upload")
+        guard scene.instances.count == instanceCount else {
+            throw NightfallError.invalidScene("instance count changed from \(instanceCount) to \(scene.instances.count) without a re-upload")
+        }
 
         // Instances.
         let full = slotNeedsFullWrite[slot] || firstFrame
@@ -245,6 +247,9 @@ public final class SceneGPU {
             let inst = scene.instances[i]
             let isStatic = inst.flags.contains(.isStatic)
             if isStatic && !full { continue }
+            guard meshes.indices.contains(inst.mesh.index) else {
+                throw NightfallError.invalidScene("instance \(i) now uses mesh \(inst.mesh.index); call markStructureChanged() after changing an instance's mesh")
+            }
             let mesh = meshes[inst.mesh.index]
             let prev = firstFrame ? inst.transform : lastTransforms[i]
             if !isStatic {
@@ -275,11 +280,13 @@ public final class SceneGPU {
         if let tlas = accelerationStructure, let desc = tlasDescriptor, let scratch = refitScratch,
            hasDynamicInstances, anyDynamicMoved || full {
             desc.instanceDescriptorBuffer = instanceDescriptorBuffers[slot]
-            if let encoder = commandBuffer.makeAccelerationStructureCommandEncoder() {
-                encoder.label = "SceneUpdate.refitTLAS"
-                encoder.refit(sourceAccelerationStructure: tlas, descriptor: desc, destinationAccelerationStructure: nil, scratchBuffer: scratch, scratchBufferOffset: 0)
-                encoder.endEncoding()
+            // Skipping the refit would leave rays hitting last frame's transforms.
+            guard let encoder = commandBuffer.makeAccelerationStructureCommandEncoder() else {
+                throw NightfallError.resourceCreationFailed("acceleration structure encoder for the TLAS refit")
             }
+            encoder.label = "SceneUpdate.refitTLAS"
+            encoder.refit(sourceAccelerationStructure: tlas, descriptor: desc, destinationAccelerationStructure: nil, scratchBuffer: scratch, scratchBufferOffset: 0)
+            encoder.endEncoding()
         }
 
         // Area lights.

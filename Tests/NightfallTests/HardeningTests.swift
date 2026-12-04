@@ -147,6 +147,22 @@ final class SceneValidationTests: XCTestCase {
         let target = try ImageExport.makeTarget(context: context, width: 16, height: 16)
         XCTAssertThrowsError(try renderer.render(scene: scene, camera: Camera(), to: target))
     }
+
+    /// Pointing an instance at another mesh after upload without
+    /// `markStructureChanged()` is an error from `render`, not a trap.
+    func testChangingAnInstanceMeshWithoutReuploadThrows() throws {
+        let context = try RenderContext()
+        let renderer = try Renderer(context: context, settings: .low)
+        let (scene, _, mesh) = makeScene()
+        scene.addInstance(of: mesh, flags: [.visible, .castsShadow, .rayTraced])
+        let target = try ImageExport.makeTarget(context: context, width: 16, height: 16)
+        try renderer.render(scene: scene, camera: Camera(), to: target)
+        scene.instances[0].mesh = MeshID(42)
+        XCTAssertThrowsError(try renderer.render(scene: scene, camera: Camera(), to: target))
+        scene.instances[0].mesh = mesh
+        try renderer.render(scene: scene, camera: Camera(), to: target)
+        renderer.waitUntilIdle()
+    }
 }
 
 /// Caches of scene content (irradiance cache, city light pyramid, distant
