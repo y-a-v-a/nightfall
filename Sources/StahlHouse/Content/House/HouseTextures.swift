@@ -29,7 +29,7 @@ enum HouseTextures {
             // Joints: 8 mm saw cuts (one texel ≈ 6 mm), slightly dirty.
             let dj = min(lineDistance(u, 2), lineDistance(v, 2)) * 6.096
             if dj < 0.004 { k *= 0.45 } else if dj < 0.012 { k *= 0.85 + 0.15 * (dj - 0.004) / 0.008 }
-            let base = SIMD3<Float>(0.50, 0.48, 0.445)
+            let base = SIMD3<Float>(0.40, 0.385, 0.355)
             return SIMD4(base * k, 1)
         }
     }
@@ -43,13 +43,35 @@ enum HouseTextures {
         }
     }
 
-    /// Interior floor: sealed mid-dark grey concrete slab, waxed (darker, smoother).
+    /// Interior floor: sealed and waxed warm-grey concrete slab (the texture repeats every 3 m),
+    /// cloudy trowel variation and faint traffic wear.
     static func floorAlbedo() -> TextureAsset {
-        TextureGen.color(name: "house.floor.albedo", width: 512) { u, v in
+        TextureGen.color(name: "house.floor.albedo", width: 1024) { u, v in
             let n = Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 5, seed: 111)
             let m = Noise.tileableFBM(u * 40, v * 40, period: 40, octaves: 2, seed: 112)
-            let k: Float = 0.85 + 0.25 * (n - 0.5) + 0.08 * (m - 0.5)
-            return SIMD4(SIMD3<Float>(0.105, 0.102, 0.098) * k, 1)
+            let speck = Noise.tileable(u * 300, v * 300, period: 300, seed: 113)
+            var k: Float = 0.86 + 0.26 * (n - 0.5) + 0.08 * (m - 0.5)
+            if speck > 0.88 { k *= 0.9 }
+            return SIMD4(SIMD3<Float>(0.215, 0.200, 0.180) * k, 1)
+        }
+    }
+
+    /// Floor gloss: waxed patches (roughness × 0.4) fading to duller worn areas (× 1.0),
+    /// so reflections of the glass wall and lamps break up instead of mirroring.
+    static func floorORM() -> TextureAsset {
+        TextureGen.orm(name: "house.floor.orm", width: 512) { u, v in
+            let n = Noise.tileableFBM(u * 3, v * 3, period: 3, octaves: 4, seed: 114)
+            let swirl = Noise.tileableFBM(u * 18, v * 18, period: 18, octaves: 3, seed: 115)
+            let g = min(1, max(0.35, 0.45 + 0.7 * (n - 0.4) + 0.25 * (swirl - 0.5)))
+            return SIMD3(1, g, 1)
+        }
+    }
+
+    /// Faint unevenness of a hand-trowelled slab (long, low waves and fine grain).
+    static func floorNormal() -> TextureAsset {
+        TextureGen.normalMap(name: "house.floor.normal", width: 512, texelSize: 3.0 / 512, strength: 1) { u, v in
+            Noise.tileableFBM(u * 5, v * 5, period: 5, octaves: 4, seed: 116) * 0.0025
+                + Noise.tileableFBM(u * 60, v * 60, period: 60, octaves: 2, seed: 117) * 0.0002
         }
     }
 
@@ -94,7 +116,7 @@ enum HouseTextures {
         TextureGen.color(name: "house.pool.plaster", width: 512) { u, v in
             let n = Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 5, seed: 131)
             let k: Float = 0.92 + 0.12 * (n - 0.5)
-            return SIMD4(SIMD3<Float>(0.70, 0.76, 0.78) * k, 1)
+            return SIMD4(SIMD3<Float>(0.56, 0.62, 0.64) * k, 1)
         }
     }
 
@@ -150,6 +172,25 @@ enum HouseTextures {
             let fine = Noise.tileable(u * 6, v * 300, period: 300, seed: 152)
             let k: Float = 0.78 + 0.22 * g * g + 0.1 * (fine - 0.5)
             return SIMD4(lin(118, 58, 36) * k, 1)
+        }
+    }
+
+    /// Open-pore grain of the veneer under a satin lacquer: shallow grooves along the grain.
+    static func woodNormal() -> TextureAsset {
+        TextureGen.normalMap(name: "house.wood.normal", width: 512, texelSize: 1.0 / 512, strength: 1) { u, v in
+            let warp = Noise.tileableFBM(u * 2, v * 8, period: 8, octaves: 3, seed: 151) * 0.6
+            let g = sin((v * 90 + warp * 6) * 2 * .pi) * 0.5 + 0.5
+            let pores = Noise.tileable(u * 6, v * 300, period: 300, seed: 152)
+            return -0.00012 * g * g - 0.00008 * max(0, pores - 0.6)
+        }
+    }
+
+    /// Satin lacquer gloss: smoother on the flat of the grain, duller in the pores and where hands wear it.
+    static func woodORM() -> TextureAsset {
+        TextureGen.orm(name: "house.wood.orm", width: 256) { u, v in
+            let wear = Noise.tileableFBM(u * 3, v * 3, period: 3, octaves: 3, seed: 153)
+            let pores = Noise.tileable(u * 6, v * 300, period: 300, seed: 152)
+            return SIMD3(1, min(1, 0.7 + 0.35 * wear + 0.3 * max(0, pores - 0.6)), 1)
         }
     }
 

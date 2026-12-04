@@ -8,6 +8,21 @@ import simd
 enum StahlCameras {
     static let defaultName = "shulman"
 
+    /// White balance (K) each camera is meant to be rendered at. The renderer's default is
+    /// 6500 K; hero cameras use 3200-3800 K so incandescent reads warm-neutral and the
+    /// city keeps its mix of 2700 K, 4000 K and sodium. Pass it as
+    /// `--set whiteBalance=<K>` until the demo applies it per camera.
+    static let whiteBalance: [String: Float] = [
+        "shulman": 3400, "terrace": 3600, "pool": 3600, "interior": 3300, "house": 3600,
+        "skyline": 3800, "grid": 3800, "aerial": 3800, "hills": 3800, "overview": 4000,
+    ]
+
+    /// How exposures were chosen: a photographer meters the lit interior and the lamp-lit
+    /// terrace, not the sky. EV100 2.5-3 puts the interior ceiling about a stop over middle
+    /// grey (middle grey = 0.216 * 2^EV nits: 1.2 nits at EV 2.5, 1.7 nits at EV 3), floors and
+    /// furniture in the mid-tones and shadows, the night sky 5+ stops under, and the city
+    /// as crisp points well above middle grey.
+
     /// Camera at reference-frame `eye`, looking along compass `bearing` (degrees) with `pitch` (degrees, + up).
     static func aimed(eye: SIMD3<Float>, bearing: Float, pitch: Float, focal: Float,
                       sensor: SIMD2<Float> = SIMD2(36, 24), aperture: Float, shutter: Float, iso: Float,
@@ -41,27 +56,31 @@ enum StahlCameras {
 
         // Shulman, 9 May 1960 (reference 3): X −0.3, Y 1.43, Z 9.6 on the west terrace beside the
         // kitchen, heading 175°, level, 66° horizontal field of view: a 4×5 view camera (sheet
-        // image area 120 × 96 mm) with a 92 mm lens. Exposure as reported: about 7 minutes; at
-        // f/32 on ISO 100 film that is EV100 = log2(1024 / 420) ≈ 1.3, and f/32 on 4×5 keeps
-        // everything from ~1.3 m to infinity sharp, as in the print. (If a motion-blur pass ever
+        // image area 120 × 96 mm) with a 92 mm lens at f/32, which keeps everything from ~1.3 m
+        // to infinity sharp, as in the print. Shulman's 7-minute exposure (EV100 1.3) went with a
+        // flash for the interior and film reciprocity failure. One modern exposure of this scene
+        // is 2.5 minutes: f/32, 150 s, ISO 100 → EV100 = log2(1024 / 150) ≈ 2.8. (If a motion-blur pass ever
         // reads `shutter`, clamp it; this is a still photograph of a static scene.)
-        cams["shulman"] = aimed(eye: SIMD3(-0.3, 1.43, 9.6), bearing: 175, pitch: 0, focal: 92,
-                                sensor: SIMD2(120, 96), aperture: 32, shutter: 420, iso: 100, focus: 12)
+        // Eye at X −0.12 instead of the reference's −0.3: 18 cm east puts the nearest column
+        // (grid 0 / 12.19, 2.6 m away) 2.3° right of the axis, as in the print, instead of
+        // 1.6° left; everything beyond 10 m moves by under 1°, so the solved framing holds.
+        cams["shulman"] = aimed(eye: SIMD3(-0.12, 1.43, 9.6), bearing: 175, pitch: 0, focal: 92,
+                                sensor: SIMD2(120, 96), aperture: 32, shutter: 150, iso: 100, focus: 12)
 
         // Standing on the entry walk by the pool, looking south over the water to the city.
-        // 24 mm, f/2.8, 1/4 s, ISO 1600: EV100 = log2(7.84 · 4 / 16) ≈ 0.97.
+        // 24 mm, f/4, 1/3 s, ISO 800: EV100 = log2(16 · 3 / 8) ≈ 2.6.
         cams["terrace"] = aimed(eye: SIMD3(-8.2, 1.65, 7.6), bearing: 188, pitch: -7, focal: 24,
-                                aperture: 2.8, shutter: 1.0 / 4, iso: 1600, focus: 8)
+                                aperture: 4, shutter: 1.0 / 3, iso: 800, focus: 8)
 
         // Low over the pool's west block, looking back north-east at both wings and their reflection.
-        // 20 mm, f/4, 1/2 s, ISO 1600: EV100 = log2(16 · 2 / 16) = 1.0.
+        // 20 mm, f/4, 1/3 s, ISO 800: EV100 = log2(16 · 3 / 8) ≈ 2.6.
         cams["pool"] = looking(eye: SIMD3(-12.4, 0.32, 15.4), at: SIMD3(-1.5, 1.4, 8.0), focal: 20,
-                               aperture: 4, shutter: 1.0 / 2, iso: 1600)
+                               aperture: 4, shutter: 1.0 / 3, iso: 800)
 
         // Inside the living room by the fireplace planter, looking out through the south-west glass corner.
-        // 24 mm, f/2.8, 1/8 s, ISO 1600: EV100 = log2(7.84 · 8 / 16) ≈ 1.97 (the room is lit).
+        // 24 mm, f/2.8, 1/4 s, ISO 400: EV100 = log2(7.84 · 4 / 4) ≈ 2.97 (the room is lit).
         cams["interior"] = aimed(eye: SIMD3(5.2, 1.3, 15.0), bearing: 214, pitch: -4, focal: 24,
-                                 aperture: 2.8, shutter: 1.0 / 8, iso: 1600, focus: 5)
+                                 aperture: 2.8, shutter: 1.0 / 4, iso: 400, focus: 5)
 
         // Downtown from the pool terrace's south edge: Wilshire Grand at bearing 118.9°, 11.6 km,
         // its top 0.9° above level. 200 mm, f/5.6, 1 s, ISO 800: EV100 = log2(31.4 / 1 / 8) ≈ 1.97.
@@ -79,9 +98,9 @@ enum StahlCameras {
                                  aperture: 2.8, shutter: 1.0 / 2, iso: 1600, focus: 60)
 
         // Three-quarter exterior of the whole house from the pool side (south-west, a little above the terrace).
-        // 24 mm, f/4, 1/4 s, ISO 1600: EV100 = log2(16 · 4 / 16) = 2.0.
+        // 24 mm, f/4, 1/3 s, ISO 1600: EV100 = log2(16 · 3 / 16) ≈ 1.6 (outside; the house glows).
         cams["house"] = looking(eye: SIMD3(-24, 5.5, 27), at: SIMD3(-4, 1.0, 8.5), focal: 24,
-                                aperture: 4, shutter: 1.0 / 4, iso: 1600)
+                                aperture: 4, shutter: 1.0 / 3, iso: 1600)
 
         // Debug: from the living wing's east edge across the hillside and its neighbours (east-south-east).
         // 35 mm, f/2.8, 1/4 s, ISO 1600: EV100 ≈ 0.97.

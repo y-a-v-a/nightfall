@@ -69,11 +69,14 @@ enum StahlEnvironment {
         // Urban sky glow at the horizon (nits) by lamp era (reference 4.9): LED neutral grey-white with a
         // slight warm cast, HPS orange-pink, 1960 a weaker blue-green-white. A Bortle 9 horizon towards the
         // basin is ~0.1–0.3 cd/m² (sky ~16–17 mag/arcsec² at the zenith is ~0.02 cd/m²).
+        // The values below are the lower end of that range: at a photographic exposure for a lit
+        // interior (EV100 ≈ 3) the sky must fall five or more stops under middle grey to read as
+        // the deep, faintly warm black of a night photograph.
         let haze: Float = preset == .hazy ? 1.6 : 1.0
         switch era {
-        case .led: e.atmosphere.skyGlow = SIMD3(0.15, 0.135, 0.115) * haze
-        case .sodium: e.atmosphere.skyGlow = SIMD3(0.20, 0.12, 0.06) * haze
-        case .shulman1960: e.atmosphere.skyGlow = SIMD3(0.05, 0.06, 0.06) * haze
+        case .led: e.atmosphere.skyGlow = SIMD3(0.075, 0.066, 0.055) * haze
+        case .sodium: e.atmosphere.skyGlow = SIMD3(0.10, 0.06, 0.03) * haze
+        case .shulman1960: e.atmosphere.skyGlow = SIMD3(0.03, 0.035, 0.035) * haze
         }
         e.atmosphere.skyGlowFalloff = 5
         e.atmosphere.mieScale = preset == .hazy ? 2.0 : 1.3
