@@ -2,11 +2,9 @@
 //
 // Lens artefacts from bright lamps only (thresholded on absolute luminance in
 // nits, so a lit wall never triggers them), at quarter resolution:
-//   - diffraction spikes: one directional streak per spike (count from the
-//     aperture blades: n spikes for even n, 2n for odd), built with three
-//     Kawase streak passes (4 taps each, step growing ×b per pass), with a
-//     slight spectral spread towards the tips;
-//   - optional anamorphic streak (horizontal, blue-tinted);
+//   - optional anamorphic streak (horizontal, blue-tinted), built with Kawase
+//     streak passes (4 taps each, step growing ×4 per pass);
+//   (diffraction stars are drawn per light by DistantLights.metal)
 //   - ghosts: defocused, tinted images of the lamps mirrored through the image
 //     centre at several scales, with chromatic separation and an edge fade;
 //   - halo: a ring around the image centre lit by lamps (Chapman).

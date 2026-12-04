@@ -5,7 +5,10 @@ import simd
 /// encoding, and the debug views.
 ///
 /// final = encode(dither(grain(LUT(display(vignette(WB(exposure ·
-///         ((1 − s)·postColor + s·bloom + lensFlare))))))))
+///         (keep·postColor + bloom + lensFlare))))))))
+///
+/// bloom is the light the glare moved (BloomPass, already weighted) and
+/// keep = 1 − its share, per channel, so the glare adds no light.
 ///
 /// - Display transform (`post.toneMapper`): `agx` (AgX-style log-domain
 ///   sigmoid with `toneContrast` / `toneShoulder`, solved in
@@ -54,6 +57,7 @@ public final class OutputPass: RenderPass {
         var lens: SIMD4<Float>
         var sharpen: SIMD4<Float>
         var farExposure: SIMD4<Float>
+        var bloomKeep: SIMD4<Float>
         var flags: UInt32
         var pad0: UInt32 = 0, pad1: UInt32 = 0, pad2: UInt32 = 0
     }
@@ -151,12 +155,13 @@ public final class OutputPass: RenderPass {
             curveA: SIMD4(curve.pivotX, curve.pivotY, curve.slope, curve.log2Min),
             curveB: SIMD4(curve.log2Max, curve.toePower, curve.shoulderPower, curve.toeScale),
             curveC: SIMD4(curve.shoulderScale, simd_clamp(post.hueRestore, 0, 1), simd_clamp(post.gradeIntensity, 0, 1), Float(lutSize)),
-            film: SIMD4(post.bloom ? simd_clamp(post.bloomStrength, 0, 1) : 0, post.vignette, post.grain * sqrt(iso / 800), headroom),
+            film: SIMD4(post.bloom ? 1 : 0, post.vignette, post.grain * sqrt(iso / 800), headroom),
             lens: SIMD4(post.chromaticAberration, post.distortion, aspect, simd_clamp(post.toneInset, 0, 1)),
             sharpen: SIMD4(frame.settings.upscaling.mode == .native ? 0 : simd_clamp(frame.settings.upscaling.sharpness, 0, 1),
                            -15, 5 + log2(headroom), Float(bakedSize)),
             farExposure: SIMD4(post.farExposureOffset, max(post.farExposureStart, 0),
                                max(post.farExposureEnd, post.farExposureStart + 1), 0),
+            bloomKeep: SIMD4(SIMD3(repeating: 1) - BloomPass.strength(frame: frame), 0),
             flags: flags)
         // Re-bake the display LUT when anything it depends on changed.
         let key: [Float] = [params.curveA.x, params.curveA.y, params.curveA.z, params.curveA.w, params.curveB.x, params.curveB.y,

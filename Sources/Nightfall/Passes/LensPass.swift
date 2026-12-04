@@ -6,12 +6,15 @@ import Metal
 /// Everything is thresholded on absolute scene luminance (`lensThreshold`,
 /// nits), so only lamps trigger it, and is computed at quarter resolution
 /// from BloomPass's downsample chain:
-/// - diffraction spikes: `apertureBlades` gives n spikes for even n, 2n for
-///   odd n, none for a circular aperture; rotated by `apertureRotation`;
-///   length `starLength` (fraction of the output width); `starIntensity`;
 /// - anamorphic streak (`anamorphicStreak`, off by default);
 /// - ghosts through the image centre with chromatic separation
 ///   (`ghostIntensity`) and a halo ring (`haloIntensity`).
+///
+/// Diffraction stars are not made here. A star built from a thresholded,
+/// quarter-resolution image flickers as a sub-pixel lamp crosses pixel
+/// centres, and is four pixels wide. DistantLightsPass draws each city
+/// light's star itself, from the light's exact position and energy
+/// (`GlareModel`).
 ///
 /// Inputs:  `bloom.down` levels 1 and 2 (BloomPass runs its downsample even
 ///          when bloom itself is off).
@@ -56,9 +59,7 @@ public final class LensPass: RenderPass {
     }
 
     /// Number of diffraction spikes for an aperture with `blades` straight blades.
-    public static func spikeCount(blades: Int) -> Int {
-        blades < 3 ? 0 : (blades % 2 == 0 ? blades : blades * 2)
-    }
+    public static func spikeCount(blades: Int) -> Int { GlareModel.spikeCount(blades: blades) }
 
     public func execute(frame: FrameContext) throws {
         guard frame.settings.post.lens else { try writeNeutral(frame: frame); return }
@@ -89,14 +90,6 @@ public final class LensPass: RenderPass {
 
         // Streaks: (direction angle, length in quarter texels, weight, tint).
         var streaks: [(Float, Float, Float, SIMD3<Float>)] = []
-        let spikes = Self.spikeCount(blades: post.apertureBlades)
-        if spikes > 0 && post.starIntensity > 0 {
-            let length = max(post.starLength * Float(bright.width), 4)
-            for i in 0..<spikes {
-                let angle = (post.apertureRotation * .pi / 180) + Float(i) * 2 * .pi / Float(spikes)
-                streaks.append((angle, length, post.starIntensity * 0.0002, SIMD3(1, 1, 1)))
-            }
-        }
         if post.anamorphicStreak > 0 {
             let length = 0.5 * Float(bright.width)
             for angle: Float in [0, .pi] {

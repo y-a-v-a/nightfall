@@ -12,7 +12,8 @@ import Nightfall
 // Setting names: upscaler (native|taa|metalfx), renderScale, dynres (dynamic resolution 1/0), dynresTarget (ms),
 // dynresMin, dynresMax (render scale bounds), sharpness, taaMinBlend, taaAntiFlicker,
 // autoExposure, exposureCompensation, dof, blades, bladeRotation, roundness, catsEye, maxBokeh,
-// bloom, bloomStrength, bloomTail, bloomThreshold, firefly, lens, lensThreshold, star, starLength,
+// bloom, bloomStrength, bloomTail, bloomThreshold, firefly, diffraction (aperture diffraction in the glare, 1/0),
+// halation, halationRadius (mm on the film), lens, lensThreshold, star, starLength, starMin (shortest star, px),
 // ghosts, halo, anamorphic, ca, distortion, tonemap (agx|aces|clamp), contrast, shoulder, hueRestore,
 // inset, whiteBalance, tint, farExposure (extra stops for the far field: Shulman's double exposure),
 // farExposureStart, farExposureEnd (metres), grade (neutral|nightFilm|none), gradeIntensity, vignette, grain, dither,
@@ -85,6 +86,10 @@ private func applySetting(_ name: String, _ v: String, _ s: inout RenderSettings
     case "lensThreshold": s.post.lensThreshold = f()
     case "star": s.post.starIntensity = f()
     case "starLength": s.post.starLength = f()
+    case "starMin": s.post.starMinimumLength = f()
+    case "diffraction": s.post.diffractionGlare = b()
+    case "halation": s.post.halation = f()
+    case "halationRadius": s.post.halationRadius = f()
     case "ghosts": s.post.ghostIntensity = f()
     case "halo": s.post.haloIntensity = f()
     case "anamorphic": s.post.anamorphicStreak = f()

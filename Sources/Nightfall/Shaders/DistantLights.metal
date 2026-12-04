@@ -26,6 +26,12 @@
 //                       position and width) / pixel solid angle, added into
 //                       the pass's `direct` target; alpha carries the
 //                       luminance of the haze aureole around each light
+//   dl_star_*           the diffraction star of each light bright enough to
+//                       show one (GlareModel.swift): dl_view_vertex appends
+//                       the light to a list, then one thin quad per spike
+//                       line is drawn per star (instanced, indirect). Spikes
+//                       fall like 1/r^2, are stronger in red than in blue,
+//                       and take their light from the light's core
 //   dl_halo_*           the aureole: 4x4 downsample, separable blur
 //   dl_composite        lit = resolved + direct + aureole
 //   dl_panorama_vertex  the same lights, thinned for a 2048x1024
@@ -72,17 +78,38 @@ struct DLParams {
     uint4 counts;          // x tile count, y chunk capacity per list, z 0, w 0
     float4 panoCamera;     // xyz position the panorama is being built from, w = 0
     uint4 panoSlice;       // x slice drawn this frame, y slice count (tiles with index % y == x are drawn), zw = 0
+    float4 star;           // x spike strength k (green, see GlareModel.spikeCoefficient), y lines (spikes / 2),
+                           // z rotation (rad), w shortest star drawn (px; 0 = no stars)
+    float4 starColor;      // rgb k per channel / k green (red spreads furthest), w longest spike (px)
+    float4 starLimits;     // x radiance after exposure at which a spike fades out, y star capacity,
+                           // z spike count, w peak radiance above which a light's footprint is widened
 };
 
-// Indirect argument layout (uint words): two draw-primitives argument blocks.
+// Indirect argument layout (uint words): three draw-primitives argument blocks.
 #define DL_ARG_VIEW 0u     // vertexCount, instanceCount, vertexStart, baseInstance
 #define DL_ARG_PANO 4u
+#define DL_ARG_STAR 12u    // the diffraction stars (instanceCount = stars appended by dl_view_vertex)
 
-kernel void dl_reset(device uint* args [[buffer(NFBufferIndexPass)]], uint tid [[thread_position_in_grid]]) {
+// Diffraction stars (GlareModel.swift). Each spike is a thin line of light falling like 1/r^2
+// along its length, with a Gaussian cross-section of this width (output pixels).
+#define DL_SPIKE_SIGMA 0.6f
+#define DL_SPIKE_HALF_WIDTH 2.5f
+#define DL_SPIKE_INNER 1.5f          // GlareModel.spikeInnerRadius
+
+struct DLStar {
+    float4 centreLength;   // xy centre (output pixels), z spike length (px), w unused
+    float4 amplitude;      // rgb: radiance x px^2; a spike pixel at r px gets amplitude x cross-section / r^2
+};
+
+kernel void dl_reset(constant DLParams& p [[buffer(NFBufferIndexPass)]],
+                     device uint* args [[buffer(NFBufferIndexPass + 1)]],
+                     uint tid [[thread_position_in_grid]]) {
     if (tid != 0) return;
     args[0] = DL_CHUNK; args[1] = 0; args[2] = 0; args[3] = 0;
     args[4] = DL_CHUNK; args[5] = 0; args[6] = 0; args[7] = 0;
     args[8] = 0; args[9] = 0;     // lights kept (view, panorama), for statistics
+    args[DL_ARG_STAR + 0] = 6u * uint(p.star.y);   // one quad (two triangles) per spike line
+    args[DL_ARG_STAR + 1] = 0; args[DL_ARG_STAR + 2] = 0; args[DL_ARG_STAR + 3] = 0;
 }
 
 // Number of a tile's lights to draw so that it puts at most `maxPerUnit` lights in each
@@ -270,6 +297,9 @@ vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                               texture2d<float> fogFarTransmittance [[texture(3)]],
                               texture2d<float> glassFront [[texture(4)]],
                               depth2d<float> glassFrontDepth [[texture(5)]],
+                              device atomic_uint* args [[buffer(NFBufferIndexPass + 3)]],
+                              device DLStar* stars [[buffer(NFBufferIndexPass + 4)]],
+                              constant NFExposure& exposure [[buffer(NFBufferIndexPass + 5)]],
                               constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                               constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
     DLLight l;
@@ -287,7 +317,11 @@ vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     // Footprint: never narrower than the minimum; wider when the emitter itself covers pixels.
     float sigma = min(max(p.fade.w, 0.5f * l.size / (d * p.camera.w)), p.misc.x / 6.0f);
     float margin = 3.0f * sigma + 1.0f;
-    if (px.x < -margin || px.y < -margin || px.x > size.x + margin || px.y > size.y + margin) return dl_culled();
+    // A light just outside the frame can still reach into it with its star.
+    bool starsOn = p.star.w > 0.0f;
+    float starMargin = starsOn ? margin + p.starColor.w : margin;
+    if (px.x < -starMargin || px.y < -starMargin || px.x > size.x + starMargin || px.y > size.y + starMargin) return dl_culled();
+    bool coreOnScreen = px.x >= -margin && px.y >= -margin && px.x <= size.x + margin && px.y <= size.y + margin;
 
     // The depth and fog buffers are at render resolution and were drawn with
     // this frame's jitter: look the light up where they saw it.
@@ -318,6 +352,39 @@ vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     }
     float temporal = dl_temporal(l.seed, d, p.misc.z, p);
     float3 e = l.intensity * T * (l.weight * nearFade * temporal * visibility / (d * d));
+    float omega = dl_pixel_solid_angle(clamp(px, float2(0.0f), size), frame);
+
+    // Diffraction star. Its strength follows the light's energy alone (never the pixels it lands
+    // in), so it does not flicker as the light crosses pixel centres. Spikes are drawn out to where
+    // they fade below what the exposure can show; stars shorter than p.star.w are not drawn, and
+    // fade in between that length and 1.5x it. The light the spikes carry is taken from the core.
+    if (starsOn) {
+        float3 amplitude = e * (p.star.x / omega) * p.starColor.rgb;
+        float ex = exposure.exposure > 0.0f ? exposure.exposure : frame.exposure;
+        const float crossPeak = 0.39894228f / DL_SPIKE_SIGMA;      // the Gaussian cross-section at its centre
+        float len = sqrt(max(nf_luminance(amplitude) * crossPeak * ex / p.starLimits.x, 0.0f));
+        float fadeIn = smoothstep(p.star.w, 1.5f * p.star.w, len);
+        if (fadeIn > 0.0f) {
+            len = min(len, p.starColor.w);
+            uint index = atomic_fetch_add_explicit(&args[DL_ARG_STAR + 1u], 1u, memory_order_relaxed);
+            if (index < uint(p.starLimits.y)) {
+                stars[index].centreLength = float4(px, len, 0.0f);
+                stars[index].amplitude = float4(amplitude * fadeIn, 0.0f);
+                float3 spikeShare = fadeIn * p.star.x * p.starColor.rgb * p.starLimits.z
+                                  * max(1.0f / DL_SPIKE_INNER - 1.0f / len, 0.0f);
+                e *= max(1.0f - spikeShare, 0.5f);
+            }
+        }
+    }
+    if (!coreOnScreen) return dl_culled();
+
+    // rgba16Float holds at most 65504: a light bright enough to go past `starLimits.w` in one pixel is
+    // spread over a wider footprint instead of being clipped. Clipping would change its energy as
+    // it moves (more is lost at a pixel centre than at a corner) and make its glare flicker.
+    float peak = max(e.r, max(e.g, e.b)) / (omega * max(1.0f, 6.2831853f * sigma * sigma));
+    if (peak > p.starLimits.w) {
+        sigma = min(max(sigma, sqrt(max(e.r, max(e.g, e.b)) / (6.2831853f * omega * p.starLimits.w))), p.misc.x / 6.0f);
+    }
     DLPoint o;
     o.position = float4(nf_uv_to_ndc(px * frame.invOutputSize), 0.5f, 1.0f);
     // The square covers every pixel that overlaps +-3 sigma around the light
@@ -351,6 +418,58 @@ fragment float4 dl_point_fragment(DLPoint in [[stage_in]], constant NFFrameUnifo
     float omega = dl_pixel_solid_angle(in.position.xy, frame);
     float3 radiance = min(in.energy * (w / omega), float3(60000.0f));
     return float4(radiance, nf_luminance(radiance) * in.haloRatio);
+}
+
+// MARK: - Diffraction stars
+
+struct DLStarVarying {
+    float4 position [[position]];
+    float2 centre [[flat]];          // output pixels
+    float2 direction [[flat]];       // unit vector along this spike line
+    float3 amplitude [[flat]];
+    float length [[flat]];
+};
+
+// One thin quad per spike line (a line carries the two opposite spikes), instanced per star.
+vertex DLStarVarying dl_star_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                    constant DLParams& p [[buffer(NFBufferIndexPass)]],
+                                    device const DLStar* stars [[buffer(NFBufferIndexPass + 1)]],
+                                    constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]]) {
+    DLStarVarying o;
+    o.centre = 0.0f; o.direction = float2(1.0f, 0.0f); o.amplitude = 0.0f; o.length = 0.0f;
+    if (iid >= uint(p.starLimits.y)) {
+        o.position = float4(2.0f, 2.0f, -1.0f, 1.0f);
+        return o;
+    }
+    DLStar s = stars[iid];
+    uint line = vid / 6u, corner = vid % 6u;
+    float angle = p.star.z + float(line) * NF_PI / max(p.star.y, 1.0f);
+    float2 dir = float2(cos(angle), sin(angle));
+    float2 nrm = float2(-dir.y, dir.x);
+    // Two triangles: (-1,-1) (1,-1) (1,1) / (-1,-1) (1,1) (-1,1).
+    const float2 corners[6] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, -1), float2(1, 1), float2(-1, 1) };
+    float2 c = corners[corner];
+    float len = s.centreLength.z;
+    float2 px = s.centreLength.xy + dir * (c.x * len) + nrm * (c.y * DL_SPIKE_HALF_WIDTH);
+    o.position = float4(nf_uv_to_ndc(px * frame.invOutputSize), 0.5f, 1.0f);
+    o.centre = s.centreLength.xy;
+    o.direction = dir;
+    o.amplitude = s.amplitude.rgb;
+    o.length = len;
+    return o;
+}
+
+// A spike pixel: amplitude x Gaussian cross-section / r^2, starting outside the light's core and
+// fading out over the last 40 % of its drawn length.
+fragment float4 dl_star_fragment(DLStarVarying in [[stage_in]]) {
+    float2 offset = in.position.xy - in.centre;
+    float along = abs(dot(offset, in.direction));
+    float across = dot(offset, float2(-in.direction.y, in.direction.x));
+    float cross = exp(-0.5f * across * across / (DL_SPIKE_SIGMA * DL_SPIKE_SIGMA)) * (0.39894228f / DL_SPIKE_SIGMA);
+    float inner = smoothstep(0.6f * DL_SPIKE_INNER, 1.4f * DL_SPIKE_INNER, along);
+    float outer = 1.0f - smoothstep(0.6f, 1.0f, along / max(in.length, 1e-3f));
+    float radial = inner * outer / max(along * along, 0.5f * DL_SPIKE_INNER * DL_SPIKE_INNER);
+    return float4(min(in.amplitude * (cross * radial), float3(60000.0f)), 0.0f);
 }
 
 // Halo, step 1: 4x4 box downsample of the halo light. Its colour is taken from the direct

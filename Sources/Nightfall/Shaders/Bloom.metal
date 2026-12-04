@@ -1,12 +1,13 @@
 // Bloom.metal — BloomPass. Presentation stage.
 //
-// Wide-range glare modelled as a lens point-spread function: a tight core plus
-// a long tail. The image is filtered down a mip chain with the 13-tap
-// "dual box" filter (Jimenez, CoD: Advanced Warfare), then added back up with
-// a 3×3 tent. Level i carries weight w_i, with w_i proportional to
-// (2^i)^(2 - tail) and sum(w_i) = 1, so the combined kernel falls off like
-// r^-tail and the pass conserves energy: OutputPass mixes
-// (1 - strength) · image + strength · bloom.
+// The round part of the camera's glare (GlareModel.swift): a point-spread
+// function with a tight core and a long tail. The image is filtered down a
+// mip chain with the 13-tap "dual box" filter (Jimenez, CoD: Advanced
+// Warfare), then added back up with a 3×3 tent. Level i carries an RGB weight
+// w_i (lens scatter as a power law, aperture diffraction as r^-3, red film
+// halation at one size), so the result is sum(w_i · level_i). OutputPass
+// keeps (1 - sum(w_i)) of the image per channel: the glare moves light, it
+// never adds any.
 //
 // No threshold by default (an optional soft knee exists). The Karis average
 // on the first downsample is optional and off by default: TAA has already
@@ -25,11 +26,11 @@ struct BloomDownParams {
 };
 
 struct BloomUpParams {
+    float4 weight;         // rgb = w_i: weight of this level's downsampled image
+    float4 upWeight;       // rgb = scale of the upsampled smaller levels (1, or w of the smallest level)
     float2 srcTexel;       // 1 / size of the lower (smaller) level
-    float weight;          // w_i: weight of this level's downsampled image
-    float upWeight;        // scale of the upsampled lower levels (1)
     float dirt;            // dirt-mask intensity (final step only)
-    float _pad0, _pad1, _pad2;
+    float _pad;
 };
 
 static inline float karis_weight(float3 c, float e, float k) {
@@ -111,8 +112,8 @@ kernel void bloom_upsample(texture2d<float> lower [[texture(0)]],
        + lower.sample(nf_linear_clamp, uv + t * float2( 1, -1), level(0)).rgb
        + lower.sample(nf_linear_clamp, uv + t * float2(-1,  1), level(0)).rgb
        + lower.sample(nf_linear_clamp, uv + t * float2( 1,  1), level(0)).rgb;
-    float3 up = s * (1.0f / 16.0f) * p.upWeight;
-    float3 result = down.read(gid).rgb * p.weight + up;
+    float3 up = s * (1.0f / 16.0f) * p.upWeight.rgb;
+    float3 result = down.read(gid).rgb * p.weight.rgb + up;
     if (p.dirt > 0.0f) {
         // Lens dirt lights up with the wide glare (the upsampled lower levels), not the core.
         result += up * dirtMask.sample(nf_linear_clamp, uv).rgb * p.dirt;

@@ -162,11 +162,20 @@ public struct RenderSettings: Equatable, Sendable {
         /// Largest bokeh radius as a fraction of the output height.
         public var maxBokehRadius: Float = 0.025
 
+        /// The camera's glare (see `GlareModel`): lens scatter, diffraction from the aperture and film
+        /// halation, all taken from the image so the total light stays the same.
         public var bloom = true
-        /// Fraction of the image energy redistributed into the glare kernel (energy conserving).
+        /// Share of the light the lens scatters into a wide, faint skirt (veiling glare).
         public var bloomStrength: Float = 0.03
-        /// Glare tail exponent: the kernel falls like r^-tail. 2 = long tail, 3 = short.
+        /// Skirt exponent: it falls like r^-tail. 2 = long tail, 3 = short.
         public var bloomTail: Float = 2.6
+        /// Add the aperture's diffraction to the glare. It follows the f-number: strong at f/32,
+        /// almost nothing wide open. Its straight-edged part becomes the diffraction stars.
+        public var diffractionGlare = true
+        /// Share of the light that film halation turns into a soft red-orange glow (0 = off).
+        public var halation: Float = 0.012
+        /// Size of the halation glow on the film (mm). The pixel size follows the lens and the sensor.
+        public var halationRadius: Float = 0.12
         /// Optional soft-knee threshold in exposed luminance (0 = none, physically correct).
         public var bloomThreshold: Float = 0
         /// Lens-dirt intensity (needs a texture registered under `bloom.dirtMask`).
@@ -176,12 +185,18 @@ public struct RenderSettings: Equatable, Sendable {
         public var bloomFireflyReduction: Float = 0
 
         public var lens = true
-        /// Scene luminance (nits) above which lens effects start: only real lamps trigger them.
+        /// Scene luminance (nits) above which ghosts and the halo ring start: only real lamps trigger them.
         public var lensThreshold: Float = 10000
-        /// Diffraction spikes (count follows `apertureBlades`).
+        /// Diffraction stars on the city lights (DistantLightsPass), from the aperture: the count follows
+        /// `apertureBlades`, the strength the f-number, the straight part of the blades
+        /// (`apertureRoundness`) and the wavelength (red reaches furthest). 1 = physical, 0 = off.
+        /// Needs `lens`.
         public var starIntensity: Float = 1
-        /// Spike length as a fraction of the output width.
-        public var starLength: Float = 0.08
+        /// Longest spike, as a fraction of the output width.
+        public var starLength: Float = 0.03
+        /// Spikes shorter than this (output pixels, where they fade below visibility) are not drawn;
+        /// stars fade in between this length and 1.5 times it. Larger is cheaper.
+        public var starMinimumLength: Float = 4
         /// Ghosts along the line through the image centre, and the halo ring.
         public var ghostIntensity: Float = 1
         public var haloIntensity: Float = 1
@@ -473,6 +488,7 @@ public struct RenderSettings: Equatable, Sendable {
             s.clouds.maxSteps = 96
             s.clouds.lightSteps = 6
             s.distantLights.maxLightsPerPixel = 4
+            s.post.starMinimumLength = 2.5
             s.water.reflectionSteps = 64
             s.transparents.reflectionSteps = 56
             s.skin.samples = 15

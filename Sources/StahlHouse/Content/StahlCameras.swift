@@ -116,10 +116,14 @@ enum StahlCameras {
         cams["grid"] = aimed(eye: SIMD3(12.0, 1.7, 22.0), bearing: 180.2, pitch: -2.4, focal: 135,
                              aperture: 4, shutter: 1, iso: 400, focus: 3000)
 
-        // Above and behind the house, looking over the roof to the basin. 28 mm, f/2.8, 2/3 s, ISO 400:
-        // EV100 = log2(7.84 · 1.5 / 4) ≈ 1.56.
-        cams["aerial"] = looking(eye: SIMD3(-14, 38, -42), at: SIMD3(-2, -60, 300), focal: 28,
-                                 aperture: 2.8, shutter: 2.0 / 3, iso: 400, focus: 60)
+        // A drone over the hillside north-west of the house, looking south-east (bearing 147°).
+        // The house and its lit pool sit in the lower right, cantilevered over the basin; the
+        // north-south boulevards (La Cienega, Fairfax, La Brea) run to their vanishing point at
+        // bearing 180°, 33° right of centre; Downtown (Wilshire Grand at 118.9°, 11.6 km) stands
+        // on the horizon at the left edge, 28° left. 24 mm: 74° across, enough for both.
+        // f/2.8, 2/3 s, ISO 400: EV100 = log2(7.84 · 1.5 / 4) ≈ 1.56.
+        cams["aerial"] = aimed(eye: SIMD3(-29, 33, -39), bearing: 147, pitch: -15, focal: 24,
+                               aperture: 2.8, shutter: 2.0 / 3, iso: 400, focus: 55)
 
         // Three-quarter exterior of the whole house from the pool side (south-west, a little above the terrace).
         // 24 mm, f/4, 1/3 s, ISO 1600: EV100 = log2(16 · 3 / 16) ≈ 1.6 (outside; the house glows).

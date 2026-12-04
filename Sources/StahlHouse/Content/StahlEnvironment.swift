@@ -57,11 +57,14 @@ enum StahlEnvironment {
             e.stars.luminance = 0.15
             e.stars.density = 0.02
             e.stars.twinkle = 0.2
-            // May-grey stratus a few hundred metres above the house (reference 4.9: base 300–600 m).
-            e.clouds.coverage = 0.75
+            // May-grey stratocumulus a few hundred metres above the house (reference 4.9: base 300–600 m),
+            // broken into cells ~800 m across (featureSize / 2) with a few gaps where the sky shows.
+            e.clouds.coverage = 0.65
             e.clouds.baseAltitude = 650
             e.clouds.thickness = 250
             e.clouds.density = 0.45
+            e.clouds.type = 0.2
+            e.clouds.featureSize = 1600
             e.wind.direction = simd_normalize(SIMD2(0.6, -0.8))   // weak onshore drift
             e.wind.speed = 1.0
             e.wind.gustiness = 0.15

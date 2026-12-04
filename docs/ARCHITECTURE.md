@@ -263,7 +263,9 @@ Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
     dimmed by the fog's own transmittance at each light's depth (exactly
     once). The haze's glow around the city comes from the fog (emission map),
     not from the sprites. Not in the article; needed for a city at night and
-    modelled on GTA V's distant light LODs.
+    modelled on GTA V's distant light LODs. Lights bright enough get a
+    diffraction star (spikes from the aperture blades, length from the
+    f-number and exposure), drawn in a second draw at output resolution.
 16. `ForwardReflectionsPass` — reflections for water and glass, once per
     frame: a raster pre-pass finds the front-most water or glass surface at
     each pixel, then one hybrid ray (screen, then BVH) per 2×2 block where the
@@ -284,8 +286,12 @@ Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
     `resolved` → `postColor`. Off by default; when off it does nothing and
     `postColor` is simply `resolved`. Output sharpening (RCAS) is done in
     OutputPass, so the TAA history stays unsharpened.
-22. `BloomPass` — 13-tap downsample / tent upsample chain, energy preserving.
+22. `BloomPass` — 13-tap downsample / tent upsample chain. Its level weights
+    come from `GlareModel`: lens scatter, round-aperture diffraction and film
+    halation, per colour channel. OutputPass keeps 1 minus their sum of the
+    image, so the glare moves light around and never adds any.
 23. `LensPass` — anamorphic streaks, ghosts, veiling glare from bright lights.
+    (Diffraction stars are drawn per light by `DistantLightsPass`.)
 24. `OutputPass` — film-style tone mapping (AgX-like with a filmic shoulder),
     colour grade LUT, vignette, grain, dithering, optional EDR output.
 

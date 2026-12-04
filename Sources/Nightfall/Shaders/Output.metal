@@ -1,7 +1,8 @@
 // Output.metal — OutputPass: the last pass. Presentation stage of the article.
 //
 // final = encode(dither(grain(LUT(display(vignette(WB(exposure ·
-//                ((1-s)·postColor + s·bloom + lensFlare))))))))
+//                (keep·postColor + bloom + lensFlare))))))))
+// where bloom is the light the glare moved (BloomPass) and keep = 1 - its share, per channel.
 //
 // Display transforms (scene-linear Rec.709 in, display-linear out):
 //   agx   — AgX-style: inset matrix (pulls saturated colours slightly towards
@@ -38,10 +39,11 @@ struct OutputParams {
     float4 curveA;     // x pivot (encoded), y pivot output, z slope, w log2 min
     float4 curveB;     // x log2 max, y toe power, z shoulder power, w toe scale
     float4 curveC;     // x shoulder scale, y hue restore, z grade intensity, w LUT size
-    float4 film;       // x bloom strength, y vignette, z grain amplitude, w EDR headroom (0 = SDR)
+    float4 film;       // x 1 = add the glare (bloom), y vignette, z grain amplitude, w EDR headroom (0 = SDR)
     float4 lens;       // x chromatic aberration (output px at the corner), y distortion, z aspect, w AgX inset strength
     float4 sharpen;    // x RCAS sharpness (0 = off), y/z log2 range of the baked LUT, w its size
     float4 farExposure; // x extra stops for the far field (0 = off), y/z view depth (m) where the blend starts / ends
+    float4 bloomKeep;  // rgb = share of the image the glare leaves in place (1 - its strength per channel)
     uint flags;        // see OutputFlag
     uint _pad0, _pad1, _pad2;
 };
@@ -263,8 +265,10 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
             c = rcas(postColor, uint2(in.position.xy), exposureValue, params.sharpen.x);
         }
         c = nf_sanitize(c);
-        float s = params.film.x;
-        c = c * (1.0f - s) + nf_sanitize(bloom.sample(nf_linear_clamp, suv, level(0)).rgb) * s;
+        // Glare: bloom holds the light the glare moved (already weighted); the image keeps the rest.
+        if (params.film.x > 0.0f) {
+            c = c * params.bloomKeep.rgb + nf_sanitize(bloom.sample(nf_linear_clamp, suv, level(0)).rgb);
+        }
         c += nf_sanitize(lensFlare.sample(nf_linear_clamp, suv).rgb);
         c *= exposureValue;
         // Double exposure (Shulman's method): extra stops for the far field. The far-field weight is

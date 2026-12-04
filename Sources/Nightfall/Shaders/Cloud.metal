@@ -23,6 +23,10 @@ constexpr sampler cloud_repeat(filter::linear, mip_filter::linear, address::repe
 
 #define CLOUD_PLANET_RADIUS 6360000.0f
 #define CLOUD_MAX_DISTANCE 60000.0f
+// Scale on the city light reflected by the cloud base (1 = the two-stream
+// reflectance alone). Above 1 to stand in for the light that bounces between
+// the deck and the lit ground, and for the low cloud seen at a slant.
+#define CLOUD_CITY_GAIN 4.0f
 
 struct CloudTraceParams {
     float4 sizes;      // xy trace size, zw render size
@@ -82,30 +86,45 @@ struct CloudTextures {
 };
 
 // Cloud density in [0, 1] at world position p (y = height above the curved ground).
-inline float cloud_density(float3 p, float y, constant AtmosphereParams& a, CloudTextures tx, float lod, float detailLod, bool detailed) {
+//
+// The layer is built from cells, the way a marine stratocumulus deck looks
+// from below: each column of the slab has a thickness t from 0 (a gap) to 1
+// (the whole slab), from Worley cells (one per half feature size) roughened
+// by Perlin-Worley lumps. Where a cell is thick its base hangs lower and its
+// top rises, so the cells have rounded bases and the gaps between them thin
+// out to nothing. A large-scale weather field opens wider breaks in the deck.
+// `column` returns the column's vertical optical thickness in units of
+// (fully dense extinction x slab thickness), which the city lighting below
+// uses: thick cells reflect more of the city's light back down.
+inline float cloud_density(float3 p, float y, constant AtmosphereParams& a, CloudTextures tx, float lod, float detailLod,
+                           bool detailed, thread float& column) {
+    column = 0.0f;
     float base = a.clouds.y, thickness = a.clouds.z;
     float h = (y - base) / thickness;
     if (h <= 0.0f || h >= 1.0f) return 0.0f;
     float size = a.cloudShape.y;
     float2 wind = a.cloudShape.zw;
-    float4 weather = tx.weather.sample(cloud_repeat, (p.xz + wind) / (size * 12.0f), level(0));
-    float coverage = saturate(a.clouds.x + (weather.r - 0.5f) * 0.7f);
+    float4 weather = tx.weather.sample(cloud_repeat, (p.xz + wind) / (size * 8.0f), level(0));
+    float coverage = saturate(a.clouds.x + (weather.r - 0.5f) * 0.8f + (weather.a - 0.5f) * 0.3f);
     float type = saturate(a.cloudShape.x + (weather.g - 0.5f) * 0.5f);
-    // Height profiles: stratus fills the slab with soft edges; cumulus has a
-    // flat-ish base and a rounded, tapering top.
-    float stratus = smoothstep(0.0f, 0.18f, h) * (1.0f - smoothstep(0.55f, 1.0f, h));
-    float cumulus = smoothstep(0.0f, 0.08f, h) * (1.0f - smoothstep(0.35f, 1.0f, h));
-    float profile = mix(stratus, cumulus, type);
 
     float3 q = (p + float3(wind.x, 0.0f, wind.y)) / (size * 2.0f);
     q.y = (y + h * 200.0f * type) / (size * 1.2f);
     float4 n = tx.base.sample(cloud_repeat, q, level(lod));
+    // Cells: inverted Worley fBm, 1 at a cell's centre. Lumps: Perlin-Worley, more of it for cumulus.
+    float cells = n.g * 0.55f + n.b * 0.3f + n.a * 0.15f;
     float lowFbm = n.g * 0.625f + n.b * 0.25f + n.a * 0.125f;
-    float shape = cloud_remap(n.r, lowFbm - 1.0f, 1.0f, 0.0f, 1.0f);
-    // Stratus decks are smoother: less of the Perlin-Worley breakup.
-    shape = mix(mix(0.55f, shape, 0.6f), shape, type);
-    shape *= profile;
-    float d = saturate(cloud_remap(shape, 1.0f - coverage, 1.0f, 0.0f, 1.0f)) * coverage;
+    float lumps = saturate(cloud_remap(n.r, lowFbm - 1.0f, 1.0f, 0.0f, 1.0f));
+    float shape = mix(cells, lumps, 0.3f + 0.45f * type);
+    float t = saturate(cloud_remap(shape, 1.0f - coverage, 1.0f, 0.0f, 1.0f));
+    if (t <= 0.0f) return 0.0f;
+    // Thick columns: the base drops and the top rises. Cumulus keeps a flatter base.
+    float bottom = mix(0.42f, 0.04f, t) * (1.0f - 0.6f * type);
+    float top = mix(0.45f, 1.0f, t);
+    float profile = smoothstep(bottom, bottom + 0.12f, h) * (1.0f - smoothstep(top - 0.25f, top, h));
+    float strength = sqrt(t);
+    float d = profile * strength;
+    column = strength * max(top - bottom - 0.12f, 0.0f);
     if (!detailed || d <= 0.0f) return d;
     float3 dq = (p + float3(wind.x, 0.0f, wind.y) * 1.3f) / 350.0f;
     dq.y = y / 350.0f;
@@ -195,14 +214,16 @@ kernel void cloud_trace(depth2d<float, access::read> depth [[texture(0)]],
                 float3 p = cam + dir * t;
                 float y = cloud_height(cam.y, dir.y, t);
                 if (coarse) {
-                    float probe = cloud_density(p, y, a, tx, lod + 0.5f, detailLod, false);
+                    float column = 0.0f;
+                    float probe = cloud_density(p, y, a, tx, lod + 0.5f, detailLod, false, column);
                     if (probe <= 0.0f) { t += dt * 2.0f; continue; }
                     coarse = false;
                     fineLeft = 6u;
                     t = max(t0, t - dt * 1.5f);         // step back so the cloud edge is not missed
                     continue;
                 }
-                float dens = cloud_density(p, y, a, tx, lod, detailLod, true);
+                float column = 0.0f;
+                float dens = cloud_density(p, y, a, tx, lod, detailLod, true, column);
                 dens *= 1.0f - smoothstep(CLOUD_MAX_DISTANCE * 0.65f, CLOUD_MAX_DISTANCE, t);
                 if (dens <= 0.002f) {
                     t += dt;
@@ -214,16 +235,16 @@ kernel void cloud_trace(depth2d<float, access::read> depth [[texture(0)]],
                 float sigmaS = sigmaT * 0.98f;
 
                 // Optical depth towards the moon (and the sun): short march up the light.
-                float tauMoon = 0.0f, tauSun = 0.0f;
+                float tauMoon = 0.0f, tauSun = 0.0f, unused = 0.0f;
                 float ls = lightStep;
                 float3 lp = p;
                 float3 sp = p;
                 for (uint k = 0; k < cp.lightSteps; ++k) {
                     lp += a.moonDir.xyz * ls;
-                    tauMoon += cloud_density(lp, lp.y, a, tx, lod + 1.0f, 5.0f, false) * sigmaMax * ls;
+                    tauMoon += cloud_density(lp, lp.y, a, tx, lod + 1.0f, 5.0f, false, unused) * sigmaMax * ls;
                     if (a.sunE.w > 0.0f) {
                         sp += a.sunDir.xyz * ls;
-                        tauSun += cloud_density(sp, sp.y, a, tx, lod + 1.0f, 5.0f, false) * sigmaMax * ls;
+                        tauSun += cloud_density(sp, sp.y, a, tx, lod + 1.0f, 5.0f, false, unused) * sigmaMax * ls;
                     }
                     ls *= 1.7f;
                 }
@@ -248,8 +269,20 @@ kernel void cloud_trace(depth2d<float, access::read> depth [[texture(0)]],
                 // Powder: dark edges facing the light where few photons have scattered yet.
                 float powder = 1.0f - exp(-2.0f * sigmaT * 60.0f);
                 moonS *= mix(1.0f, powder, 0.5f * saturate(0.5f + 0.5f * cosMoon));
+                // City light from below. The pyramid gives the lit ground's radiance
+                // under this point (blurred to the cloud's height), dimmed by the haze
+                // in between, so the deck is brighter over dense districts and fades
+                // where the city ends. Seen from below, a cloud base is a diffuse
+                // reflector whose reflectance grows with the column's optical
+                // thickness: two-stream R = (1-g)tau / (2 + (1-g)tau), g = 0.8.
+                // Thick cells reflect ~60 %, their thin edges ~10 %, so the deck
+                // shows its cells as brighter and darker patches. citySc/1.75
+                // keeps the light concentrated in the lowest part of the base.
                 float3 cityL = atmo_city_light_at(cityPyramid, a, float3(p.x, base, p.z));
-                float3 S = sigmaS * (moonS + cityL * 0.5f * citySc * 1.6f + ambient * 0.5f * exp(-tauUp * 0.5f));
+                float tauColumn = 0.2f * column * sigmaMax * a.clouds.z;
+                float reflectance = tauColumn / (2.0f + tauColumn);
+                float3 S = sigmaS * (moonS + cityL * (CLOUD_CITY_GAIN * reflectance * citySc / 1.75f)
+                                     + ambient * 0.5f * exp(-tauUp * 0.5f));
 
                 float3 sampleT = exp(-sigmaT * dt);
                 L += T * (S - S * sampleT) / sigmaT;

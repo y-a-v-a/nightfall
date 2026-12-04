@@ -1,17 +1,20 @@
 import Metal
 
-/// Presentation stage: bloom (lens glare).
+/// Presentation stage: the round part of the camera's glare (`GlareModel`).
 ///
 /// A point-spread function with a tight core and a long tail, built from a mip
 /// chain: 13-tap downsample (Jimenez) from postColor through
 /// `bloom.down` (rgba16Float, output/2, up to 8 levels), then a 3×3 tent
-/// upsample back up. Level i gets weight w_i ∝ (2^i)^(2 − bloomTail), with the
-/// weights summing to 1, so the kernel falls off like r^−bloomTail and keeps
-/// the energy. OutputPass applies `bloomStrength` as
-/// (1 − s)·image + s·bloom. No threshold unless `bloomThreshold` > 0 (soft
-/// knee). The Karis average on the first step is available
-/// (`bloomFireflyReduction`) but off by default. Lights keep their colour
-/// because nothing is desaturated. Lens dirt: register a texture under
+/// upsample back up. Level i (about 2^(i+1) output pixels wide) gets an RGB
+/// weight w_i from `GlareModel.bloomWeights`: lens scatter falling like
+/// r^−bloomTail (`bloomStrength`), diffraction from the curved part of the
+/// aperture falling like r^−3 (from the camera's f-number, `diffractionGlare`)
+/// and red-orange film halation of a fixed size on the film (`halation`).
+/// bloomPyramid mip 0 holds Σ w_i·level_i, and OutputPass adds it as
+/// (1 − Σ w_i)·image + bloom per channel, so the glare moves light around but
+/// never adds any. No threshold unless `bloomThreshold` > 0 (soft knee). The
+/// Karis average on the first step is available (`bloomFireflyReduction`)
+/// but off by default. Lens dirt: register a texture under
 /// `BloomPass.dirtMaskKey` and set `bloomDirt`.
 ///
 /// Inputs:  postColor, exposure buffer.
@@ -35,11 +38,11 @@ public final class BloomPass: RenderPass {
     }
 
     struct UpParams {
+        var weight: SIMD4<Float>        // rgb = w_i, the weight of this level's own image
+        var upWeight: SIMD4<Float>      // rgb = scale of the upsampled smaller levels
         var srcTexel: SIMD2<Float>
-        var weight: Float
-        var upWeight: Float
         var dirt: Float
-        var pad0: Float = 0, pad1: Float = 0, pad2: Float = 0
+        var pad: Float = 0
     }
 
     private let down: ComputeKernel
@@ -59,9 +62,22 @@ public final class BloomPass: RenderPass {
 
     /// Normalised per-level weights for a kernel falling like r^-tail.
     public static func levelWeights(count: Int, tail: Float) -> [Float] {
-        let w = (0..<count).map { pow(pow(2, Float($0)), 2 - tail) }
-        let sum = w.reduce(0, +)
-        return w.map { $0 / sum }
+        GlareModel.powerLawWeights(levels: count, tail: tail)
+    }
+
+    /// RGB weight of each level for this frame; their sum is the share of light the glare takes.
+    static func weights(frame: FrameContext, levels: Int) -> [SIMD3<Float>] {
+        let post = frame.settings.post
+        return GlareModel.bloomWeights(levels: levels, strength: post.bloomStrength, tail: post.bloomTail,
+                                       halation: post.halation, halationRadius: post.halationRadius,
+                                       optics: post.diffractionGlare ? GlareModel.optics(frame: frame) : nil)
+    }
+
+    /// Share of each channel the glare takes from the image (OutputPass keeps 1 minus this).
+    static func strength(frame: FrameContext) -> SIMD3<Float> {
+        guard frame.settings.post.bloom else { return .zero }
+        let levels = frame.resources.texture(downKey).mipmapLevelCount
+        return weights(frame: frame, levels: levels).reduce(SIMD3<Float>.zero, +)
     }
 
     public func execute(frame: FrameContext) throws {
@@ -103,14 +119,15 @@ public final class BloomPass: RenderPass {
         let upTex = r.texture(Self.upKey)
         let levels = downTex.mipmapLevelCount
         // Up: up_i = w_i · down_i + tent(up_{i+1}); the smallest level enters with its own weight.
-        let weights = Self.levelWeights(count: levels, tail: post.bloomTail)
+        let weights = Self.weights(frame: frame, levels: levels)
         let dirt = r.textureIfPresent(Self.dirtMaskKey)
         var lower = try r.mipView(downTex, level: levels - 1)
+        // The smallest level enters with its own weight; after that the chain is already weighted.
         var lowerWeight = weights[levels - 1]
         for level in stride(from: levels - 2, through: 0, by: -1) {
             let dst = level == 0 ? try r.mipView(.bloomPyramid, level: 0) : try r.mipView(upTex, level: level)
-            let p = UpParams(srcTexel: SIMD2(1 / Float(lower.width), 1 / Float(lower.height)),
-                             weight: weights[level], upWeight: lowerWeight,
+            let p = UpParams(weight: SIMD4(weights[level], 0), upWeight: SIMD4(lowerWeight, 0),
+                             srcTexel: SIMD2(1 / Float(lower.width), 1 / Float(lower.height)),
                              dirt: level == 0 && dirt != nil ? post.bloomDirt : 0)
             enc.setTexture(lower, index: 0)
             enc.setTexture(try r.mipView(downTex, level: level), index: 1)
@@ -119,7 +136,7 @@ public final class BloomPass: RenderPass {
             enc.setValue(p, index: NFBufferIndex.pass)
             up.encode(enc, width: dst.width, height: dst.height)
             lower = dst
-            lowerWeight = 1
+            lowerWeight = SIMD3(repeating: 1)
         }
     }
 
