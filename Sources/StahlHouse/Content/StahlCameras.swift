@@ -11,10 +11,13 @@ enum StahlCameras {
     /// White balance (K) each camera is rendered at (applied through `look(for:)`). The
     /// renderer's default is 6500 K; hero cameras use 3200-3800 K so incandescent reads
     /// warm-neutral and the city keeps its mix of 2700 K, 4000 K and sodium.
+    /// Views of the city alone use 4600 K: the city-lit haze is a warm ~3000 K mix, and at
+    /// 3800 K it turned a flat mauve-grey; at 4600 K it stays the warm brown-grey of night
+    /// photographs of the basin. The terrace sits between (pool and city in one frame).
     /// `--set whiteBalance=<K>` still overrides it.
     static let whiteBalance: [String: Float] = [
-        "shulman": 3400, "terrace": 3600, "pool": 3600, "interior": 3300, "house": 3600,
-        "skyline": 3800, "grid": 3800, "aerial": 3800, "hills": 3800, "overview": 4000,
+        "shulman": 3400, "terrace": 4000, "pool": 3600, "interior": 3300, "house": 3600,
+        "skyline": 4600, "grid": 4600, "aerial": 4600, "hills": 4600, "overview": 4600,
     ]
 
     /// The per-shot presentation settings of a named camera.
@@ -38,6 +41,10 @@ enum StahlCameras {
     /// grey (middle grey = 0.216 * 2^EV nits: 1.2 nits at EV 2.5, 1.7 nits at EV 3), floors and
     /// furniture in the mid-tones and shadows, the night sky 5+ stops under, and the city
     /// as crisp points well above middle grey.
+    /// Views of the city alone (skyline, grid, aerial) have no lit room to meter, so they are
+    /// exposed like night cityscapes, about EV100 1.5-2: the city-lit haze at the horizon
+    /// (~0.2 nits, a Bortle 9 horizon) then sits ~2 stops under middle grey and reads as a
+    /// glowing band instead of black. The terrace splits the difference (pool lamp in frame).
 
     /// Camera at reference-frame `eye`, looking along compass `bearing` (degrees) with `pitch` (degrees, + up).
     static func aimed(eye: SIMD3<Float>, bearing: Float, pitch: Float, focal: Float,
@@ -84,9 +91,9 @@ enum StahlCameras {
                                 sensor: SIMD2(120, 96), aperture: 32, shutter: 180, iso: 100, focus: 12)
 
         // Standing on the entry walk by the pool, looking south over the water to the city.
-        // 24 mm, f/4, 1/3 s, ISO 800: EV100 = log2(16 · 3 / 8) ≈ 2.6.
+        // 24 mm, f/4, 1/2 s, ISO 800: EV100 = log2(16 · 2 / 8) = 2.0.
         cams["terrace"] = aimed(eye: SIMD3(-8.2, 1.65, 7.6), bearing: 188, pitch: -7, focal: 24,
-                                aperture: 4, shutter: 1.0 / 3, iso: 800, focus: 8)
+                                aperture: 4, shutter: 1.0 / 2, iso: 800, focus: 8)
 
         // Low over the pool's west block, looking back north-east at both wings and their reflection.
         // 20 mm, f/4, 1/3 s, ISO 800: EV100 = log2(16 · 3 / 8) ≈ 2.6.
@@ -99,20 +106,20 @@ enum StahlCameras {
                                  aperture: 2.8, shutter: 1.0 / 4, iso: 400, focus: 5)
 
         // Downtown from the pool terrace's south edge: Wilshire Grand at bearing 118.9°, 11.6 km,
-        // its top 0.9° above level. 200 mm, f/5.6, 1 s, ISO 400: EV100 = log2(31.4 / 4) ≈ 2.97.
-        cams["skyline"] = aimed(eye: SIMD3(-1.0, 1.6, 17.2), bearing: 117.5, pitch: -0.6, focal: 200,
-                                aperture: 5.6, shutter: 1, iso: 400, focus: 11_000)
+        // its top 0.9° above level. 200 mm, f/5.6, 2 s, ISO 400: EV100 = log2(31.4 / 8) ≈ 1.97.
+        cams["skyline"] = aimed(eye: SIMD3(0.2, 1.6, 17.2), bearing: 117.5, pitch: -0.6, focal: 200,
+                                aperture: 5.6, shutter: 2, iso: 400, focus: 11_000)
 
         // Straight down N. Sweetzer Ave (X ≈ +15, due south): the avenue's lights converge at the horizon.
-        // 135 mm from the east edge of the living wing's roof line. f/4, 1/2 s, ISO 400: EV100 = 3.0,
-        // so the blocks between the boulevards stay dark.
+        // 135 mm from the east edge of the living wing's roof line. f/4, 1 s, ISO 400: EV100 = 2.0;
+        // the blocks between the boulevards stay dark, the haze over them glows.
         cams["grid"] = aimed(eye: SIMD3(12.0, 1.7, 22.0), bearing: 180.2, pitch: -2.4, focal: 135,
-                             aperture: 4, shutter: 1.0 / 2, iso: 400, focus: 3000)
+                             aperture: 4, shutter: 1, iso: 400, focus: 3000)
 
-        // Above and behind the house, looking over the roof to the basin. 28 mm, f/2.8, 1/3 s, ISO 400:
-        // EV100 = log2(7.84 · 3 / 4) ≈ 2.56.
+        // Above and behind the house, looking over the roof to the basin. 28 mm, f/2.8, 2/3 s, ISO 400:
+        // EV100 = log2(7.84 · 1.5 / 4) ≈ 1.56.
         cams["aerial"] = looking(eye: SIMD3(-14, 38, -42), at: SIMD3(-2, -60, 300), focal: 28,
-                                 aperture: 2.8, shutter: 1.0 / 3, iso: 400, focus: 60)
+                                 aperture: 2.8, shutter: 2.0 / 3, iso: 400, focus: 60)
 
         // Three-quarter exterior of the whole house from the pool side (south-west, a little above the terrace).
         // 24 mm, f/4, 1/3 s, ISO 1600: EV100 = log2(16 · 3 / 16) ≈ 1.6 (outside; the house glows).
