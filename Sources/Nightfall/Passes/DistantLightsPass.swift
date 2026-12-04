@@ -16,9 +16,11 @@ import simd
 /// worst: drawn before them they need a footprint of about 2 output pixels to
 /// stay stable, and read as soft blobs. Drawn after, a far light is one sharp
 /// pixel (minimum footprint `minFootprintPixels`, about 1 output pixel wide)
-/// that sits still because its position is not jittered. The depth test and
-/// the fog still read the render-resolution buffers, at the jittered position
-/// they were drawn with. Cost of the choice: screen-space reflections (water)
+/// that sits still because its position is not jittered. The depth test still
+/// reads the render-resolution depth, at the jittered position it was drawn
+/// with; it is made steady by a wide footprint, a test that tolerates the
+/// ground a light stands on, and a per-light history (`dl_depth_visibility`,
+/// `dl_visibility_history`). Cost of the choice: screen-space reflections (water)
 /// and glass, which run before the resolve, do not see the sprites; water
 /// still gets them from `distantLightsPanorama`.
 ///
@@ -31,8 +33,9 @@ import simd
 ///      brighter by count/N, and the last one fades with the fractional part,
 ///      so the total energy is exact and nothing pops.
 ///   2. Draw one point sprite per kept light (vertex pulling, instanced 32-light
-///      chunks, indirect draw) into an output-size target, dimmed by the fog's
-///      own transmittance at the light's depth (Fog.h `nf_fog_transmittance`).
+///      chunks, indirect draw) into an output-size target, dimmed by the haze
+///      between the camera and the light's tile, from the fog's own medium in
+///      closed form (Atmosphere.h `atmo_view_transmittance`, once per tile).
 ///      A light brighter than one 16-bit float pixel can hold (`peakRadiance`)
 ///      gets a wider footprint, so its energy never depends on where it sits
 ///      inside a pixel.
@@ -63,8 +66,7 @@ import simd
 /// never drops below about one output pixel, twinkle is slow (about 0.4–3 Hz)
 /// and thinning changes smoothly with distance.
 ///
-/// Inputs:  scene distantLights + distantLightTiles, depth, fogVolume,
-///          fogFarScatter, fogFarTransmittance, resolved, environment.
+/// Inputs:  scene distantLights + distantLightTiles, depth, resolved, environment.
 /// Outputs: resolved (overridden by `distantLights.lit` for the rest of the
 ///          frame), distantLightsPanorama.
 public final class DistantLightsPass: RenderPass {
@@ -126,6 +128,8 @@ public final class DistantLightsPass: RenderPass {
     private var mirrorTileInfo: MTLBuffer?
     private var mirrorWork: MTLBuffer?
     private var mirrorWorkCapacity = 0
+    /// Per scene light: its visibility averaged over frames (`dl_visibility_history`).
+    private var visibilityHistory: MTLBuffer?
     /// This frame's mirror planes (`DLMirrors`), set by `prepare`; count 0 = no mirrored draw.
     private var mirrors = DLMirrors()
 
@@ -188,6 +192,13 @@ public final class DistantLightsPass: RenderPass {
     private func ensureCapacity(context: RenderContext, tiles: Int, lights: Int) throws {
         // A tile with n kept lights emits ceil(n / chunk) chunks.
         let work = tiles + lights / Self.chunk + 16
+        if (visibilityHistory?.length ?? 0) < max(lights, 1) * 4 {
+            // Zero never matches a frame stamp, so every light starts without history.
+            let b = try context.makeBuffer(length: max(lights, 1) * 4, label: "DistantLights.visibilityHistory",
+                                           options: .storageModeShared)
+            memset(b.contents(), 0, b.length)
+            visibilityHistory = b
+        }
         guard tiles > tileCapacity || work > workCapacity else { return }
         tileCapacity = max(tiles, 1)
         workCapacity = work
@@ -430,8 +441,7 @@ public final class DistantLightsPass: RenderPass {
         frame.bindCommon(enc)
         enc.setVertexValue(params, index: NFBufferIndex.pass)
         let r = frame.resources
-        enc.setVertexTextures([r.texture(.depth), r.texture(.fogVolume), r.texture(.fogFarScatter),
-                               r.texture(.fogFarTransmittance)], range: 0..<4)
+        enc.setVertexTexture(r.texture(.depth), index: 0)
         // The front-most glass at each pixel (ForwardReflections' pre-pass): lights behind a pane
         // are dimmed by it. Only read when that pass ran this frame (counts.z, set in makeParams).
         if let front = r.textureIfPresent(ForwardReflectionsPass.frontKey),
@@ -446,6 +456,9 @@ public final class DistantLightsPass: RenderPass {
                 enc.setVertexBuffer(args, offset: 0, index: NFBufferIndex.pass + 3)
                 enc.setVertexBuffer(starBuffer, offset: 0, index: NFBufferIndex.pass + 4)
                 enc.setVertexBuffer(r.buffer(.exposure), offset: 0, index: NFBufferIndex.pass + 5)
+            }
+            if draw.pipeline === viewPipeline {
+                enc.setVertexBuffer(visibilityHistory, offset: 0, index: NFBufferIndex.pass + 6)
             }
             if draw.pipeline === mirrorPipeline, let mask = r.textureIfPresent(.mirrorMask) {
                 enc.setVertexValue(mirrors, index: NFBufferIndex.pass + 6)

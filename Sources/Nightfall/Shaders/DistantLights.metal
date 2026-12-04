@@ -52,11 +52,13 @@
 //                       the view, with the same fragment shader, so stars and
 //                       glare follow from the dimmer light by themselves.
 //
-// Fog. Each light is dimmed by the fog's own transmittance at the light's
-// depth (Fog.h nf_fog_transmittance: near froxels times the far raymarch),
-// the same factor the surface behind it got, so it is dimmed exactly once and
-// agrees with the fog. The panorama uses the same medium in closed form
-// (Atmosphere.h atmo_view_transmittance).
+// Fog. Each light is dimmed by the haze between the camera and its tile, from
+// the same medium the fog pass integrates, in closed form (Atmosphere.h
+// atmo_view_transmittance), once per tile in the cull, as for the panorama
+// and the mirrors. It used to read the fog pass's textures at the light's
+// pixel, but those are drawn with this frame's jitter and the far raymarch
+// is dithered along the ray every frame; the lights are drawn after the
+// temporal resolve, so nothing averaged that out and the city flickered.
 //
 // Scattered light is split by angle. The fog owns the city light the haze
 // scatters at large angles (the glow over the city, from the emission map).
@@ -65,8 +67,7 @@
 // cone, worked out on the CPU), plus the optional artistic haloStrength. The
 // cone is tiny next to the city, so the two hardly overlap.
 //
-// Inputs:  distantLights, distantLightTiles, depth, fogVolume, fogFarScatter,
-//          fogFarTransmittance, AtmosphereParams (panorama and mirrors, in the
+// Inputs:  distantLights, distantLightTiles, depth, AtmosphereParams (in the
 //          cull), mirrorMask
 // Outputs: sceneColor (additive), distantLightsPanorama
 
@@ -309,7 +310,8 @@ kernel void dl_cull_tiles(constant DLParams& p [[buffer(NFBufferIndexPass)]],
     }
     float keep = dl_tile_keep(tile, camera, distance, p.thinning.w, p.thinning.z, p.thinning.x, p.thinning.y);
     uint count = uint(ceil(keep));
-    viewTileInfo[tid] = float4(float(count), keep - float(count - 1u), n / keep, 0.0f);
+    float3 t = atmo_view_transmittance(atmo, camera, 0.5f * (lo + hi));
+    viewTileInfo[tid] = float4(float(count), keep - float(count - 1u), n / keep, as_type<float>(dl_pack_unorm10(t)));
     dl_emit_chunks(args, DL_ARG_VIEW, DL_STAT_VIEW, viewWork, p.counts.y, tid, count);
 }
 
@@ -339,6 +341,7 @@ struct DLLight {
     float seed;
     float weight;         // thinning weight x boost
     float tileInfoW;      // tileInfo.w of the light's tile
+    uint index;           // in scene.distantLights
 };
 
 static bool dl_fetch(constant NFSceneResources& scene, device const uint2* work, device const float4* tileInfo,
@@ -357,6 +360,7 @@ static bool dl_fetch(constant NFSceneResources& scene, device const uint2* work,
     out.seed = l.colorSeed.w;
     out.weight = info.z * (k + 1u == count ? info.y : 1.0f);
     out.tileInfoW = info.w;
+    out.index = tile.firstLight + k;
     return true;
 }
 
@@ -395,6 +399,91 @@ static DLPoint dl_finish(DLLight l, float d, float2 px, float sigma, bool coreOn
                          constant DLParams& p, device atomic_uint* args, device DLStar* stars,
                          constant NFExposure& exposure, constant NFFrameUniforms& frame);
 
+// How much of a light the opaque scene lets through, from the 4x4 render texels of depth
+// around it (reverse-Z), weighted by a tent two texels wide. The texels split into two kinds:
+//  - occluders: much nearer than the light (a mullion, the house, a near hill). They hide it,
+//    weighted by their share of the tent, which gives soft silhouettes.
+//  - background: about as far as the light: the ground or building it stands on, or a ridge in
+//    front of it. The light sits on or above that surface, so it is hidden only when it is
+//    behind the farthest of those texels (with 2 % to spare for the coarse terrain).
+// The old test checked each of the 2x2 nearest texels on its own. On terrain seen at a grazing
+// angle one render texel spans tens of metres of depth, so the texels in front of a street lamp
+// hid it, and which ones those were changed with the jitter every frame: the city flickered
+// with the camera standing still. The wide tent also makes silhouettes change smoothly as the
+// jitter moves the footprint by up to half a texel.
+//
+// Returns x = the visibility, y and z = its lowest and highest value with the tent moved by
+// half a texel each way (how far the jitter alone can move it), for the history clamp below.
+inline float3 dl_depth_visibility(depth2d<float> depth, float2 rpx, float2 rsize, float lightDepth,
+                                  constant NFFrameUniforms& frame) {
+    // All 16 texels stay inside the valid region.
+    float2 rpc = clamp(rpx, float2(2.0f), max(rsize - 2.0f, float2(2.0f)));
+    float2 base = floor(rpc - 0.5f);                 // top-left texel of the central 2x2
+    float2 corner = (base + 1.0f) * frame.invRenderCapacity;
+    // Texel k (0..3) has its centre at base + k - 0.5; o = open (not an occluder).
+    float4 g[4];
+    float farthest = 1e30f;
+    float4 o[4];
+    for (int b = 0; b < 4; ++b) {
+        int bx = b & 1, by = b >> 1;
+        // gather order: (u0,v1) (u1,v1) (u1,v0) (u0,v0)
+        g[b] = depth.gather(nf_point_clamp, corner, int2(2 * bx - 1, 2 * by - 1));
+        bool4 occluder = g[b] > lightDepth * 1.5f;
+        float4 background = select(g[b], float4(1e30f), occluder);
+        farthest = min(farthest, min(min(background.x, background.y), min(background.z, background.w)));
+        o[b] = select(float4(1.0f), float4(0.0f), occluder);
+    }
+    // A soft step over 5 % of depth, so a light just behind a ridge fades instead of popping.
+    float behind = farthest < 1e30f ? saturate((lightDepth * 1.02f / max(farthest, 1e-30f) - 0.95f) / 0.05f) : 0.0f;
+    float3 result = float3(0.0f, 1.0f, 0.0f);
+    const float2 shifts[5] = { float2(0.0f), float2(-0.5f, -0.5f), float2(0.5f, -0.5f), float2(-0.5f, 0.5f), float2(0.5f, 0.5f) };
+    for (int s = 0; s < 5; ++s) {
+        float2 centre = rpc + shifts[s];
+        float wx[4], wy[4];
+        for (int k = 0; k < 4; ++k) {
+            float2 dx = abs(base + float(k - 1) + 0.5f - centre);
+            wx[k] = max(2.0f - dx.x, 0.0f);
+            wy[k] = max(2.0f - dx.y, 0.0f);
+        }
+        float open = 0.0f, total = 0.0f;
+        for (int b = 0; b < 4; ++b) {
+            int bx = b & 1, by = b >> 1;
+            float4 w = float4(wx[2 * bx] * wy[2 * by + 1], wx[2 * bx + 1] * wy[2 * by + 1],
+                              wx[2 * bx + 1] * wy[2 * by], wx[2 * bx] * wy[2 * by]);
+            open += dot(w, o[b]);
+            total += dot(w, float4(1.0f));
+        }
+        float v = behind * open / max(total, 1e-6f);
+        if (s == 0) result.x = v;
+        result.y = min(result.y, v);
+        result.z = max(result.z, v);
+    }
+    return result;
+}
+
+// Each light's visibility is averaged over frames, the way the temporal resolve averages the
+// scene behind it: the depth buffer is drawn with a new jitter every frame, so near a
+// silhouette (and behind trees) the visibility changes from frame to frame even with the
+// camera still. The history is clamped to the range the jitter alone could give this frame,
+// (plus a margin), so a light that a moving mullion covers or uncovers still follows quickly.
+// One uint per scene light: high 16 bits = (frame index & 0x7fff) | 0x8000, low 16 = visibility.
+#define DL_VIS_HISTORY_BLEND 0.2f
+// Extra room around that range: trees and other fine geometry alias in the depth buffer
+// itself, which moving the tent does not show.
+#define DL_VIS_HISTORY_MARGIN 0.35f
+inline float dl_visibility_history(device uint* history, uint index, float3 v, constant NFFrameUniforms& frame) {
+    uint stored = history[index];
+    uint stamp = (frame.frameIndex & 0x7fffu) | 0x8000u;
+    uint expected = ((frame.frameIndex - 1u) & 0x7fffu) | 0x8000u;
+    float result = v.x;
+    if ((stored >> 16) == expected && (frame.flags & NFFrameFlagHistoryInvalid) == 0u) {
+        float previous = clamp(float(stored & 0xffffu) * (1.0f / 65535.0f), v.y - DL_VIS_HISTORY_MARGIN, v.z + DL_VIS_HISTORY_MARGIN);
+        result = mix(previous, v.x, DL_VIS_HISTORY_BLEND);
+    }
+    history[index] = (stamp << 16) | uint(saturate(result) * 65535.0f + 0.5f);
+    return result;
+}
+
 // One point per light, vertex-pulled from the chunk list. Writes into the pass's own
 // `direct` target: rgb = radiance, a = luminance of the haze-scattered (halo) light.
 vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
@@ -402,14 +491,12 @@ vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                               device const uint2* work [[buffer(NFBufferIndexPass + 1)]],
                               device const float4* tileInfo [[buffer(NFBufferIndexPass + 2)]],
                               depth2d<float> depth [[texture(0)]],
-                              texture3d<float> fogVolume [[texture(1)]],
-                              texture2d<float> fogFarScatter [[texture(2)]],
-                              texture2d<float> fogFarTransmittance [[texture(3)]],
                               texture2d<float> glassFront [[texture(4)]],
                               depth2d<float> glassFrontDepth [[texture(5)]],
                               device atomic_uint* args [[buffer(NFBufferIndexPass + 3)]],
                               device DLStar* stars [[buffer(NFBufferIndexPass + 4)]],
                               constant NFExposure& exposure [[buffer(NFBufferIndexPass + 5)]],
+                              device uint* visHistory [[buffer(NFBufferIndexPass + 6)]],
                               constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                               constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
     DLLight l;
@@ -440,19 +527,13 @@ vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float2 rpx = nf_ndc_to_uv(clipJ.xy / clipJ.w) * rsize;
     float lightDepth = clipJ.z / clipJ.w;
 
-    // Depth test against the opaque scene: bilinear 2x2 gather, soft at silhouettes. The
-    // gather's 2x2 footprint stays inside the valid region of the render-size depth.
-    float2 rpc = clamp(rpx, float2(1.0f), max(rsize - 1.0f, float2(1.0f)));
-    float2 uv = clamp(rpx, float2(0.5f), rsize - 0.5f) * frame.invRenderSize;   // screen uv (fog lookup)
-    float2 f = fract(rpc - 0.5f);
-    float4 g = depth.gather(nf_point_clamp, rpc * frame.invRenderCapacity);      // (u0,v1) (u1,v1) (u1,v0) (u0,v0)
-    float4 w = float4((1.0f - f.x) * f.y, f.x * f.y, f.x * (1.0f - f.y), (1.0f - f.x) * (1.0f - f.y));
-    float4 pass = select(float4(0.0f), float4(1.0f), lightDepth * 1.003f >= g);
-    float visibility = dot(w, pass);
+    // Depth test against the opaque scene, soft at silhouettes, averaged over frames.
+    float visibility = dl_visibility_history(visHistory, l.index,
+                                             dl_depth_visibility(depth, rpx, rsize, lightDepth, frame), frame);
     if (visibility <= 0.0f) return dl_culled();
 
-    // Fog between the camera and the light (clip.w is the light's linear view depth).
-    float3 T = nf_fog_transmittance(uv, clip.w, fogVolume, fogFarScatter, fogFarTransmittance, nf_render_valid(0.5f, frame), p.misc.y);
+    // Haze between the camera and the light's tile (worked out in the cull).
+    float3 T = dl_unpack_unorm10(as_type<uint>(l.tileInfoW));
     float tLight = max(nf_luminance(T), 1e-4f);
     // Glass between the camera and the light. The sprites are drawn after the glass was blended,
     // so they would skip its dimming: a clear pane lets through 1 - (its total reflectance),

@@ -328,8 +328,13 @@ Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
     the air uses them. (Stage 5)
 15. `DistantLightsPass` — LOD light sprites: millions of city lights as
     energy-conserving HDR points with twinkle, drawn over the fogged scene and
-    dimmed by the fog's own transmittance at each light's depth (exactly
-    once). The haze's glow around the city comes from the fog (emission map),
+    dimmed once by the haze between the camera and the light (the fog's own
+    medium in closed form, per tile; not the fog textures, which are
+    jittered and dithered every frame). The depth test is made steady: a
+    4×4-texel tent, a light is hidden by what stands well in front of it or
+    when it is behind all of the surface around it, and each light's
+    visibility is averaged over frames in a per-light history buffer,
+    clamped to what the jitter alone could change. The haze's glow around the city comes from the fog (emission map),
     not from the sprites. Not in the article; needed for a city at night and
     modelled on GTA V's distant light LODs. Lights bright enough get a
     diffraction star (spikes from the aperture blades, length from the

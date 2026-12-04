@@ -23,6 +23,8 @@ final class StarEnergyTests: XCTestCase {
         let scene = Scene()
         _ = scene.add(Material(name: "unused"))       // a scene needs a material
         scene.distantLights = [DistantLight(position: Self.lightPosition, color: SIMD3(1, 0.8, 0.6), intensity: intensity)]
+        // Clear air: the default haze would dim a light 2 km away to about 5 %.
+        scene.environment.fog.density = 0
         var camera = Camera.lookingAt(eye: .zero, target: Self.lightPosition)
         camera.focalLength = 50
         camera.aperture = 11                       // stopped down: strong spikes
