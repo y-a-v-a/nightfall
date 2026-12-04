@@ -398,6 +398,21 @@ public struct RenderSettings: Equatable, Sendable {
         case .low, .film:
             break
         }
+        // Software ray tracing (measured on M2 at 2560x1440 output): the
+        // heaviest views cost about 32 ms at render scale 0.5 and 25 ms at
+        // 0.4, so dynamic resolution may go down to 0.4 to stay under 28 ms.
+        // With dynamic resolution off, `high` renders at 0.5.
+        switch quality {
+        case .medium:
+            s.dynamicResolution.minScale = 0.4
+        case .high:
+            s.upscaling.renderScale = 0.5
+            s.dynamicResolution.minScale = 0.4
+        case .ultra:
+            s.dynamicResolution.minScale = 0.45
+        case .low, .film:
+            break
+        }
         return s
     }
 
@@ -470,6 +485,18 @@ public struct RenderSettings: Equatable, Sendable {
             s.gi.ignoreLightFlicker = false
             s.shadows.halfResolutionVisibility = false
             s.upscaling.renderScale = 1
+        }
+        // Real-time tiers: dynamic resolution between the preset's scale (the
+        // most it renders) and a floor; film renders every frame at one scale.
+        if quality != .film {
+            s.dynamicResolution.enabled = true
+            s.dynamicResolution.maxScale = s.upscaling.renderScale
+            switch quality {
+            case .low: s.dynamicResolution.minScale = 0.4
+            case .medium: s.dynamicResolution.minScale = 0.45
+            case .high: s.dynamicResolution.minScale = 0.5
+            case .ultra, .film: s.dynamicResolution.minScale = 0.55
+            }
         }
         return s
     }

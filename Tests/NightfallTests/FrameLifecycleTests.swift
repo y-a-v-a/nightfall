@@ -109,7 +109,9 @@ final class TargetSizeTests: XCTestCase {
 
     func testResizingEveryFrame() throws {
         let context = try RenderContext()
-        let renderer = try Renderer(context: context, settings: .high)
+        var settings = RenderSettings.high
+        settings.dynamicResolution.enabled = false   // this test sets the scale itself
+        let renderer = try Renderer(context: context, settings: settings)
         renderer.fixedTimeStep = 1.0 / 60.0
         let scene = RenderSmokeTests().makeScene()
         let camera = Camera.lookingAt(eye: SIMD3(0, 1.5, 5), target: SIMD3(0, 0.5, 0))

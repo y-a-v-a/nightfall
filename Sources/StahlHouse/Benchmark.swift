@@ -71,6 +71,8 @@ func runBenchmark(_ o: Options) {
                 r.resetHistory()
                 r.resetDynamicResolution()
                 let start = cam
+                let trace = ProcessInfo.processInfo.environment["NIGHTFALL_BENCH_TRACE"] == "1"
+                var scales: [Float] = []
                 for frame in 0..<(o.warmup + o.frames) {
                     if frame == o.warmup {
                         r.waitUntilIdle()
@@ -86,9 +88,15 @@ func runBenchmark(_ o: Options) {
                         cam.setYawPitch(yaw: yp.yaw + benchYaw * n * .pi / 180, pitch: yp.pitch)
                     }
                     try r.render(scene: scene, camera: cam, to: target)
+                    if trace, frame >= o.warmup { scales.append(r.currentRenderScale) }
                 }
                 r.waitUntilIdle()
                 let gpu = r.timings.frameSamples
+                if trace {
+                    for (i, ms) in gpu.enumerated() {
+                        print(String(format: "trace %@ %d %.2f %.2f", name, i, ms, i < scales.count ? scales[i] : 0))
+                    }
+                }
                 let cpu = r.timings.cpuSamples
                 let c = BenchCase(camera: name, moving: moving,
                                   gpuMean: gpu.isEmpty ? 0 : gpu.reduce(0, +) / Double(gpu.count),
