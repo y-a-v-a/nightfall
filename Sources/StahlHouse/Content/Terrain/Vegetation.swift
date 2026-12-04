@@ -202,9 +202,26 @@ enum Vegetation {
         batch.add(Soft.tube([p, p + SIMD3(0, forkH * 0.5, 0) + lean * forkH * 0.35 + SIMD3(0.15, 0, -0.1), fork],
                             radius: r0, bend: forkH * 0.3, sides: 8, caps: false, taper: 0.35), materials.bark)
         var tuftCount = 0
+        // A pad of needles: a domed, finely lumped centre with smaller clumps around its rim,
+        // so the outline against the city is scalloped rather than one flat polygon. The pad's
+        // own randomness comes from a generator seeded by the two values drawn here, so the
+        // main sequence (and everything placed after this tree) is unchanged.
         func tuft(_ c: SIMD3<Float>, _ s: Float) {
-            batch.add(blob(center: c, radius: s, squash: rng.range(0.35, 0.5), roughness: 0.6,
-                           seed: UInt32(truncatingIfNeeded: rng.next()), detail: false, flatBottom: 0.25), materials.foliage)
+            let squash = rng.range(0.35, 0.5)
+            let seed = rng.next()
+            var local = ContentRNG(seed: seed)
+            let dome = s * 1.15
+            batch.add(blob(center: c, radius: dome, squash: squash + 0.18, roughness: 0.4,
+                           seed: UInt32(truncatingIfNeeded: seed), detail: true, flatBottom: 0.3), materials.foliage)
+            let rim = 4 + local.int(3)
+            let a0 = local.range(0, 2 * .pi)
+            for i in 0..<rim {
+                let a = a0 + Float(i) / Float(rim) * 2 * .pi + local.range(-0.35, 0.35)
+                let r = dome * local.range(0.8, 1.1)
+                let q = c + SIMD3(cos(a) * r, dome * local.range(-0.22, 0.05), sin(a) * r)
+                batch.add(blob(center: q, radius: dome * local.range(0.38, 0.55), squash: local.range(0.55, 0.8), roughness: 0.5,
+                               seed: UInt32(truncatingIfNeeded: local.next()), detail: false, flatBottom: 0.3), materials.foliage)
+            }
             tuftCount += 1
         }
         let limbs = 5 + rng.int(3)
