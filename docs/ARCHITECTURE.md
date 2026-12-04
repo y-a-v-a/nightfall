@@ -432,7 +432,14 @@ normal) and scenecolor. Clusters, fog and the ray-traced views are drawn into
   exposure (Shulman's double exposure). Per-camera exposure tweaks like this
   come from `SceneProvider.look(forCamera:)`.
 - TLAS instance masks: `NF_RT_MASK_OPAQUE` (0x01), `NF_RT_MASK_GLASS` (0x02),
-  `NF_RT_MASK_WATER` (0x04). The trace helpers default to `NF_RT_MASK_ALL`.
+  `NF_RT_MASK_WATER` (0x04), `NF_RT_MASK_CUTOUT` (0x08). The trace helpers
+  default to `NF_RT_MASK_ALL`. An instance with an alpha-tested submesh gets
+  only `NF_RT_MASK_CUTOUT`, and its alpha-tested submeshes are non-opaque in
+  the BLAS. The helpers trace everything else with the usual opaque query,
+  then, only when `NFSceneUniforms.flags` has `NF_SCENE_FLAG_CUTOUTS`, run a
+  second query over the cutout instances that keeps a hit only where the
+  base-colour alpha passes the cutoff. A mask with `NF_RT_MASK_OPAQUE` also
+  sees cutouts.
 - `InstanceFlags.rayTracingOnly` (additive): the Stahl hillside is traced as a
   36 k-triangle ground proxy while its 2.8 M-triangle render meshes are
   raster-only.

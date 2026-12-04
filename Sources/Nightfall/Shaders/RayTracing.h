@@ -9,8 +9,10 @@
 // NFSceneUniforms.flags & 1) before tracing.
 //
 // Instance masks (ShaderTypes.h): NF_RT_MASK_OPAQUE, NF_RT_MASK_GLASS,
-// NF_RT_MASK_WATER. Every helper takes an optional `mask` (default
-// NF_RT_MASK_ALL, which sees everything), e.g.
+// NF_RT_MASK_WATER, NF_RT_MASK_CUTOUT. Alpha-tested cutouts are handled
+// inside the helpers (a mask with NF_RT_MASK_OPAQUE sees them, holes and
+// all). Every helper takes an optional `mask` (default NF_RT_MASK_ALL,
+// which sees everything), e.g.
 //   nf_trace_closest(scene, P, dir, tMin, tMax, NF_RT_MASK_OPAQUE)   // skip glass and water
 //   nf_trace_occluded(scene, P, L, tMin, tMax, NF_RT_MASK_OPAQUE)    // shadow ray through glass
 
@@ -32,10 +34,96 @@ struct NFRayHit {
 };
 
 inline bool nf_scene_has_ray_tracing(constant NFSceneResources& scene) {
-    return (scene.uniforms->flags & 1u) != 0u;
+    return (scene.uniforms->flags & NF_SCENE_FLAG_RAY_TRACING) != 0u;
 }
 
-// Closest hit along a ray. All scene geometry is opaque.
+// MARK: - Alpha-tested cutouts (see ShaderTypes.h, "Choosing what a ray sees")
+
+// True when the scene has cutout instances and the caller's mask would see
+// them (any mask with NF_RT_MASK_OPAQUE or NF_RT_MASK_CUTOUT).
+inline bool nf_rt_trace_cutouts(constant NFSceneResources& scene, uint mask) {
+    return (scene.uniforms->flags & NF_SCENE_FLAG_CUTOUTS) != 0u && (mask & (NF_RT_MASK_OPAQUE | NF_RT_MASK_CUTOUT)) != 0u;
+}
+
+// What a candidate (non-opaque) triangle of a cutout instance is.
+#define NF_RT_CANDIDATE_REJECT 0u   // a hole of an alpha-tested surface (or water the mask leaves out)
+#define NF_RT_CANDIDATE_SOLID  1u   // alpha test passed: an ordinary hit
+#define NF_RT_CANDIDATE_GLASS  2u   // an alpha-blend (glass) submesh
+
+// Alpha test of one triangle of `instanceIndex` at barycentrics `bary`: the
+// same alpha as the G-buffer and shadow maps (base colour alpha x vertex
+// alpha x base-colour texture alpha, at the sharpest mip) against the
+// material's cutoff.
+inline uint nf_rt_classify_candidate(constant NFSceneResources& scene, uint instanceIndex, uint geometry, uint primitive,
+                                     float2 bary) {
+    NFInstance inst = scene.instances[instanceIndex];
+    NFMaterial m = scene.materials[scene.instanceMaterials[inst.materialOffset + geometry]];
+    if (m.alphaMode == NFAlphaModeBlend) return NF_RT_CANDIDATE_GLASS;
+    if (m.alphaMode != NFAlphaModeMask) return NF_RT_CANDIDATE_SOLID;
+    NFSubmesh sub = scene.submeshes[inst.firstSubmesh + geometry];
+    uint base = sub.indexOffset + primitive * 3u;
+    NFVertex v0 = scene.vertices[sub.vertexOffset + scene.indices[base + 0]];
+    NFVertex v1 = scene.vertices[sub.vertexOffset + scene.indices[base + 1]];
+    NFVertex v2 = scene.vertices[sub.vertexOffset + scene.indices[base + 2]];
+    float3 w = float3(1.0f - bary.x - bary.y, bary.x, bary.y);
+    float2 uv = v0.uv0 * w.x + v1.uv0 * w.y + v2.uv0 * w.z;
+    float vertexAlpha = nf_unpack_rgba8(v0.color).a * w.x + nf_unpack_rgba8(v1.color).a * w.y + nf_unpack_rgba8(v2.color).a * w.z;
+    float alpha = m.baseColor.a * vertexAlpha * nf_sample_scene_texture_level(scene, m.baseColorTexture, uv, 0.0f, float4(1.0f)).a;
+    return alpha >= m.alphaCutoff ? NF_RT_CANDIDATE_SOLID : NF_RT_CANDIDATE_REJECT;
+}
+
+// Closest hit among the cutout instances only, in (tMin, tMax): opaque
+// submeshes are committed by the traversal itself, alpha-tested ones only
+// where their alpha passes. Glass submeshes count as hits when
+// `glassIsSolid`, otherwise rays pass through them. Returns false when
+// nothing is hit before tMax; `r` is left alone then.
+inline bool nf_trace_cutouts_closest(constant NFSceneResources& scene, float3 origin, float3 direction, float tMin, float tMax,
+                                     bool glassIsSolid, thread NFRayHit& r) {
+    ray ry(origin, direction, tMin, tMax);
+    intersection_params params;
+    params.assume_geometry_type(geometry_type::triangle);
+    intersection_query<triangle_data, instancing> q;
+    q.reset(ry, scene.accelerationStructure, NF_RT_MASK_CUTOUT, params);
+    while (q.next()) {
+        if (q.get_candidate_intersection_type() != intersection_type::triangle) continue;
+        uint kind = nf_rt_classify_candidate(scene, q.get_candidate_instance_id(), q.get_candidate_geometry_id(),
+                                             q.get_candidate_primitive_id(), q.get_candidate_triangle_barycentric_coord());
+        if (kind == NF_RT_CANDIDATE_SOLID || (kind == NF_RT_CANDIDATE_GLASS && glassIsSolid)) q.commit_triangle_intersection();
+    }
+    if (q.get_committed_intersection_type() != intersection_type::triangle) return false;
+    r.hit = true;
+    r.distance = q.get_committed_distance();
+    r.instanceIndex = q.get_committed_instance_id();
+    r.geometryIndex = q.get_committed_geometry_id();
+    r.primitiveIndex = q.get_committed_primitive_id();
+    r.barycentrics = q.get_committed_triangle_barycentric_coord();
+    r.frontFacing = q.is_committed_triangle_front_facing();
+    return true;
+}
+
+// True when a cutout instance blocks (tMin, tMax) (any hit; same rules).
+inline bool nf_trace_cutouts_occluded(constant NFSceneResources& scene, float3 origin, float3 direction, float tMin, float tMax,
+                                      bool glassIsSolid) {
+    ray ry(origin, direction, tMin, tMax);
+    intersection_params params;
+    params.assume_geometry_type(geometry_type::triangle);
+    params.accept_any_intersection(true);
+    intersection_query<triangle_data, instancing> q;
+    q.reset(ry, scene.accelerationStructure, NF_RT_MASK_CUTOUT, params);
+    while (q.next()) {
+        if (q.get_candidate_intersection_type() != intersection_type::triangle) continue;
+        uint kind = nf_rt_classify_candidate(scene, q.get_candidate_instance_id(), q.get_candidate_geometry_id(),
+                                             q.get_candidate_primitive_id(), q.get_candidate_triangle_barycentric_coord());
+        if (kind == NF_RT_CANDIDATE_SOLID || (kind == NF_RT_CANDIDATE_GLASS && glassIsSolid)) {
+            q.commit_triangle_intersection();
+            q.abort();
+        }
+    }
+    return q.get_committed_intersection_type() != intersection_type::none;
+}
+
+// Closest hit along a ray. Glass counts as a hit (force_opacity(opaque));
+// alpha-tested cutouts only where their alpha passes.
 inline NFRayHit nf_trace_closest(constant NFSceneResources& scene, float3 origin, float3 direction, float tMin, float tMax,
                                  uint mask = NF_RT_MASK_ALL) {
     NFRayHit r;
@@ -49,7 +137,7 @@ inline NFRayHit nf_trace_closest(constant NFSceneResources& scene, float3 origin
     intersector<triangle_data, instancing> isect;
     isect.assume_geometry_type(geometry_type::triangle);
     isect.force_opacity(forced_opacity::opaque);
-    auto result = isect.intersect(ry, scene.accelerationStructure, mask);
+    auto result = isect.intersect(ry, scene.accelerationStructure, mask & ~NF_RT_MASK_CUTOUT);
     if (result.type == intersection_type::triangle) {
         r.hit = true;
         r.distance = result.distance;
@@ -59,10 +147,13 @@ inline NFRayHit nf_trace_closest(constant NFSceneResources& scene, float3 origin
         r.barycentrics = result.triangle_barycentric_coord;
         r.frontFacing = result.triangle_front_facing;
     }
+    if (nf_rt_trace_cutouts(scene, mask))
+        nf_trace_cutouts_closest(scene, origin, direction, tMin, r.distance, (mask & NF_RT_MASK_GLASS) != 0u, r);
     return r;
 }
 
 // Any hit (shadow / visibility rays). True when something blocks the segment.
+// Glass blocks; alpha-tested cutouts block where their alpha passes.
 inline bool nf_trace_occluded(constant NFSceneResources& scene, float3 origin, float3 direction, float tMin, float tMax,
                               uint mask = NF_RT_MASK_ALL) {
     if (!nf_scene_has_ray_tracing(scene)) return false;
@@ -71,8 +162,10 @@ inline bool nf_trace_occluded(constant NFSceneResources& scene, float3 origin, f
     isect.assume_geometry_type(geometry_type::triangle);
     isect.force_opacity(forced_opacity::opaque);
     isect.accept_any_intersection(true);
-    auto result = isect.intersect(ry, scene.accelerationStructure, mask);
-    return result.type != intersection_type::none;
+    auto result = isect.intersect(ry, scene.accelerationStructure, mask & ~NF_RT_MASK_CUTOUT);
+    if (result.type != intersection_type::none) return true;
+    return nf_rt_trace_cutouts(scene, mask)
+        && nf_trace_cutouts_occluded(scene, origin, direction, tMin, tMax, (mask & NF_RT_MASK_GLASS) != 0u);
 }
 
 // A hit turned into everything shading needs.

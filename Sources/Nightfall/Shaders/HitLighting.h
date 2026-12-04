@@ -81,7 +81,9 @@ inline bool rt_hit_is_glass(constant NFSceneResources& scene, NFRayHit h, thread
 
 // Closest hit, ignoring glass entirely: glass geometry is non-opaque in the
 // acceleration structure and culled here, so this is one traversal no matter
-// how many panes the ray crosses (their tint is not applied).
+// how many panes the ray crosses (their tint is not applied). Alpha-tested
+// cutouts are hit where their alpha passes (a second, short query over the
+// cutout instances only, when the scene has any; RayTracing.h).
 inline NFRayHit rt_trace_opaque(constant NFSceneResources& scene, float3 origin, float3 dir, float tMin, float tMax) {
     NFRayHit r;
     r.hit = false;
@@ -94,7 +96,7 @@ inline NFRayHit rt_trace_opaque(constant NFSceneResources& scene, float3 origin,
     intersector<triangle_data, instancing> isect;
     isect.assume_geometry_type(geometry_type::triangle);
     isect.set_opacity_cull_mode(opacity_cull_mode::non_opaque);
-    auto result = isect.intersect(ry, scene.accelerationStructure, 0xFFu);
+    auto result = isect.intersect(ry, scene.accelerationStructure, NF_RT_MASK_ALL & ~NF_RT_MASK_CUTOUT);
     if (result.type == intersection_type::triangle) {
         r.hit = true;
         r.distance = result.distance;
@@ -104,6 +106,7 @@ inline NFRayHit rt_trace_opaque(constant NFSceneResources& scene, float3 origin,
         r.barycentrics = result.triangle_barycentric_coord;
         r.frontFacing = result.triangle_front_facing;
     }
+    if (nf_rt_trace_cutouts(scene, NF_RT_MASK_ALL)) nf_trace_cutouts_closest(scene, origin, dir, tMin, r.distance, false, r);
     return r;
 }
 
@@ -130,6 +133,7 @@ inline NFRayHit rt_trace_scene(constant NFSceneResources& scene, float3 origin, 
 // Any-hit shadow query with the smallest intersector: no triangle data (the
 // hit position and barycentrics are not needed), opaque, triangles only.
 // Glass is culled (non-opaque): light passes through windows untinted.
+// Alpha-tested cutouts block where their alpha passes (second query, as above).
 inline bool rt_occluded(constant NFSceneResources& scene, float3 origin, float3 dir, float tMax) {
     if (!nf_scene_has_ray_tracing(scene)) return false;
     ray ry(origin, dir, 0.0f, tMax);
@@ -137,7 +141,8 @@ inline bool rt_occluded(constant NFSceneResources& scene, float3 origin, float3 
     isect.assume_geometry_type(geometry_type::triangle);
     isect.set_opacity_cull_mode(opacity_cull_mode::non_opaque);
     isect.accept_any_intersection(true);
-    return isect.intersect(ry, scene.accelerationStructure, 0xFFu).type != intersection_type::none;
+    if (isect.intersect(ry, scene.accelerationStructure, NF_RT_MASK_ALL & ~NF_RT_MASK_CUTOUT).type != intersection_type::none) return true;
+    return nf_rt_trace_cutouts(scene, NF_RT_MASK_ALL) && nf_trace_cutouts_occluded(scene, origin, dir, 0.0f, tMax, false);
 }
 
 // Transmittance along a segment (0 when an opaque surface blocks it).

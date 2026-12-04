@@ -56,18 +56,32 @@ enum NFBufferIndex {
 //     and its pane in one mesh) gets every bit that applies, so masking it out
 //     removes all of it. Instances without the ray-traced flag, or excluded by
 //     NIGHTFALL_RT_EXCLUDE, get mask 0 and are never hit.
-//  2. BLAS geometry opacity (single submeshes). Alpha-blend (glass) submeshes
-//     are built non-opaque, everything else opaque, and instances carry no
-//     opacity override. A query with opacity_cull_mode::non_opaque skips just
-//     the glass panes in one traversal (GI, cache and shadow rays do this);
-//     a query with force_opacity(opaque) (nf_trace_closest / nf_trace_occluded)
-//     sees glass as ordinary geometry, as before.
+//  2. BLAS geometry opacity (single submeshes). Alpha-blend (glass) and
+//     alpha-tested (cutout) submeshes are built non-opaque, everything else
+//     opaque. A query with opacity_cull_mode::non_opaque skips the glass
+//     panes in one traversal (GI, cache and shadow rays do this); a query
+//     with force_opacity(opaque) sees glass as ordinary geometry.
+//
+// Alpha-tested cutouts (foliage): an instance with any alpha-tested submesh
+// gets NF_RT_MASK_CUTOUT and no other bit. The trace helpers in RayTracing.h
+// and HitLighting.h trace the other instances with their usual fast query
+// (cutout instances masked out), then, only when the scene has cutouts
+// (NFSceneUniforms.flags & NF_SCENE_FLAG_CUTOUTS), run a second query over
+// the cutout instances alone, up to the first hit, that reads the base-colour
+// alpha at each candidate hit and keeps it only where it passes the cutoff
+// (nf_rt_alpha_passes). Callers keep passing NF_RT_MASK_OPAQUE etc.: a mask
+// with NF_RT_MASK_OPAQUE also sees the cutout instances.
 //
 // Use 2 to see through glass; use 1 to leave out whole kinds of instances.
-#define NF_RT_MASK_OPAQUE 0x01u   // opaque or alpha-tested submeshes
+#define NF_RT_MASK_OPAQUE 0x01u   // opaque submeshes
 #define NF_RT_MASK_GLASS  0x02u   // alpha-blend submeshes (glass, transmission tint)
 #define NF_RT_MASK_WATER  0x04u   // water-proxy geometry (shading model water)
+#define NF_RT_MASK_CUTOUT 0x08u   // instances with alpha-tested submeshes (only this bit)
 #define NF_RT_MASK_ALL    0xFFu   // everything (the default of every trace helper)
+
+// NFSceneUniforms.flags
+#define NF_SCENE_FLAG_RAY_TRACING 1u   // the acceleration structure is bound
+#define NF_SCENE_FLAG_CUTOUTS     2u   // some ray-traced instance has NF_RT_MASK_CUTOUT
 
 // Shading model ids, stored in gbufferAlbedo.a as id / 255.
 enum NFShadingModel {
@@ -301,7 +315,7 @@ typedef struct NFSceneUniforms {
     uint32_t materialCount;
     uint32_t waterSurfaceCount;
     uint32_t textureCount;
-    uint32_t flags;
+    uint32_t flags;                 // NF_SCENE_FLAG_*
 } NFSceneUniforms;
 
 // Per-draw data for rasterised scene geometry, set with setVertexBytes /
