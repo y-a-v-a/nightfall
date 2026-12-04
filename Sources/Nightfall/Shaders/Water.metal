@@ -351,8 +351,8 @@ inline float3 water_caustics(NFWaterSurface s, constant NFSceneResources& scene,
     // spread evenly; add the difference the focusing makes. The focusing ripple is where the
     // moonlight entered the water, up the refracted moon ray, not straight above (looking
     // straight up gave every point of a vertical wall the same ripple: vertical stripes).
-    float3 Lm = su.moonDirection.xyz;
-    if (Lm.y > 0.0f && su.moonDirection.w > 0.0f) {
+    float3 Lm = su.directionalLight.xyz;
+    if (Lm.y > 0.0f && su.directionalLight.w > 0.0f) {
         float3 down = refract(-Lm, float3(0.0f, 1.0f, 0.0f), 1.0f / n);
         float slant = 1.0f / max(-down.y, 0.3f);
         float2 entry = floorP.xz - down.xz * (D * slant);
@@ -362,7 +362,7 @@ inline float3 water_caustics(NFWaterSurface s, constant NFSceneResources& scene,
         float3 k = D * slant * (1.0f - 1.0f / (n * float3(0.997f, 1.0f, 1.003f)));
         float3 focus = water_focus(fs.hessian, k);
         float into = 1.0f - fw_fresnel_dielectric(Lm.y, 1.0f / n);
-        float3 E = su.moonColor.rgb * su.moonDirection.w * saturate(dot(Nf, -down)) * into
+        float3 E = su.directionalColor.rgb * su.directionalLight.w * saturate(dot(Nf, -down)) * into
                  * nf_moon_visibility_fast(lighting, floorP + Nf * 0.02f) * exp(-sigmaT * D * slant);
         added += diffuse * E * (focus - 1.0f);
     }
