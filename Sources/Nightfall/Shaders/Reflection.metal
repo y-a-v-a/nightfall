@@ -344,7 +344,13 @@ kernel void refl_temporal(texture2d<float> raw [[texture(0)]],
         float3 hc = clamp(h, mean - k * sigma - 1e-4f, mean + k * sigma + 1e-4f);
         float moved = length(hc - h) / max(mean.x + k * sigma.x, 1e-4f);
         hist.rgb = rt_ycocg_to_rgb(hc);
-        if (moved > 0.5f) len = min(len, 4.0f);
+        // A big clamp restarts the history (4 frames), but only on near-mirrors, where the
+        // reprojection is exact and a big clamp means the reflected image really changed.
+        // On glossy surfaces the clamp alone guards against ghosting. There, with one ray
+        // per 4x4 block landing on a new spot each frame, big clamps happen all the time
+        // next to bright emitters, and restarting made the fire's reflection on the hearth
+        // boil while the camera moved.
+        if (moved > 0.5f && roughness < 0.15f) len = min(len, 4.0f);
     }
     // Firefly guard on glossy surfaces: a ray far brighter than both its
     // neighbours (centre excluded) and the history is cut back. Costs some
