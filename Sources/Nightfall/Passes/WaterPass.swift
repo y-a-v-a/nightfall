@@ -65,7 +65,7 @@ public final class WaterPass: RenderPass {
         let blit = try frame.makeBlitEncoder("copy")
         blit.copy(from: sceneColor, sourceSlice: 0, sourceLevel: 0, to: copy, destinationSlice: 0, destinationLevel: 0,
                   sliceCount: 1, levelCount: 1)
-        blit.generateMipmaps(for: copy)
+        if copy.mipmapLevelCount > 1 { blit.generateMipmaps(for: copy) }
         blit.endEncoding()
 
         let rp = MTLRenderPassDescriptor()
@@ -75,7 +75,7 @@ public final class WaterPass: RenderPass {
         rp.colorAttachments[1].texture = r.texture(.velocity)
         rp.colorAttachments[1].loadAction = .load
         rp.colorAttachments[1].storeAction = .store
-        rp.colorAttachments[2].texture = r.mipView(.linearDepthPyramid, level: 0)
+        rp.colorAttachments[2].texture = try r.mipView(.linearDepthPyramid, level: 0)
         rp.colorAttachments[2].loadAction = .load
         rp.colorAttachments[2].storeAction = .store
         rp.depthAttachment.texture = r.texture(.depth)

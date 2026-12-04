@@ -38,7 +38,9 @@ kernel void lens_prefilter(texture2d<float> src [[texture(0)]],
                            constant LensParams& p [[buffer(NFBufferIndexPass)]],
                            uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
-    dst.write(float4(lens_threshold(src.read(gid).rgb, p.dispersion.y, p.dispersion.z), 1.0f), gid);
+    // The bloom mip can be a texel smaller than dst (odd sizes, short chains).
+    uint2 s = min(gid, uint2(src.get_width(), src.get_height()) - 1u);
+    dst.write(float4(lens_threshold(src.read(s).rgb, p.dispersion.y, p.dispersion.z), 1.0f), gid);
 }
 
 // One Kawase streak pass: 4 taps along the direction, weights attenuation^(tap · step).

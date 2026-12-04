@@ -49,37 +49,42 @@ public final class FrameAllocator {
     }
 
     /// Uninitialised bytes, aligned (256 covers every Metal buffer-offset rule).
-    public func allocate(length: Int, alignment: Int = 256) -> BufferSlice {
+    /// The slice always lies inside its buffer. Throws if the allocator has to
+    /// grow and Metal cannot make the buffer.
+    public func allocate(length: Int, alignment: Int = 256) throws -> BufferSlice {
         let length = max(length, 16)
-        cursor = (cursor + alignment - 1) / alignment * alignment
-        if cursor + length > arenas[slot][arenaIndex].length {
-            arenaIndex += 1
-            cursor = 0
-            if arenaIndex >= arenas[slot].count {
+        let alignment = max(alignment, 1)
+        var index = arenaIndex
+        var offset = (cursor + alignment - 1) / alignment * alignment
+        if offset + length > arenas[slot][index].length {
+            index += 1
+            offset = 0
+            // An arena made by an earlier frame in this slot may be smaller than
+            // this request: replace it. The frame that last used this slot has
+            // finished on the GPU, so nothing still reads it.
+            if index >= arenas[slot].count || arenas[slot][index].length < length {
                 let size = max(arenaSize, length)
                 guard let b = device.makeBuffer(length: size, options: .storageModeShared) else {
-                    fatalError("Nightfall: FrameAllocator could not grow by \(size) bytes")
+                    throw NightfallError.resourceCreationFailed("FrameAllocator arena of \(size) bytes")
                 }
-                b.label = "FrameAllocator[\(slot)].\(arenaIndex)"
-                arenas[slot].append(b)
+                b.label = "FrameAllocator[\(slot)].\(index)"
+                if index < arenas[slot].count { arenas[slot][index] = b } else { arenas[slot].append(b) }
             }
         }
-        let slice = BufferSlice(buffer: arenas[slot][arenaIndex], offset: cursor, length: length)
-        cursor += length
-        return slice
+        arenaIndex = index
+        cursor = offset + length
+        return BufferSlice(buffer: arenas[slot][index], offset: offset, length: length)
     }
 
-    public func allocate<T>(_ value: T) -> BufferSlice {
-        let slice = allocate(length: MemoryLayout<T>.stride)
+    public func allocate<T>(_ value: T) throws -> BufferSlice {
+        let slice = try allocate(length: MemoryLayout<T>.stride)
         slice.contents.storeBytes(of: value, as: T.self)
         return slice
     }
 
-    public func allocate<T>(array: [T]) -> BufferSlice {
-        let slice = allocate(length: MemoryLayout<T>.stride * max(array.count, 1))
-        array.withUnsafeBytes { raw in
-            if let base = raw.baseAddress { slice.contents.copyMemory(from: base, byteCount: raw.count) }
-        }
+    public func allocate<T>(array: [T]) throws -> BufferSlice {
+        let slice = try allocate(length: MemoryLayout<T>.stride * max(array.count, 1))
+        RenderContext.copy(array, to: slice.contents)
         return slice
     }
 }
@@ -132,6 +137,8 @@ public final class FrameContext {
     public let sceneModel: Scene
     public let camera: Camera
     public let settings: RenderSettings
+    /// Developer switches (`Renderer.diagnostics`).
+    public let diagnostics: RenderDiagnostics
     /// CPU copy of this frame's uniforms.
     public let uniforms: NFFrameUniforms
     /// GPU copy of `uniforms`; bound at `NFBufferIndexFrame` by `bindCommon`.
@@ -147,9 +154,12 @@ public final class FrameContext {
     public let historyInvalid: Bool
     /// Name of the pass being executed (used for encoder labels).
     public internal(set) var passName: String = ""
+    /// Resources that later passes read only through an argument buffer.
+    private(set) var indirectTextures: [MTLTexture] = []
+    private(set) var indirectBuffers: [MTLBuffer] = []
 
     init(context: RenderContext, commandBuffer: MTLCommandBuffer, resources: FrameResources, scene: SceneGPU,
-         sceneModel: Scene, camera: Camera, settings: RenderSettings, uniforms: NFFrameUniforms,
+         sceneModel: Scene, camera: Camera, settings: RenderSettings, diagnostics: RenderDiagnostics, uniforms: NFFrameUniforms,
          uniformsSlice: BufferSlice, allocator: FrameAllocator, visibility: Visibility, debugView: DebugView,
          frameIndex: Int, frameSlot: Int, historyInvalid: Bool) {
         self.context = context
@@ -159,6 +169,7 @@ public final class FrameContext {
         self.sceneModel = sceneModel
         self.camera = camera
         self.settings = settings
+        self.diagnostics = diagnostics
         self.uniforms = uniforms
         self.uniformsSlice = uniformsSlice
         self.allocator = allocator
@@ -214,6 +225,18 @@ public final class FrameContext {
 
     // MARK: Common bindings
 
+    /// Declares resources that the rest of the frame reads only through an
+    /// argument buffer (DeferredLightingPass does this for the
+    /// `lightingResources` table: cluster lists, shadow maps, LTC tables).
+    /// From then on `bindCommon` marks them as read on every encoder, so Metal
+    /// orders those reads after the passes that wrote them, and orders the
+    /// next writes after the reads. Residency alone does neither. Call it
+    /// after the last pass that writes them.
+    public func useIndirectResources(textures: [MTLTexture], buffers: [MTLBuffer]) {
+        indirectTextures = textures
+        indirectBuffers = buffers
+    }
+
     /// Binds frame uniforms at `NFBufferIndexFrame` and the scene argument
     /// buffer at `NFBufferIndexScene`, and marks the acceleration structure as
     /// read so this encoder waits for the frame's TLAS refit.
@@ -222,6 +245,8 @@ public final class FrameContext {
         let scene = self.scene.resourcesSlice
         encoder.setBuffer(scene.buffer, offset: scene.offset, index: NFBufferIndex.scene)
         self.scene.useAccelerationStructure(encoder)
+        if !indirectTextures.isEmpty { encoder.useResources(indirectTextures, usage: .read) }
+        if !indirectBuffers.isEmpty { encoder.useResources(indirectBuffers, usage: .read) }
     }
 
     /// Binds frame uniforms and scene resources to both vertex and fragment stages.
@@ -232,5 +257,7 @@ public final class FrameContext {
         encoder.setFragmentBuffer(uniformsSlice.buffer, offset: uniformsSlice.offset, index: NFBufferIndex.frame)
         encoder.setFragmentBuffer(scene.buffer, offset: scene.offset, index: NFBufferIndex.scene)
         self.scene.useAccelerationStructure(encoder)
+        if !indirectTextures.isEmpty { encoder.useResources(indirectTextures, usage: .read, stages: [.vertex, .fragment]) }
+        if !indirectBuffers.isEmpty { encoder.useResources(indirectBuffers, usage: .read, stages: [.vertex, .fragment]) }
     }
 }

@@ -68,12 +68,12 @@ public final class BloomPass: RenderPass {
         guard frame.settings.post.bloom else { try writeNeutral(frame: frame); return }
         let enc = try frame.makeComputeEncoder("bloom")
         frame.bindCommon(enc)
-        encodeDownsample(frame: frame, enc)
-        encodeUpsample(frame: frame, enc)
-        enc.endEncoding()
+        defer { enc.endEncoding() }
+        try encodeDownsample(frame: frame, enc)
+        try encodeUpsample(frame: frame, enc)
     }
 
-    private func encodeDownsample(frame: FrameContext, _ enc: MTLComputeCommandEncoder) {
+    private func encodeDownsample(frame: FrameContext, _ enc: MTLComputeCommandEncoder) throws {
         let r = frame.resources
         let post = frame.settings.post
         let downTex = r.texture(Self.downKey)
@@ -83,7 +83,7 @@ public final class BloomPass: RenderPass {
         // Down: postColor -> level 0 -> … -> level n-1.
         var src = r.texture(.postColor)
         for level in 0..<levels {
-            let dst = r.mipView(downTex, level: level)
+            let dst = try r.mipView(downTex, level: level)
             let p = DownParams(srcTexel: SIMD2(1 / Float(src.width), 1 / Float(src.height)),
                                karis: level == 0 ? post.bloomFireflyReduction : 0,
                                threshold: level == 0 ? post.bloomThreshold : 0)
@@ -96,7 +96,7 @@ public final class BloomPass: RenderPass {
         }
     }
 
-    private func encodeUpsample(frame: FrameContext, _ enc: MTLComputeCommandEncoder) {
+    private func encodeUpsample(frame: FrameContext, _ enc: MTLComputeCommandEncoder) throws {
         let r = frame.resources
         let post = frame.settings.post
         let downTex = r.texture(Self.downKey)
@@ -105,15 +105,15 @@ public final class BloomPass: RenderPass {
         // Up: up_i = w_i · down_i + tent(up_{i+1}); the smallest level enters with its own weight.
         let weights = Self.levelWeights(count: levels, tail: post.bloomTail)
         let dirt = r.textureIfPresent(Self.dirtMaskKey)
-        var lower = r.mipView(downTex, level: levels - 1)
+        var lower = try r.mipView(downTex, level: levels - 1)
         var lowerWeight = weights[levels - 1]
         for level in stride(from: levels - 2, through: 0, by: -1) {
-            let dst = level == 0 ? r.mipView(.bloomPyramid, level: 0) : r.mipView(upTex, level: level)
+            let dst = level == 0 ? try r.mipView(.bloomPyramid, level: 0) : try r.mipView(upTex, level: level)
             let p = UpParams(srcTexel: SIMD2(1 / Float(lower.width), 1 / Float(lower.height)),
                              weight: weights[level], upWeight: lowerWeight,
                              dirt: level == 0 && dirt != nil ? post.bloomDirt : 0)
             enc.setTexture(lower, index: 0)
-            enc.setTexture(r.mipView(downTex, level: level), index: 1)
+            enc.setTexture(try r.mipView(downTex, level: level), index: 1)
             enc.setTexture(dst, index: 2)
             enc.setTexture(dirt ?? lower, index: 3)
             enc.setValue(p, index: NFBufferIndex.pass)
@@ -127,10 +127,10 @@ public final class BloomPass: RenderPass {
     public func writeNeutral(frame: FrameContext) throws {
         let enc = try frame.makeComputeEncoder("bloom")
         frame.bindCommon(enc)
-        if frame.settings.post.lens { encodeDownsample(frame: frame, enc) }
-        let mip0 = frame.resources.mipView(.bloomPyramid, level: 0)
+        defer { enc.endEncoding() }
+        if frame.settings.post.lens { try encodeDownsample(frame: frame, enc) }
+        let mip0 = try frame.resources.mipView(.bloomPyramid, level: 0)
         enc.setTexture(mip0, index: 0)
         clear.encode(enc, width: mip0.width, height: mip0.height)
-        enc.endEncoding()
     }
 }

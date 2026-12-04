@@ -62,13 +62,7 @@ public final class OutputPass: RenderPass {
         device = context.device
         fullscreen = try FullscreenPass(context, file: "Output.metal", fragment: "output_fragment",
                                         prewarm: [.bgra8Unorm_srgb])
-        let d = MTLTextureDescriptor()
-        d.textureType = .type3D
-        d.pixelFormat = .rgba16Float
-        d.width = lutSize; d.height = lutSize; d.depth = lutSize
-        d.usage = [.shaderRead]
-        d.storageMode = .shared
-        lutTexture = try context.makeTexture(d, label: "output.gradeLUT")
+        lutTexture = try Self.makeLUTTexture(device: context.device, size: lutSize)
         let b = MTLTextureDescriptor()
         b.textureType = .type3D
         b.pixelFormat = .rgba16Float
@@ -83,15 +77,34 @@ public final class OutputPass: RenderPass {
 
     /// Replaces the built-in grade with a custom LUT (`size`³ RGBA entries, red fastest, in gamma-2.2
     /// display encoding; `size` must be 32). Pass nil to go back to `post.colorGrade`.
-    public func setCustomLUT(_ data: [SIMD4<Float>]?) {
-        if let data { precondition(data.count == lutSize * lutSize * lutSize, "custom LUT must be 32³ entries") }
+    public func setCustomLUT(_ data: [SIMD4<Float>]?) throws {
+        if let data, data.count != lutSize * lutSize * lutSize {
+            throw NightfallError.unsupported("custom LUT with \(data.count) entries (must be 32³ = \(lutSize * lutSize * lutSize))")
+        }
+        if let data { try upload(data) }
         customLUT = data
         lutContents = nil
-        if let data { upload(data) }
         lutGeneration += 1
     }
 
-    private func upload(_ data: [SIMD4<Float>]) {
+    private static func makeLUTTexture(device: MTLDevice, size: Int) throws -> MTLTexture {
+        let d = MTLTextureDescriptor()
+        d.textureType = .type3D
+        d.pixelFormat = .rgba16Float
+        d.width = size; d.height = size; d.depth = size
+        d.usage = [.shaderRead]
+        d.storageMode = .shared
+        guard let t = device.makeTexture(descriptor: d) else { throw NightfallError.resourceCreationFailed("output.gradeLUT") }
+        t.label = "output.gradeLUT"
+        return t
+    }
+
+    /// Writes `data` into a new LUT texture. Frames still in flight keep
+    /// reading the old one (their command buffers hold it), so a grade change
+    /// never mixes two LUTs.
+    private func upload(_ data: [SIMD4<Float>]) throws {
+        let lutTexture = try Self.makeLUTTexture(device: device, size: lutSize)
+        self.lutTexture = lutTexture
         var halfs = [Float16](repeating: 0, count: data.count * 4)
         for (i, v) in data.enumerated() {
             halfs[i * 4] = Float16(v.x); halfs[i * 4 + 1] = Float16(v.y); halfs[i * 4 + 2] = Float16(v.z); halfs[i * 4 + 3] = 1
@@ -116,8 +129,7 @@ public final class OutputPass: RenderPass {
         let post = frame.settings.post
         let edr = post.edr && target.pixelFormat.isFloat
         if customLUT == nil && lutContents != post.colorGrade {
-            // The GPU may still read the old LUT from frames in flight; this happens only when the grade changes.
-            upload(ColorGrading.lut(post.colorGrade, size: lutSize))
+            try upload(ColorGrading.lut(post.colorGrade, size: lutSize))
             lutContents = post.colorGrade
             lutGeneration += 1
         }

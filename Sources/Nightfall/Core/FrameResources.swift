@@ -98,6 +98,9 @@ public final class TexturePair {
     public private(set) var previous: MTLTexture
     /// False until a full frame has been written into `current` and swapped.
     public internal(set) var isHistoryValid = false
+    /// Set by `FrameResources.discardHistory`: `current` was not written this
+    /// frame, so it must not become valid history at the swap.
+    var discarded = false
 
     init(current: MTLTexture, previous: MTLTexture) {
         self.current = current
@@ -124,6 +127,8 @@ public final class FrameResources {
     public private(set) var outputSize = SIMD2<Int>(1, 1)
     /// Settings in effect; passes may read them in `resize`.
     public internal(set) var settings: RenderSettings
+    /// Diagnostics in effect (`Renderer.diagnostics`); passes may read them in `resize`.
+    public internal(set) var diagnostics = RenderDiagnostics()
     /// Index of the frame-in-flight slot being encoded (0 ..< NF_FRAMES_IN_FLIGHT).
     public internal(set) var frameSlot = 0
 
@@ -202,7 +207,9 @@ public final class FrameResources {
     /// Registers (or updates) a texture. Safe to call from every `resize`.
     public func register(_ key: TextureKey, _ spec: TextureSpec) throws {
         if let existing = textures[key], existing.spec == spec { return }
-        precondition(pairs[key] == nil && pairAliases[key] == nil, "Texture key '\(key)' is already a history/ping-pong pair")
+        guard pairs[key] == nil && pairAliases[key] == nil else {
+            throw NightfallError.invalidResource("texture key '\(key)' is already a history/ping-pong pair")
+        }
         textures[key] = TextureEntry(spec: spec, texture: try makeTexture(key, spec))
         dropMipViews()
     }
@@ -213,7 +220,9 @@ public final class FrameResources {
     /// `historyInvalid` flag) before trusting `history`.
     public func registerHistory(_ key: TextureKey, history: TextureKey, _ spec: TextureSpec) throws {
         if let existing = pairs[key], existing.spec == spec, existing.previousKey == history { return }
-        precondition(textures[key] == nil && textures[history] == nil, "History keys '\(key)'/'\(history)' clash with plain textures")
+        guard textures[key] == nil && textures[history] == nil else {
+            throw NightfallError.invalidResource("history keys '\(key)'/'\(history)' clash with plain textures")
+        }
         pairs[key] = try makePair(spec, currentKey: key, previousKey: history, autoSwap: true)
         pairAliases[history] = key
         dropMipViews()
@@ -224,7 +233,9 @@ public final class FrameResources {
     /// by the renderer.
     public func registerPingPong(_ key: TextureKey, _ spec: TextureSpec) throws {
         if let existing = pairs[key], existing.spec == spec, existing.previousKey == nil { return }
-        precondition(textures[key] == nil, "Ping-pong key '\(key)' clashes with a plain texture")
+        guard textures[key] == nil else {
+            throw NightfallError.invalidResource("ping-pong key '\(key)' clashes with a plain texture")
+        }
         pairs[key] = try makePair(spec, currentKey: key, previousKey: nil, autoSwap: false)
         dropMipViews()
     }
@@ -281,7 +292,8 @@ public final class FrameResources {
         return nil
     }
 
-    /// The pair registered with `registerHistory` or `registerPingPong`.
+    /// The pair registered with `registerHistory` or `registerPingPong`. A
+    /// missing key is a programming error and traps with the key name.
     public func pair(_ key: TextureKey) -> TexturePair {
         guard let entry = pairs[key] ?? pairAliases[key].flatMap({ pairs[$0] }) else {
             fatalError("Nightfall: '\(key)' is not a registered texture pair")
@@ -294,23 +306,38 @@ public final class FrameResources {
     }
 
     /// A view of one mip level (and slice) of a texture, cached until resize.
-    public func mipView(_ key: TextureKey, level: Int, slice: Int = 0) -> MTLTexture {
-        mipView(texture(key), level: level, slice: slice)
+    /// Small textures have short mip chains: check `mipmapLevelCount` (a level
+    /// outside the chain throws).
+    public func mipView(_ key: TextureKey, level: Int, slice: Int = 0) throws -> MTLTexture {
+        try mipView(texture(key), level: level, slice: slice)
     }
 
-    public func mipView(_ texture: MTLTexture, level: Int, slice: Int = 0) -> MTLTexture {
+    public func mipView(_ texture: MTLTexture, level: Int, slice: Int = 0) throws -> MTLTexture {
         let viewKey = MipViewKey(texture: ObjectIdentifier(texture), level: level, slice: slice)
         if let view = mipViews[viewKey] { return view }
+        let slices: Int
+        switch texture.textureType {
+        case .type2DArray: slices = texture.arrayLength
+        case .typeCube: slices = 6
+        case .typeCubeArray: slices = 6 * texture.arrayLength
+        default: slices = 1
+        }
+        guard (0..<texture.mipmapLevelCount).contains(level), (0..<slices).contains(slice) else {
+            throw NightfallError.invalidResource("mip \(level) slice \(slice) of \(texture.label ?? "texture"), which has \(texture.mipmapLevelCount) mips and \(slices) slices")
+        }
         let type: MTLTextureType = texture.textureType == .type3D ? .type3D : .type2D
         guard let view = texture.makeTextureView(pixelFormat: texture.pixelFormat, textureType: type,
                                                  levels: level..<(level + 1), slices: slice..<(slice + 1)) else {
-            fatalError("Nightfall: could not create mip view \(level) of \(texture.label ?? "texture")")
+            throw NightfallError.resourceCreationFailed("mip view \(level) of \(texture.label ?? "texture")")
         }
         view.label = "\(texture.label ?? "texture").mip\(level)"
         mipViews[viewKey] = view
         return view
     }
 
+    /// The buffer for `key` (this frame's copy if it is per frame). A missing
+    /// key is a programming error and traps with the key name; use
+    /// `bufferIfPresent` for optional inputs.
     public func buffer(_ key: BufferKey) -> MTLBuffer {
         guard let entry = buffers[key] else {
             fatalError("Nightfall: frame buffer '\(key)' is not registered. Registered: \(buffers.keys.map(\.rawValue).sorted())")
@@ -331,12 +358,24 @@ public final class FrameResources {
 
     // MARK: Frame lifecycle
 
-    /// Swaps every history pair and marks its history valid.
+    /// Swaps every history pair and marks its history valid, except pairs
+    /// discarded this frame (`discardHistory`).
     public func swapHistory() {
         for entry in pairs.values where entry.autoSwap {
             entry.pair.swap()
-            entry.pair.isHistoryValid = true
+            entry.pair.isHistoryValid = !entry.pair.discarded
+            entry.pair.discarded = false
         }
+    }
+
+    /// Says that the producer of history pair `key` did not write it this
+    /// frame (it was switched off and wrote neutral output instead), so the
+    /// pair is not valid history next frame. Call it from the producer's
+    /// neutral path; unknown keys are ignored.
+    public func discardHistory(_ key: TextureKey) {
+        guard let entry = pairs[key] ?? pairAliases[key].flatMap({ pairs[$0] }) else { return }
+        entry.pair.discarded = true
+        entry.pair.isHistoryValid = false
     }
 
     /// Marks every history as invalid (camera cut).

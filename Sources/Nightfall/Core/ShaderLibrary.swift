@@ -108,8 +108,6 @@ public final class ShaderLibrary {
         self.device = device
         if let directory {
             self.directory = directory
-        } else if let env = ProcessInfo.processInfo.environment["NIGHTFALL_SHADER_DIR"], !env.isEmpty {
-            self.directory = URL(fileURLWithPath: env, isDirectory: true)
         } else if let bundled = Bundle.module.url(forResource: "Shaders", withExtension: nil) {
             self.directory = bundled
         } else {
@@ -140,8 +138,8 @@ public final class ShaderLibrary {
         return result.sorted()
     }
 
-    /// Drops every cached library and pipeline (for live shader editing with
-    /// `NIGHTFALL_SHADER_DIR`). Passes holding pipeline states keep the old ones
+    /// Drops every cached library and pipeline (for live shader editing with a
+    /// `shaderDirectory`). Passes holding pipeline states keep the old ones
     /// until they rebuild them.
     public func invalidate() {
         lock.lock(); defer { lock.unlock() }

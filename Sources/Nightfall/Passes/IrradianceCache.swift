@@ -47,7 +47,7 @@ final class IrradianceCache {
     /// True for `boostFrames` frames after a light changed (the GI temporal
     /// filter shortens its history over the same frames).
     var lightsChanging: Bool { boostLeft > 0 }
-    private var sceneRevision = -1
+    private var sceneUpload: UInt64 = 0
     private weak var probeBuffer: MTLBuffer?
 
     init(context: RenderContext) throws {
@@ -85,11 +85,11 @@ final class IrradianceCache {
             return false
         }
         // A new scene upload or a reallocated buffer: start from empty probes.
-        if frame.scene.revision != sceneRevision || probes !== probeBuffer {
+        if frame.scene.uploadID != sceneUpload || probes !== probeBuffer {
             let blit = try frame.makeBlitEncoder("clearCache")
             blit.fill(buffer: probes, range: 0..<probes.length, value: 0)
             blit.endEncoding()
-            sceneRevision = frame.scene.revision
+            sceneUpload = frame.scene.uploadID
             probeBuffer = probes
             framesUpdated = 0
         }

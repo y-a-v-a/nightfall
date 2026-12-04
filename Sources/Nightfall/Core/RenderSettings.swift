@@ -66,6 +66,11 @@ public struct RenderSettings: Equatable, Sendable {
         public var quarterResolution = false
         /// Above this roughness, reflections fall back to the GI / probe term.
         public var maxRoughness: Float = 0.6
+        /// How far a mirror-like reflection ray looks for geometry (m, at most
+        /// 400). A miss shows the sky. Rough lobes look less far (down to 20 m).
+        /// Raise it when the scene has ray-traced geometry further away that
+        /// mirrors should show.
+        public var mirrorRayLength: Float = 80
         public var denoise = true
     }
 

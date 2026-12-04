@@ -105,6 +105,11 @@ public struct Environment: Sendable {
 
     public var moon = Moon()
     /// Sun illuminance is 0 at night; kept for completeness.
+    ///
+    /// Limitation: the sun lights the sky, fog, clouds and ray-traced GI hits,
+    /// but not surfaces seen directly. Deferred and forward lighting evaluate
+    /// only the moon and the area lights, and no shadow map follows the sun.
+    /// Leave it at 0 until that exists.
     public var sunDirection: SIMD3<Float> = SIMD3(0, -1, 0)
     public var sunIlluminance: Float = 0
     public var atmosphere = Atmosphere()

@@ -14,6 +14,8 @@ import simd
 public final class Renderer {
     public let context: RenderContext
     public var settings: RenderSettings
+    /// Developer switches (all off by default). See `RenderDiagnostics`.
+    public var diagnostics: RenderDiagnostics
     public var debugView: DebugView = .final
     public let resources: FrameResources
     /// GPU time per pass and per frame.
@@ -30,6 +32,7 @@ public final class Renderer {
     private var sceneGPU: SceneGPU?
     private weak var uploadedScene: Scene?
     private var appliedSettings: RenderSettings?
+    private var appliedDiagnostics: RenderDiagnostics?
     private var historyResetRequested = true
     private var previous: PreviousFrame?
     private let startTime = CACurrentMediaTime()
@@ -82,10 +85,14 @@ public final class Renderer {
         ]
     }
 
-    /// - Parameter passes: replaces the default pass list (for experiments and tests).
-    public init(context: RenderContext, settings: RenderSettings = .high, passes: [RenderPass]? = nil) throws {
+    /// - Parameters:
+    ///   - diagnostics: developer switches; the default changes nothing.
+    ///   - passes: replaces the default pass list (for experiments and tests).
+    public init(context: RenderContext, settings: RenderSettings = .high, diagnostics: RenderDiagnostics = RenderDiagnostics(),
+                passes: [RenderPass]? = nil) throws {
         self.context = context
         self.settings = settings
+        self.diagnostics = diagnostics
         resources = FrameResources(context: context, settings: settings)
         allocator = try FrameAllocator(device: context.device)
         self.passes = try passes ?? Self.makeDefaultPasses(context: context)
@@ -110,10 +117,11 @@ public final class Renderer {
     /// call it yourself to front-load the upload.
     @discardableResult
     public func prepare(scene: Scene) throws -> SceneGPU {
-        if let gpu = sceneGPU, uploadedScene === scene, gpu.revision == scene.revision { return gpu }
+        if let gpu = sceneGPU, uploadedScene === scene, gpu.revision == scene.revision,
+           gpu.rayTracingExcludedPrefixes == diagnostics.rayTracingExcludedPrefixes { return gpu }
         waitUntilIdle()
         sceneGPU = nil
-        let gpu = try SceneGPU(context: context, scene: scene)
+        let gpu = try SceneGPU(context: context, scene: scene, diagnostics: diagnostics)
         sceneGPU = gpu
         uploadedScene = scene
         historyResetRequested = true
@@ -133,7 +141,10 @@ public final class Renderer {
 
     /// Renders into an off-screen texture (`.renderTarget` usage, colour format
     /// such as `.rgba8Unorm_srgb` or `.bgra8Unorm_srgb`). `completion` runs when
-    /// the GPU has finished the frame.
+    /// the GPU has finished the frame, on a Metal completion thread, after the
+    /// renderer has released the frame's in-flight slot (so it may call
+    /// `waitUntilIdle`). If `render` throws, `completion` is not called; the
+    /// renderer stays usable and the next frame starts without history.
     public func render(scene: Scene, camera: Camera, to texture: MTLTexture,
                        completion: (@Sendable (MTLCommandBuffer) -> Void)? = nil) throws {
         try encodeFrame(scene: scene, camera: camera, target: texture, drawable: nil, completion: completion)
@@ -144,13 +155,19 @@ public final class Renderer {
     private func applySizesAndSettings(output: SIMD2<Int>) throws -> Bool {
         let render = Self.renderSize(output: output, settings: settings)
         let sizeChanged = render != resources.renderSize || output != resources.outputSize
-        let settingsChanged = appliedSettings != settings
+        let settingsChanged = appliedSettings != settings || appliedDiagnostics != diagnostics
         guard sizeChanged || settingsChanged else { return false }
+        // Resizing replaces textures and residency sets that frames still on
+        // the GPU may read (some only through argument buffers, which do not
+        // keep them alive). Let those frames finish first.
+        waitUntilIdle()
         resources.settings = settings
+        resources.diagnostics = diagnostics
         try resources.setSizes(render: render, output: output)
         try resources.registerStandardTextures()
         for pass in passes { try pass.resize(context: context, resources: resources) }
         appliedSettings = settings
+        appliedDiagnostics = diagnostics
         return sizeChanged
     }
 
@@ -161,6 +178,8 @@ public final class Renderer {
         if try applySizesAndSettings(output: output) { historyResetRequested = true }
 
         inFlight.wait()
+        // From here on the frame-in-flight permit is ours. Every exit hands it to
+        // the completion handler of a committed command buffer, or releases it.
         let slot = frameIndex % NFConstants.framesInFlight
         resources.frameSlot = slot
         allocator.begin(slot: slot)
@@ -175,59 +194,87 @@ public final class Renderer {
         let dt = frameIndex == 0 ? (fixedTimeStep ?? 1.0 / 60.0) : max(0, now - lastTime)
         lastTime = now
 
-        let uniforms = makeUniforms(camera: camera, time: Float(now), deltaTime: Float(dt), historyInvalid: historyInvalid, hasRT: gpu.hasRayTracing)
-        let uniformsSlice = allocator.allocate(uniforms)
-
         let usePerPassBuffers = settings.debug.perPassTiming
         let bufferCount = usePerPassBuffers ? passes.count : 1
         let collector = FrameTimingCollector(count: bufferCount, sink: timings)
         let semaphore = inFlight
 
-        var commandBuffer = try context.makeCommandBuffer(label: usePerPassBuffers ? passes[0].name : "Frame \(frameIndex)")
-        resources.encodePendingClears(commandBuffer)
-        let frame = FrameContext(context: context, commandBuffer: commandBuffer, resources: resources, scene: gpu,
-                                 sceneModel: scene, camera: camera, settings: settings, uniforms: uniforms,
-                                 uniformsSlice: uniformsSlice, allocator: allocator, visibility: Visibility(),
-                                 debugView: debugView, frameIndex: frameIndex, frameSlot: slot, historyInvalid: historyInvalid)
-
-        var bufferIndex = 0
+        // `encoding` is the command buffer being filled (never committed);
+        // `submitted` is the last one committed.
+        var encoding: MTLCommandBuffer?
+        var submitted: MTLCommandBuffer?
+        var debugGroupOpen = false
         do {
+            let uniforms = makeUniforms(camera: camera, time: Float(now), deltaTime: Float(dt), historyInvalid: historyInvalid, hasRT: gpu.hasRayTracing)
+            let uniformsSlice = try allocator.allocate(uniforms)
+            var commandBuffer = try context.makeCommandBuffer(label: usePerPassBuffers ? (passes.first?.name ?? "Frame") : "Frame \(frameIndex)")
+            encoding = commandBuffer
+            resources.encodePendingClears(commandBuffer)
+            let frame = FrameContext(context: context, commandBuffer: commandBuffer, resources: resources, scene: gpu,
+                                     sceneModel: scene, camera: camera, settings: settings, diagnostics: diagnostics, uniforms: uniforms,
+                                     uniformsSlice: uniformsSlice, allocator: allocator, visibility: Visibility(),
+                                     debugView: debugView, frameIndex: frameIndex, frameSlot: slot, historyInvalid: historyInvalid)
+
+            var bufferIndex = 0
             for (i, pass) in passes.enumerated() {
                 if usePerPassBuffers && i > 0 {
                     collector.attach(commandBuffer, index: bufferIndex, name: passes[i - 1].name)
                     commandBuffer.commit()
+                    submitted = commandBuffer
+                    encoding = nil
                     bufferIndex += 1
                     commandBuffer = try context.makeCommandBuffer(label: pass.name)
+                    encoding = commandBuffer
                     frame.commandBuffer = commandBuffer
                 }
                 frame.passName = pass.name
                 commandBuffer.pushDebugGroup(pass.name)
+                debugGroupOpen = true
                 if pass.isEnabled {
                     try pass.execute(frame: frame)
                 } else {
                     try pass.writeNeutral(frame: frame)
                 }
                 commandBuffer.popDebugGroup()
+                debugGroupOpen = false
             }
-        } catch {
-            // Finish what was encoded so the frame-in-flight slot is released.
-            commandBuffer.addCompletedHandler { _ in semaphore.signal() }
+
+            collector.attach(commandBuffer, index: bufferIndex, name: usePerPassBuffers ? (passes.last?.name ?? "Frame") : "Frame")
+            if let drawable { commandBuffer.present(drawable) }
+            // Release the permit before the caller's completion runs, so the
+            // completion may itself wait for the renderer (`waitUntilIdle`).
+            commandBuffer.addCompletedHandler { cb in
+                semaphore.signal()
+                completion?(cb)
+            }
             commandBuffer.commit()
+            encoding = nil
+
+            previous = PreviousFrame(view: uniforms.view, viewProj: uniforms.viewProj, viewProjNoJitter: uniforms.viewProjNoJitter,
+                                     cameraPosition: uniforms.cameraPosition.xyz, jitter: uniforms.jitter)
+        } catch {
+            // Submit what was encoded and release the permit once the GPU is
+            // done with this slot. Move on to the next slot so a retry cannot
+            // overwrite buffers this frame's GPU work may still read, and
+            // start the next frame without temporal history.
+            if let cb = encoding {
+                if debugGroupOpen { cb.popDebugGroup() }
+                cb.addCompletedHandler { _ in semaphore.signal() }
+                cb.commit()
+            } else if let cb = submitted {
+                cb.waitUntilCompleted()
+                semaphore.signal()
+            } else {
+                semaphore.signal()
+            }
+            resources.setExternal(.final, nil)
+            historyResetRequested = true
+            frameIndex += 1
             throw error
         }
 
-        collector.attach(commandBuffer, index: bufferIndex, name: usePerPassBuffers ? passes[passes.count - 1].name : "Frame")
-        if let drawable { commandBuffer.present(drawable) }
-        commandBuffer.addCompletedHandler { cb in
-            completion?(cb)
-            semaphore.signal()
-        }
-        commandBuffer.commit()
-
         resources.swapHistory()
         resources.setExternal(.final, nil)
-        previous = PreviousFrame(view: uniforms.view, viewProj: uniforms.viewProj, viewProjNoJitter: uniforms.viewProjNoJitter,
-                                 cameraPosition: uniforms.cameraPosition.xyz, jitter: uniforms.jitter)
         frameIndex += 1
     }
 

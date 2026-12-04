@@ -43,6 +43,14 @@ inline float rt_pixel_angle(constant NFFrameUniforms& frame) {
     return 2.0f * frame.tanHalfFovY * frame.invRenderSize.y;
 }
 
+// Pixel centres sit on this frame's jittered grid, motion vectors are
+// un-jittered and histories sit on last frame's jittered grid. Subtract this
+// from `uv - motion` to land on last frame's grid (zero without jitter).
+inline float2 rt_jitter_uv_delta(constant NFFrameUniforms& frame) {
+    float2 d = frame.jitter - frame.prevJitter;   // NDC
+    return float2(d.x * 0.5f, -d.y * 0.5f);
+}
+
 // Result of looking up last frame's history for one pixel: four bilinear taps,
 // each kept only if its stored surface matches (depth and normal).
 struct RTReprojection {

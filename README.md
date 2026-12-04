@@ -37,11 +37,64 @@ Shaders are not compiled by SwiftPM. They ship as text in
 shader shows up at run time (or in `swift test`), with the original file and
 line in the error message.
 
-To edit shaders without rebuilding, point the renderer at the source folder:
+To edit shaders without rebuilding, point the demo at the source folder:
 
 ```sh
 NIGHTFALL_SHADER_DIR=$PWD/Sources/Nightfall/Shaders .build/release/StahlHouse
 ```
+
+The library itself never reads environment variables and never prints. In
+your own app, pass the folder to `RenderContext(shaderDirectory:)`. Developer
+switches live in `Renderer.diagnostics` (`RenderDiagnostics`), and log lines
+go to `RenderContext.log`. A tool can opt in to the demo's `NIGHTFALL_*`
+variables with `RenderDiagnostics.fromEnvironment()`.
+
+## Quick start
+
+Render a small scene to a texture and read the pixels back
+(`Tests/NightfallTests/QuickStartTests.swift` runs this code):
+
+```swift
+import Foundation
+import Nightfall
+import simd
+
+// 1. A context (Metal device, queue, shaders) and a renderer.
+let context = try RenderContext()
+let renderer = try Renderer(context: context,
+                            settings: .recommended(for: context.capabilities, quality: .high))
+
+// 2. A scene: a floor, a box and a light above them.
+let scene = Scene()
+let concrete = scene.add(Material(name: "concrete", baseColor: SIMD3(0.5, 0.5, 0.5), roughness: 0.8))
+let paint = scene.add(Material(name: "paint", baseColor: SIMD3(0.8, 0.1, 0.1), roughness: 0.4))
+scene.addInstance(of: scene.add(MeshBuilder.plane(size: SIMD2(10, 10)).mesh(name: "floor", material: concrete)))
+scene.addInstance(of: scene.add(MeshBuilder.box(size: SIMD3(1, 1, 1)).mesh(name: "box", material: paint)),
+                  transform: simd_float4x4(translation: SIMD3(0, 0.5, 0)))
+scene.add(AreaLight(shape: .rect(width: 1, height: 1),
+                    transform: AreaLight.transform(at: SIMD3(0, 3, 0), facing: SIMD3(0, -1, 0)),
+                    luminance: 2000, range: 20, shadowMode: .cached))
+
+// 3. A camera and a target texture.
+let camera = Camera.lookingAt(eye: SIMD3(0, 1.5, 5), target: SIMD3(0, 0.5, 0))
+let target = try ImageExport.makeTarget(context: context, width: 320, height: 180)
+
+// 4. Render. Temporal effects (anti-aliasing, GI, reflections) settle over a
+//    few frames, as they would in a live view.
+for _ in 0..<8 {
+    try renderer.render(scene: scene, camera: camera, to: target)
+}
+
+// 5. Read the pixels back (this waits for the GPU) or save a PNG.
+let image = try ImageExport.read(target, context: context)
+try ImageExport.writePNG(image, to: URL(fileURLWithPath: "quickstart.png"))
+```
+
+`render` throws a `NightfallError` instead of crashing when something is
+wrong: an invalid scene, a texture it cannot create, a failed GPU command.
+The renderer stays usable after a failed frame. Any target size works, down
+to 1×1. To draw into a window, pass a `CAMetalDrawable` to
+`render(scene:camera:to:)` instead (see `Sources/StahlHouse/WindowApp.swift`).
 
 ## Run
 

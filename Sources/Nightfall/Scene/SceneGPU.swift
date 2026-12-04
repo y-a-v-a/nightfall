@@ -45,6 +45,12 @@ public final class SceneGPU {
     public let context: RenderContext
     /// `Scene.revision` this upload corresponds to.
     public let revision: Int
+    /// Different for every upload in the process (revisions are per scene, so
+    /// two scenes can share one). Key caches of scene content on this.
+    public let uploadID: UInt64
+    /// `RenderDiagnostics.rayTracingExcludedPrefixes` this upload was made with.
+    public let rayTracingExcludedPrefixes: [String]
+    private static let uploadCounter = UploadCounter()
 
     public let vertexBuffer: MTLBuffer
     public let indexBuffer: MTLBuffer
@@ -65,6 +71,11 @@ public final class SceneGPU {
     public let instanceMaterialOffsets: [UInt32]
     /// TLAS mask of each instance when it is ray traced (`NF_RT_MASK_*`), from its LOD 0 materials.
     public let instanceRayMasks: [UInt32]
+    /// Opacity override of each instance in the TLAS. The BLAS marks a submesh
+    /// opaque or not from the mesh's own material; an instance whose material
+    /// overrides turn glass into opaque (or the reverse) needs `.opaque` or
+    /// `.nonOpaque` so ray queries treat it like its shading does.
+    let instanceOpacityOptions: [MTLAccelerationStructureInstanceOptions]
     public let distantLightTiles: [NFDistantLightTile]
     public let distantLightCount: Int
     public let waterSurfaceCount: Int
@@ -82,6 +93,7 @@ public final class SceneGPU {
     private let resourceBuffers: [MTLBuffer]
     private var slotNeedsFullWrite: [Bool]
     private var refitScratch: MTLBuffer?
+    private let logRayTracingStats: Bool
     private var tlasDescriptor: MTLInstanceAccelerationStructureDescriptor?
     private var residency: MTLResidencySet?
     private var retired: [MTLBuffer] = []
@@ -105,10 +117,13 @@ public final class SceneGPU {
     /// Size (m) of a distant-light tile along X and Z.
     public static let distantLightTileSize: Float = 250
 
-    public init(context: RenderContext, scene: Scene) throws {
+    public init(context: RenderContext, scene: Scene, diagnostics: RenderDiagnostics = RenderDiagnostics()) throws {
         try scene.validate()
         self.context = context
+        rayTracingExcludedPrefixes = diagnostics.rayTracingExcludedPrefixes
+        logRayTracingStats = diagnostics.logRayTracingStats
         revision = scene.revision
+        uploadID = Self.uploadCounter.next()
 
         // Geometry: every mesh and LOD into one vertex and one index buffer.
         var vertices: [NFVertex] = []
@@ -172,6 +187,26 @@ public final class SceneGPU {
             }
             return mask == 0 ? NFConstants.rtMaskOpaque : mask
         }
+        instanceOpacityOptions = scene.instances.indices.map { i in
+            let lod0 = meshes[scene.instances[i].mesh.index].lods[0]
+            var mismatch = false, allOpaque = true, allClear = true
+            for k in 0..<lod0.submeshCount where submeshes[lod0.firstSubmesh + k].indexCount > 0 {
+                let own = Int(submeshes[lod0.firstSubmesh + k].materialIndex)
+                let ownOpaque = own >= gpuMaterials.count || gpuMaterials[own].alphaMode != AlphaMode.blend.rawValue
+                let resolved = gpuMaterials[Int(instanceMaterials[Int(offsets[i]) + k])]
+                let opaque = resolved.alphaMode != AlphaMode.blend.rawValue
+                mismatch = mismatch || opaque != ownOpaque
+                allOpaque = allOpaque && opaque
+                allClear = allClear && !opaque
+            }
+            // A mesh mixing glass and opaque submeshes whose overrides change
+            // only some of them cannot be expressed per instance; it keeps the
+            // mesh's own opacity (rare: overrides usually swap like for like).
+            guard mismatch else { return [] }
+            if allOpaque { return .opaque }
+            if allClear { return .nonOpaque }
+            return []
+        }
         instanceMaterialBuffer = try context.makeBuffer(array: instanceMaterials, label: "Scene.instanceMaterials")
 
         // Textures.
@@ -228,7 +263,9 @@ public final class SceneGPU {
     public func update(scene: Scene, slot: Int, time: Float, fogRange: Float = 160,
                        commandBuffer: MTLCommandBuffer) throws {
         frameSlot = slot
-        precondition(scene.instances.count == instanceCount, "Scene instance count changed without a re-upload")
+        guard scene.instances.count == instanceCount else {
+            throw NightfallError.invalidScene("instance count changed from \(instanceCount) to \(scene.instances.count) without a re-upload")
+        }
 
         // Instances.
         let full = slotNeedsFullWrite[slot] || firstFrame
@@ -240,6 +277,9 @@ public final class SceneGPU {
             let inst = scene.instances[i]
             let isStatic = inst.flags.contains(.isStatic)
             if isStatic && !full { continue }
+            guard meshes.indices.contains(inst.mesh.index) else {
+                throw NightfallError.invalidScene("instance \(i) now uses mesh \(inst.mesh.index); call markStructureChanged() after changing an instance's mesh")
+            }
             let mesh = meshes[inst.mesh.index]
             let prev = firstFrame ? inst.transform : lastTransforms[i]
             if !isStatic {
@@ -258,7 +298,9 @@ public final class SceneGPU {
             g.flags = inst.flags.rawValue
             ptr[i] = g
             if let descriptors {
-                descriptors[i] = Self.instanceDescriptor(inst, blasIndex: mesh.blasIndex, mask: instanceRayMasks[i])
+                descriptors[i] = Self.instanceDescriptor(inst, blasIndex: mesh.blasIndex, mask: instanceRayMasks[i],
+                                                         options: instanceOpacityOptions[i],
+                                                         excludedPrefixes: rayTracingExcludedPrefixes)
             }
         }
         for i in 0..<instanceCount where !scene.instances[i].flags.contains(.isStatic) {
@@ -270,11 +312,13 @@ public final class SceneGPU {
         if let tlas = accelerationStructure, let desc = tlasDescriptor, let scratch = refitScratch,
            hasDynamicInstances, anyDynamicMoved || full {
             desc.instanceDescriptorBuffer = instanceDescriptorBuffers[slot]
-            if let encoder = commandBuffer.makeAccelerationStructureCommandEncoder() {
-                encoder.label = "SceneUpdate.refitTLAS"
-                encoder.refit(sourceAccelerationStructure: tlas, descriptor: desc, destinationAccelerationStructure: nil, scratchBuffer: scratch, scratchBufferOffset: 0)
-                encoder.endEncoding()
+            // Skipping the refit would leave rays hitting last frame's transforms.
+            guard let encoder = commandBuffer.makeAccelerationStructureCommandEncoder() else {
+                throw NightfallError.resourceCreationFailed("acceleration structure encoder for the TLAS refit")
             }
+            encoder.label = "SceneUpdate.refitTLAS"
+            encoder.refit(sourceAccelerationStructure: tlas, descriptor: desc, destinationAccelerationStructure: nil, scratchBuffer: scratch, scratchBufferOffset: 0)
+            encoder.endEncoding()
         }
 
         // Area lights.
@@ -411,13 +455,10 @@ public final class SceneGPU {
         residency = set
     }
 
-    /// NIGHTFALL_RT_EXCLUDE=prefix,prefix: leave instances whose name starts with a
-    /// prefix out of ray tracing (to measure what a content change would save).
-    static let rtExcludedPrefixes: [String] = (ProcessInfo.processInfo.environment["NIGHTFALL_RT_EXCLUDE"] ?? "")
-        .split(separator: ",").map(String.init)
-
-    /// NIGHTFALL_RT_STATS=1: triangles per ray-traced instance (TLAS contents), largest first.
-    private func printRayTracingStats(scene: Scene, meshes: [MeshEntry]) {
+    /// `RenderDiagnostics.logRayTracingStats`: triangles per ray-traced instance
+    /// (TLAS contents), largest first, to `RenderContext.log`.
+    private func logRayTracingStats(scene: Scene, meshes: [MeshEntry]) {
+        guard let log = context.log else { return }
         var rows: [(name: String, tris: Int)] = []
         for inst in scene.instances where inst.flags.contains(.rayTraced) {
             let mesh = meshes[inst.mesh.index]
@@ -428,8 +469,8 @@ public final class SceneGPU {
         }
         rows.sort { $0.tris > $1.tris }
         let total = rows.reduce(0) { $0 + $1.tris }
-        print("Ray tracing: \(rows.count) instances, \(total) triangles")
-        for r in rows { print(String(format: "  %9d  %5.1f%%  %@", r.tris, 100 * Double(r.tris) / Double(max(total, 1)), r.name)) }
+        log("Ray tracing: \(rows.count) instances, \(total) triangles")
+        for r in rows { log(String(format: "  %9d  %5.1f%%  %@", r.tris, 100 * Double(r.tris) / Double(max(total, 1)), r.name)) }
     }
 
     /// `NF_RT_MASK_*` bit for a material: glass (alpha blend), water (shading model), else opaque.
@@ -439,7 +480,9 @@ public final class SceneGPU {
         return NFConstants.rtMaskOpaque
     }
 
-    static func instanceDescriptor(_ inst: Instance, blasIndex: Int?, mask: UInt32 = NFConstants.rtMaskOpaque) -> MTLAccelerationStructureInstanceDescriptor {
+    static func instanceDescriptor(_ inst: Instance, blasIndex: Int?, mask: UInt32 = NFConstants.rtMaskOpaque,
+                                   options: MTLAccelerationStructureInstanceOptions = [],
+                                   excludedPrefixes: [String] = []) -> MTLAccelerationStructureInstanceDescriptor {
         var d = MTLAccelerationStructureInstanceDescriptor()
         let m = inst.transform
         d.transformationMatrix = MTLPackedFloat4x3(columns: (
@@ -447,12 +490,13 @@ public final class SceneGPU {
             MTLPackedFloat3Make(m.columns.1.x, m.columns.1.y, m.columns.1.z),
             MTLPackedFloat3Make(m.columns.2.x, m.columns.2.y, m.columns.2.z),
             MTLPackedFloat3Make(m.columns.3.x, m.columns.3.y, m.columns.3.z)))
-        // No instance-level opacity override: glass geometry is marked non-opaque
-        // in the BLAS, so ray queries can cull it (opacity_cull_mode::non_opaque).
+        // Glass geometry is marked non-opaque in the BLAS, so ray queries can
+        // cull it (opacity_cull_mode::non_opaque). Only instances whose material
+        // overrides change that get an override (`instanceOpacityOptions`).
         // Queries that use force_opacity(opaque) still see everything as before.
         // The instance mask (NF_RT_MASK_*) selects by kind; see RayTracing.h.
-        d.options = []
-        let excluded = rtExcludedPrefixes.contains { inst.name.hasPrefix($0) }
+        d.options = options
+        let excluded = excludedPrefixes.contains { inst.name.hasPrefix($0) }
         d.mask = (inst.flags.contains(.rayTraced) && blasIndex != nil && !excluded) ? mask : 0
         d.intersectionFunctionTableOffset = 0
         d.accelerationStructureIndex = UInt32(blasIndex ?? 0)
@@ -535,9 +579,7 @@ public final class SceneGPU {
         cb2.waitUntilCompleted()
         if let error = cb2.error { throw NightfallError.resourceCreationFailed("BLAS compaction: \(error)") }
         blas = compacted
-        if ProcessInfo.processInfo.environment["NIGHTFALL_RT_STATS"] == "1" {
-            printRayTracingStats(scene: scene, meshes: mutableMeshes)
-        }
+        if logRayTracingStats { logRayTracingStats(scene: scene, meshes: mutableMeshes) }
 
         // Instance descriptors (one ring buffer per frame in flight) and the TLAS.
         let stride = MemoryLayout<MTLAccelerationStructureInstanceDescriptor>.stride
@@ -545,7 +587,9 @@ public final class SceneGPU {
             let b = try context.makeBuffer(length: max(1, instanceCount) * stride, label: "TLAS instances[\(i)]")
             let p = b.contents().bindMemory(to: MTLAccelerationStructureInstanceDescriptor.self, capacity: max(1, instanceCount))
             for (k, inst) in scene.instances.enumerated() {
-                p[k] = Self.instanceDescriptor(inst, blasIndex: mutableMeshes[inst.mesh.index].blasIndex, mask: instanceRayMasks[k])
+                p[k] = Self.instanceDescriptor(inst, blasIndex: mutableMeshes[inst.mesh.index].blasIndex, mask: instanceRayMasks[k],
+                                               options: instanceOpacityOptions[k],
+                                               excludedPrefixes: rayTracingExcludedPrefixes)
             }
             instanceDescriptorBuffers.append(b)
         }
@@ -727,5 +771,16 @@ private extension UInt32 {
         v = ((v >> 4) & 0x0F0F_0F0F) | ((v & 0x0F0F_0F0F) << 4)
         v = ((v >> 8) & 0x00FF_00FF) | ((v & 0x00FF_00FF) << 8)
         return (v >> 16) | (v << 16)
+    }
+}
+
+/// Process-wide counter for `SceneGPU.uploadID`.
+private final class UploadCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt64 = 0
+    func next() -> UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        value += 1
+        return value
     }
 }

@@ -260,7 +260,7 @@ kernel void gi_temporal(texture2d<float> raw [[texture(0)]],
     float4 mom = float4(curL, curL * curL, 0.0f, curL * curL);
     bool haveHistory = false;
     if ((params.flags & RT_FLAG_HISTORY) != 0u) {
-        float2 prevUV = uv - velocity.read(p).xy;
+        float2 prevUV = uv - velocity.read(p).xy - rt_jitter_uv_delta(frame);
         bool dynamic = gi_guide_dynamic(g);
         float expected = dynamic ? lin : -(frame.prevView * float4(P, 1.0f)).z;
         float tol = rt_depth_tolerance(expected, dot(N, V), rt_pixel_angle(frame), 2.0f * float(max(params.scale.x, params.scale.y)),
@@ -297,7 +297,7 @@ kernel void gi_temporal(texture2d<float> raw [[texture(0)]],
     // allows, shorten the history, so the change shows within a few frames
     // instead of the full history length.
     if (haveHistory) {
-        float2 prevPos = (uv - velocity.read(p).xy) * float2(frame.renderSize) / float2(params.scale);
+        float2 prevPos = (uv - velocity.read(p).xy - rt_jitter_uv_delta(frame)) * float2(frame.renderSize) / float2(params.scale);
         int2 prevCentre = int2(floor(prevPos));
         int2 size = int2(params.traceSize);
         float r1 = 0.0f, r2 = 0.0f, h1 = 0.0f, n = 0.0f;
@@ -373,7 +373,9 @@ kernel void gi_temporal(texture2d<float> raw [[texture(0)]],
     outTemporal.write(gi_finite4(slow), gid);
     outFast.write(float4(fastNew, 0.0f), gid);
     outMoments.write(float4(m1, m2, len, fastM2), gid);
-    outVariance.write(float4(variance, 0.0f, 0.0f, 0.0f), gid);
+    // r16Float: keep it finite (luminance² of 4000-nit samples overflows half),
+    // or the a-trous weights below turn Inf · 0 into NaN.
+    outVariance.write(float4(min(variance, 65504.0f), 0.0f, 0.0f, 0.0f), gid);
 }
 
 // MARK: - A-trous filter
@@ -443,7 +445,7 @@ kernel void gi_atrous(texture2d<float> inColor [[texture(0)]],
         }
     }
     outColor.write(sum / wsum, gid);
-    outVariance.write(float4(vsum / (wsum * wsum)), gid);
+    outVariance.write(float4(min(vsum / (wsum * wsum), 65504.0f)), gid);
 }
 
 // MARK: - Upsample to render size

@@ -14,6 +14,11 @@ import Metal
 /// Frosted glass samples a blurred mip chain of the scene. Fog is applied per
 /// pane at its own depth. Shading is in Transparent.metal.
 ///
+/// Glass is thin-walled: model a window as one (double-sided) quad. A closed
+/// mesh is a hollow shell, each wall a thin pane (a drinking glass: its near
+/// and far walls). A solid block of glass is not modelled: its front and back
+/// faces would each act as a whole pane.
+///
 /// Motion vectors: a second draw blends each pane's velocity into `velocity`
 /// with weight = how much of the pixel is the pane (reflection, frosting)
 /// rather than the scene behind it. Reflections use the motion of their virtual
@@ -82,7 +87,7 @@ public final class TransparentPass: RenderPass {
         let blit = try frame.makeBlitEncoder("copy")
         blit.copy(from: sceneColor, sourceSlice: 0, sourceLevel: 0, to: copy, destinationSlice: 0, destinationLevel: 0,
                   sliceCount: 1, levelCount: 1)
-        blit.generateMipmaps(for: copy)
+        if copy.mipmapLevelCount > 1 { blit.generateMipmaps(for: copy) }
         blit.endEncoding()
 
         let u = frame.uniforms

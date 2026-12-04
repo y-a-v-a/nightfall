@@ -16,7 +16,10 @@
 #define NF_HALF_MAX 65504.0f
 
 inline float3 nf_sanitize(float3 c) {
-    c = select(c, float3(0.0f), isnan(c));
+    // NaN test on the bits, like rt_sanitize: fast math lets the compiler
+    // assume isnan() is false.
+    uint3 bits = as_type<uint3>(c);
+    c = select(c, float3(0.0f), (bits & 0x7fffffffu) > 0x7f800000u);
     return clamp(c, 0.0f, NF_HALF_MAX);
 }
 

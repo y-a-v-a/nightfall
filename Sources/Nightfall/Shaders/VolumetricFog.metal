@@ -142,13 +142,16 @@ kernel void fog_inject(texture3d<float, access::write> outInject [[texture(0)]],
         for (uint k = 0; k < range2.y; ++k) {
             uint li = lighting.clusterIndices[range2.x + k];
             if (li >= scene.uniforms->areaLightCount) continue;
-            // Reject lights out of range from their position alone, before
-            // loading the whole light record (the range is measured from the
-            // emitting shape, so pad by the light's size).
+            // Reject lights out of range from their position and size alone,
+            // before loading the whole light record. The range is measured
+            // from the emitting shape, so add the shape's half diagonal (rect),
+            // radius, or half length plus radius (tube): no point within reach
+            // is further from the centre than that.
             float4 lp = scene.areaLights[li].position;
             float3 toL = lp.xyz - P;
             float d2 = dot(toL, toL);
-            if (d2 >= lp.w * lp.w * 1.5f + 4.0f) continue;
+            float reach = lp.w + length(float2(scene.areaLights[li].right.w, scene.areaLights[li].up.w));
+            if (d2 >= max(reach * reach, lp.w * lp.w * 1.5f + 4.0f)) continue;
             NFAreaLight light = scene.areaLights[li];
             if ((light.flags & NFLightFlagVolumetric) == 0u) continue;
             float3 L;
@@ -180,7 +183,11 @@ kernel void fog_inject(texture3d<float, access::write> outInject [[texture(0)]],
             float3 tc = float3(puv, pw);
             if (all(tc >= 0.0f) && all(tc <= 1.0f) && prevDepth < range) {
                 float4 h = history.sample(fog_linear_clamp, tc, level(0));
-                result = mix(current, h, fp.jitter.w);
+                // A NaN/Inf that got into the history would stay there for
+                // good: drop such a history sample (bit test, as fast math
+                // may fold isfinite()).
+                bool4 finite = (as_type<uint4>(h) & 0x7f800000u) != 0x7f800000u;
+                if (all(finite)) result = mix(current, h, fp.jitter.w);
             }
         }
     }

@@ -19,9 +19,10 @@ import Metal
 /// (NFGBufferFlagPlanarMirror) get no special path: the BVH ray already gives a
 /// sharp mirror image.
 ///
-/// Debugging: `NIGHTFALL_REFL_DEBUG=raw|temporal` shows the raw rays or the
-/// temporal result without the spatial filter. `NIGHTFALL_REFL_HALF=1` forces
-/// half resolution (same as `settings.reflections.halfResolution`).
+/// Debugging (`Renderer.diagnostics`): `reflectionDebug` (`raw`, `temporal`)
+/// shows the raw rays or the temporal result without the spatial filter.
+/// `reflectionHalfResolution` forces half resolution (same as
+/// `settings.reflections.halfResolution`).
 ///
 /// Inputs:  depth, gbufferNormal, gbufferMaterial, gbufferEmissive, linearDepthPyramid,
 ///          velocity, sceneColorHistory, scene BVH, skyViewLUT, rt.cache* buffers.
@@ -30,7 +31,6 @@ public final class ReflectionPass: RenderPass {
     public let name = "Reflection"
     public var isEnabled = true
 
-    enum DebugMode: String { case none, raw, temporal }
 
     private let neutral: ComputeKernel
     private let trace: ComputeKernel
@@ -39,8 +39,6 @@ public final class ReflectionPass: RenderPass {
     private let upsample: ComputeKernel
     private let debugRaw: ComputeKernel
     private let blueNoise: MTLTexture
-    private let debugMode: DebugMode
-    private let forceHalf: Bool
     private var scale = 1
 
     /// Fixed tuning (metres, nits, frames, trace pixels).
@@ -53,9 +51,6 @@ public final class ReflectionPass: RenderPass {
     static let spatialRadius: Float = 10
 
     public init(context: RenderContext) throws {
-        let env = ProcessInfo.processInfo.environment
-        debugMode = DebugMode(rawValue: env["NIGHTFALL_REFL_DEBUG"] ?? "none") ?? .none
-        forceHalf = env["NIGHTFALL_REFL_HALF"].map { $0 != "0" } ?? false
         let file = "Reflection.metal"
         neutral = try ComputeKernel(context, file: file, function: "refl_neutral")
         trace = try ComputeKernel(context, file: file, function: "refl_trace")
@@ -68,9 +63,10 @@ public final class ReflectionPass: RenderPass {
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
         let refl = resources.settings.reflections
-        scale = refl.quarterResolution ? 4 : (refl.halfResolution || forceHalf ? 2 : 1)
-        // NIGHTFALL_REFL_SCALE=1|2|4 overrides the block size (for measuring).
-        if let v = ProcessInfo.processInfo.environment["NIGHTFALL_REFL_SCALE"].flatMap(Int.init), [1, 2, 4].contains(v) { scale = v }
+        let diagnostics = resources.diagnostics
+        scale = refl.quarterResolution ? 4 : (refl.halfResolution || diagnostics.reflectionHalfResolution ? 2 : 1)
+        // RenderDiagnostics.reflectionScale (1, 2 or 4) overrides the block size (for measuring).
+        if let v = diagnostics.reflectionScale, [1, 2, 4].contains(v) { scale = v }
         let size = TextureSize.render(1 / Float(scale))
         try resources.register("refl.raw", TextureSpec(.rgba16Float, size))
         try resources.register("refl.filtered", TextureSpec(.rgba16Float, size))
@@ -86,6 +82,7 @@ public final class ReflectionPass: RenderPass {
         let settings = frame.settings.reflections
         guard settings.enabled else { try writeNeutral(frame: frame); return }
         let r = frame.resources
+        let debugMode = frame.diagnostics.reflectionDebug
         let hasRT = settings.rayTraced && frame.scene.hasRayTracing && frame.context.capabilities.supportsRayTracing
 
         var params = RTPassParams()
@@ -100,7 +97,8 @@ public final class ReflectionPass: RenderPass {
         params.maxRadiance = Self.maxRadiance
         let prevOffset = RTPixelPattern.offset(frame: frame.frameIndex - 1, scale: scale)
         params.tuning = SIMD4(Self.screenIterations, max(settings.maxRoughness, 0.01), Self.maxHistoryRough, Self.spatialRadius)
-        params.tuning2 = SIMD4(Float(prevOffset.x), Float(prevOffset.y), Self.maxHistoryMirror, 0)
+        params.tuning2 = SIMD4(Float(prevOffset.x), Float(prevOffset.y), Self.maxHistoryMirror,
+                               min(max(settings.mirrorRayLength, 1), Self.maxDistance))
         var flags: RTPassFlags = []
         if settings.screenSpace && r.isHistoryValid(.sceneColorHistory) && !frame.historyInvalid { flags.insert(.screenTrace) }
         if hasRT { flags.insert(.rayTrace) }
@@ -169,6 +167,7 @@ public final class ReflectionPass: RenderPass {
     }
 
     public func writeNeutral(frame: FrameContext) throws {
+        for key: TextureKey in ["refl.guide", "refl.accum", "refl.meta"] { frame.resources.discardHistory(key) }
         let target = frame.texture(.reflections)
         try neutral.dispatch(frame, width: target.width, height: target.height) { enc in
             enc.setTexture(target, index: 0)

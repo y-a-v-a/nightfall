@@ -101,6 +101,7 @@ public final class ShadowPass: RenderPass {
         var rendered = false             // main atlas tile is complete
         var cacheValid = false           // static tile in the cache atlas is valid
         var dynamicDirty = false         // a dynamic caster moved in range since the last draw
+        var tintDirty = false            // ...and it was translucent (glass): redraw the tint tile too
         var lastSeenFrame = 0
         var lastDrawnFrame = -1
     }
@@ -109,12 +110,12 @@ public final class ShadowPass: RenderPass {
     private weak var cachedScene: SceneGPU?
     private var casterCache: CasterCache?
     private var cascadeTintDirty = false
-    // Diagnostics: with NIGHTFALL_SHADOW_STATS=1 in the environment, prints what was
-    // drawn (maps, draws, triangles) on the first frames and every 30th.
+    // Diagnostics: with RenderDiagnostics.logShadowStats, logs what was drawn
+    // (maps, draws, triangles) on the first frames and every 30th.
     private var debugTriangles = 0
     private var debugDraws = 0
     private var debugLog: [String] = []
-    private let debugEnabled = ProcessInfo.processInfo.environment["NIGHTFALL_SHADOW_STATS"] != nil
+    private var debugEnabled = false
     private func debugMark(_ what: String) {
         guard debugEnabled else { return }
         debugLog.append("\(what): \(debugDraws) draws \(debugTriangles / 1000)k tris")
@@ -217,18 +218,20 @@ public final class ShadowPass: RenderPass {
     public func execute(frame: FrameContext) throws {
         guard frame.settings.shadows.enabled else { writeDisabled(frame); return }
         let (casters, changes) = try prepareCasters(frame)
+        let log = frame.diagnostics.logShadowStats ? frame.context.log : nil
+        debugEnabled = log != nil
         debugTriangles = 0; debugDraws = 0; debugLog = []
         try renderCascades(frame, casters: casters, changes: changes)
         try renderLocalLights(frame, casters: casters, changes: changes)
-        if debugEnabled && frame.frameIndex == 0 {
+        if let log, frame.frameIndex == 0 {
             for c in casters {
                 let tris = (c.opaque + c.masked).reduce(0) { $0 + Int($1.indexCount) / 3 }
                 let name = frame.sceneModel.instances[Int(c.instance)].name
-                print("  caster \(c.instance) \(name) \(tris / 1000)k tris chunks=\(c.opaque.count + c.masked.count) min=\(c.bounds.min) max=\(c.bounds.max) lods=\(frame.scene.meshes[frame.sceneModel.instances[Int(c.instance)].mesh.index].lods.count)")
+                log("  caster \(c.instance) \(name) \(tris / 1000)k tris chunks=\(c.opaque.count + c.masked.count) min=\(c.bounds.min) max=\(c.bounds.max) lods=\(frame.scene.meshes[frame.sceneModel.instances[Int(c.instance)].mesh.index].lods.count)")
             }
         }
-        if debugEnabled && (frame.frameIndex < 4 || frame.frameIndex % 30 == 0) {
-            print("[shadow f\(frame.frameIndex)] casters \(casters.count) dyn \(casters.filter(\.isDynamic).count) | " + debugLog.joined(separator: " | "))
+        if let log, frame.frameIndex < 4 || frame.frameIndex % 30 == 0 {
+            log("[shadow f\(frame.frameIndex)] casters \(casters.count) dyn \(casters.filter(\.isDynamic).count) | " + debugLog.joined(separator: " | "))
         }
     }
 
@@ -273,6 +276,9 @@ public final class ShadowPass: RenderPass {
         var dynamic: [AABB] = []
         /// Bounds of static casters whose geometry changed (LOD switch).
         var staticGeometry: [AABB] = []
+        /// The part of `dynamic` that comes from casters with translucent
+        /// (tinting) geometry: those also need their tint maps redrawn.
+        var translucentDynamic: [AABB] = []
     }
     /// Per scene upload: which chunks of each instance (per LOD) draw into which map.
     private final class CasterCache {
@@ -282,7 +288,7 @@ public final class ShadowPass: RenderPass {
         /// World-space chunk lists of static instances, key instance * 16 + LOD.
         var staticWorld: [Int: (opaque: [ChunkDraw], masked: [ChunkDraw])] = [:]
         var lastLOD: [Int: Int] = [:]
-        var lastDynamic: [Int: (transform: simd_float4x4, bounds: AABB)] = [:]
+        var lastDynamic: [Int: (transform: simd_float4x4, bounds: AABB, translucent: Bool)] = [:]
         init(scene: SceneGPU, geometry: ShadowGeometry) { self.scene = scene; self.geometry = geometry }
     }
 
@@ -362,12 +368,17 @@ public final class ShadowPass: RenderPass {
                 opaque = toWorld(refs.opaque, t)
                 masked = toWorld(refs.masked, t)
                 seenDynamic.insert(i)
+                let translucent = !refs.translucent.isEmpty
                 if let last = cache.lastDynamic[i] {
-                    if last.transform != t { changes.dynamic.append(last.bounds); changes.dynamic.append(box) }
+                    if last.transform != t {
+                        changes.dynamic.append(last.bounds); changes.dynamic.append(box)
+                        if translucent || last.translucent { changes.translucentDynamic += [last.bounds, box] }
+                    }
                 } else {
                     changes.dynamic.append(box)
+                    if translucent { changes.translucentDynamic.append(box) }
                 }
-                cache.lastDynamic[i] = (t, box)
+                cache.lastDynamic[i] = (t, box, translucent)
             } else {
                 let key = i * 16 + lodIndex
                 if let w = cache.staticWorld[key] {
@@ -386,6 +397,7 @@ public final class ShadowPass: RenderPass {
         // Dynamic casters that stopped casting (removed, flags changed).
         for (i, last) in cache.lastDynamic where !seenDynamic.contains(i) {
             changes.dynamic.append(last.bounds)
+            if last.translucent { changes.translucentDynamic.append(last.bounds) }
             cache.lastDynamic[i] = nil
         }
         return (out, changes)
@@ -573,6 +585,7 @@ public final class ShadowPass: RenderPass {
             let hasDynamic = anyCaster(casters, frustum: frustum, sphere: nil, layer: .dynamicOnly)
             let dynamicDirty = (hasDynamic || rec.hadDynamic) && changes.dynamic.contains { frustum.intersects($0) }
                 || hasDynamic != rec.hadDynamic
+            if changes.translucentDynamic.contains(where: { frustum.intersects($0) }) { rec.tintValid = false }
             let vp = rec.cascade.viewProj
 
             if staticDirty {
@@ -614,9 +627,9 @@ public final class ShadowPass: RenderPass {
             rec.hadDynamic = hasDynamic
             debugMark("c\(i) r=\(Int(rec.cascade.radius))m \(staticDirty ? "static" : dynamicDirty ? "dynamic" : "cached")")
 
-            // Tint maps (glass treated as static): only when the map was
-            // redrawn, and only when glass casts shadows (cleared to white
-            // once if it did before).
+            // Tint maps: only when the map was redrawn or moving glass touched
+            // it, and only when glass casts shadows (cleared to white once if
+            // it did before).
             if (!rec.tintValid) && (translucent || cascadeTintDirty) {
                 let tp = MTLRenderPassDescriptor()
                 tp.colorAttachments[0].texture = tint
@@ -840,6 +853,7 @@ public final class ShadowPass: RenderPass {
                 rec.rendered = false
             } else if moved.contains(where: { Self.box($0, intersectsSphere: c, r) }) {
                 rec.dynamicDirty = true
+                if changes.translucentDynamic.contains(where: { Self.box($0, intersectsSphere: c, r) }) { rec.tintDirty = true }
             }
             records[k] = rec
         }
@@ -935,8 +949,9 @@ public final class ShadowPass: RenderPass {
                 }
             }
         }
-        // 4. Translucent casters (treated as static) into the tint atlas.
-        let tintJobs = cachedFullJobs + dynamicFullJobs
+        // 4. Translucent casters into the tint atlas: full updates, and moving
+        //    updates where moving glass touched the light.
+        let tintJobs = cachedFullJobs + dynamicFullJobs + dynamicOnly.filter { records[$0]!.tintDirty }.flatMap(jobs)
         if !tintJobs.isEmpty {
             let rp = MTLRenderPassDescriptor()
             rp.colorAttachments[0].texture = frame.texture(Self.atlasTintKey)
@@ -962,6 +977,7 @@ public final class ShadowPass: RenderPass {
         for k in cachedFull + dynamicFull + dynamicOnly {
             records[k]?.rendered = true
             records[k]?.dynamicDirty = false
+            records[k]?.tintDirty = false
             records[k]?.lastDrawnFrame = frame.frameIndex
         }
         stats.fullUpdates = cachedFull.count + dynamicFull.count
