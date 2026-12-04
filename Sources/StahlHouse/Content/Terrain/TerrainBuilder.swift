@@ -56,7 +56,9 @@ enum TerrainBuilder {
         var x: Float = 2.4
         while x < farRadius {
             r.append(x)
-            let k: Float = x < nearRadius ? 1.0125 : 1.022
+            // Square cells near the house; beyond 1.5 km the bands have 3× the segments, so the radial
+            // step grows to match them (~2 % at 1.5–12 km, 3.5 % beyond, where only the horizon matters).
+            let k: Float = x < nearRadius ? 1.0125 : (x < 12_000 ? 1.02 : 1.035)
             x = max(x * k, x + 0.12)
         }
         r.append(farRadius)
@@ -73,51 +75,61 @@ enum TerrainBuilder {
         let midR: Float = 12_000
         let midEnd = radii.firstIndex(where: { $0 >= midR }) ?? radii.count - 1
         let innerEnd = radii.firstIndex(where: { $0 >= 320 }) ?? nearEnd
-        let bands: [(Range<Int>, MaterialID, InstanceFlags, String)] = [
-            (0..<innerEnd, materials.groundNear, .default, "inner"),
-            (innerEnd..<nearEnd, materials.groundNear, .default, "near"),
-            (nearEnd..<midEnd, materials.groundFar, .rasterOnly, "mid"),
-            (midEnd..<(radii.count - 1), materials.groundFar, [.isStatic, .visible], "far"),
+        // Bands: ring index range, segments around, material, flags, and whether the band's inner
+        // edge needs a skirt (the segment count changes there, leaving hairline T-junction gaps).
+        let bands: [(Range<Int>, Int, MaterialID, InstanceFlags, Bool, String)] = [
+            (0..<innerEnd, segments, materials.groundNear, .default, false, "inner"),
+            (innerEnd..<nearEnd, segments, materials.groundNear, .default, false, "near"),
+            (nearEnd..<midEnd, segments * 3, materials.groundFar, .rasterOnly, true, "mid"),
+            (midEnd..<(radii.count - 1), segments * 3, materials.groundFar, [.isStatic, .visible], false, "far"),
         ]
-        // Heights for every vertex, in parallel by ring.
-        let ringCount = radii.count
-        var positions = [SIMD3<Float>](repeating: .zero, count: ringCount * segments)
-        positions.withUnsafeMutableBufferPointer { buf in
-            let base = buf.baseAddress!
-            DispatchQueue.concurrentPerform(iterations: ringCount) { j in
-                let r = radii[j]
-                for s in 0..<segments {
-                    let a = Float(s) / Float(segments) * 2 * .pi
-                    let x = center.x + r * cos(a), z = center.y + r * sin(a)
-                    var h = terrain.height(x, z)
-                    if r < nearRadius + 100 { h = roads.adjust(x, z, h) }
-                    base[j * segments + s] = SIMD3(x, h, z)
+        for (bandRange, bandSegments, material, flags, skirt, bandName) in bands where !bandRange.isEmpty {
+            // A band whose segment count differs from the one inside it starts one ring early, tucked
+            // 1.5 m under the inner band, so the two overlap instead of leaving hairline gaps.
+            let range = skirt ? (bandRange.lowerBound - 1)..<bandRange.upperBound : bandRange
+            let tuckedRing = skirt ? range.lowerBound : -1
+            // Heights for this band's rings (plus one ring either side for normals), in parallel by ring.
+            let j0 = max(0, range.lowerBound - 1), j1 = min(radii.count - 1, range.upperBound + 1)
+            let ringCount = j1 - j0 + 1
+            var positions = [SIMD3<Float>](repeating: .zero, count: ringCount * bandSegments)
+            positions.withUnsafeMutableBufferPointer { buf in
+                let base = buf.baseAddress!
+                DispatchQueue.concurrentPerform(iterations: ringCount) { k in
+                    let r = radii[j0 + k]
+                    for s in 0..<bandSegments {
+                        let a = Float(s) / Float(bandSegments) * 2 * .pi
+                        let x = center.x + r * cos(a), z = center.y + r * sin(a)
+                        var h = terrain.height(x, z)
+                        if r < nearRadius + 100 { h = roads.adjust(x, z, h) }
+                        if j0 + k == tuckedRing { h -= 1.5 }
+                        base[k * bandSegments + s] = SIMD3(x, h, z)
+                    }
                 }
             }
-        }
-        func pos(_ j: Int, _ s: Int) -> SIMD3<Float> { positions[j * segments + (s % segments)] }
+            func pos(_ j: Int, _ s: Int) -> SIMD3<Float> { positions[(j - j0) * bandSegments + (s % bandSegments)] }
+            let perSector = bandSegments / sectors
+            let textured = material == materials.groundNear
 
-        for (range, material, flags, bandName) in bands where !range.isEmpty {
             for sector in 0..<sectors {
-                let s0 = sector * segmentsPerSector, s1 = s0 + segmentsPerSector
+                let s0 = sector * perSector, s1 = s0 + perSector
                 var g = MeshGeometry()
                 let cols = s1 - s0 + 1
-                let textured = material == materials.groundNear
+                func vertex(_ p: SIMD3<Float>, _ n: SIMD3<Float>) -> Vertex {
+                    let color = groundColor(p, normal: n, terrain: terrain)
+                    let uv = textured ? SIMD2(p.x, p.z) * 0.25 : SIMD2<Float>(0, 0)
+                    return Vertex(position: p, normal: n, tangent: SIMD4(1, 0, 0, 1), uv0: uv, color: ColorMath.packRGBA8(SIMD4(color, 1)))
+                }
                 for j in range.lowerBound...range.upperBound {
                     for s in s0...s1 {
                         let p = pos(j, s)
                         // Normal from neighbouring ring/segment positions (central differences on the polar grid).
-                        let jn = min(ringCount - 1, j + 1), jp = max(0, j - 1)
-                        let dr = pos(jn, s) - pos(jp, s)
-                        let da = pos(j, s + 1) - pos(j, s + segments - 1)
+                        let dr = pos(min(j1, j + 1), s) - pos(max(j0, j - 1), s)
+                        let da = pos(j, s + 1) - pos(j, s + bandSegments - 1)
                         var n = simd_cross(da, dr)
                         if j == 0 || simd_length_squared(n) < 1e-12 { n = terrain.normal(p.x, p.z, step: 0.5) }
                         n = simd_normalize(n)
                         if n.y < 0 { n = -n }
-                        let color = groundColor(p, normal: n, terrain: terrain)
-                        let uv = textured ? SIMD2(p.x, p.z) * 0.25 : SIMD2<Float>(0, 0)
-                        g.vertices.append(Vertex(position: p, normal: n, tangent: SIMD4(1, 0, 0, 1), uv0: uv,
-                                                 color: ColorMath.packRGBA8(SIMD4(color, 1))))
+                        g.vertices.append(vertex(p, n))
                     }
                 }
                 let rows = range.upperBound - range.lowerBound
