@@ -160,7 +160,7 @@ kernel void fwr_trace(texture2d<float> front [[texture(0)]],
     }
     radiance = min(rt_sanitize(radiance), float3(60000.0f));
     outRaw.write(float4(radiance, distance), gid);
-    outGuide.write(float4(lin, 0.0f, 0.0f, 0.0f), gid);
+    outGuide.write(float4(lin, roughness, 0.0f, 0.0f), gid);
 }
 
 // Running average: a new sample gets weight 1/n, where n counts the samples so far
@@ -180,7 +180,8 @@ kernel void fwr_temporal(texture2d<float> raw [[texture(0)]],
     uint2 size = uint2(raw.get_width(), raw.get_height());
     if (gid.x >= size.x || gid.y >= size.y) return;
     float4 cur = raw.read(gid);
-    float lin = guide.read(gid).r;
+    float2 g = guide.read(gid).rg;
+    float lin = g.x, roughness = g.y;
     if (lin <= 0.0f || (p.flags & 4u) == 0u) {
         outAccum.write(cur, gid);
         outCount.write(float4(1.0f), gid);
@@ -204,10 +205,15 @@ kernel void fwr_temporal(texture2d<float> raw [[texture(0)]],
             ++count;
         }
     }
-    // A sample brighter than all its neighbours is a rough-surface ray that happened
-    // to hit something small and bright: scale it down to the brightest neighbour.
+    // A sample brighter than all its neighbours, on a rough surface, is a ray that happened
+    // to hit something small and bright: scale it down to the brightest neighbour. Not on
+    // smooth glass and calm water: rays go in the exact mirror direction, so there such a
+    // sample is a real small bright object (a lamp shade, the fire), hit by one ray of its
+    // 4x4 block. Scaling it down made it flicker as the view moved: whether it survived
+    // depended on how many rays happened to hit it.
     float l = nf_luminance(cur.rgb);
-    if (count >= 3u && l > maxOther) cur.rgb *= maxOther / max(l, 1e-6f);
+    float rough = smoothstep(0.15f, 0.35f, roughness);
+    if (count >= 3u && l > maxOther) cur.rgb *= mix(1.0f, maxOther / max(l, 1e-6f), rough);
     lo = min(lo, cur.rgb); hi = max(hi, cur.rgb);
 
     // Each hit is lit with one random light sample, so single samples are noisy even

@@ -255,5 +255,10 @@ on the M2), so dynamic resolution would stay at or near its top scale.
   at half size and merging the output passes would help most at low scales.
 - The DeferredLighting kernel is the largest single kernel on interior
   views (6 ms at 0.5).
-- The pool's reflection seen from above shows blocky steps. This was already
-  there before this work (same in the baseline binary).
+- Fixed since: the blocky steps in the pool seen from above. WaterPass read
+  the opaque depth from `linearDepthPyramid` mip 0 while writing the water's
+  depth into that same texture, which is a race on a tile-based GPU. It now
+  reads a copy (about 0.05 ms).
+- Water caustics now come from a ripple texture filled once per frame (40
+  waves), not 8 waves per pixel. At high, scale 0.5, the Water pass costs
+  about 0.14 ms more. The ripple texture itself is too cheap to measure.
