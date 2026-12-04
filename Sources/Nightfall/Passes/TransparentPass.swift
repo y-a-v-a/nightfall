@@ -82,7 +82,7 @@ public final class TransparentPass: RenderPass {
         let blit = try frame.makeBlitEncoder("copy")
         blit.copy(from: sceneColor, sourceSlice: 0, sourceLevel: 0, to: copy, destinationSlice: 0, destinationLevel: 0,
                   sliceCount: 1, levelCount: 1)
-        blit.generateMipmaps(for: copy)
+        if copy.mipmapLevelCount > 1 { blit.generateMipmaps(for: copy) }
         blit.endEncoding()
 
         let u = frame.uniforms

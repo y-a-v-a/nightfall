@@ -64,8 +64,10 @@ public final class LensPass: RenderPass {
         guard frame.settings.post.lens else { try writeNeutral(frame: frame); return }
         let r = frame.resources
         let post = frame.settings.post
-        let quarter = r.mipView(BloomPass.downKey, level: 1)
-        let eighth = r.mipView(BloomPass.downKey, level: 2)
+        // Small targets have a short bloom chain: use the smallest level there is.
+        let down = r.texture(BloomPass.downKey)
+        let quarter = try r.mipView(down, level: min(1, down.mipmapLevelCount - 1))
+        let eighth = try r.mipView(down, level: min(2, down.mipmapLevelCount - 1))
         let bright = r.texture(Self.brightKey)
         let star = r.texture(Self.starKey)
         let threshold = max(post.lensThreshold, 1)

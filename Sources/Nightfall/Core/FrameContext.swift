@@ -49,34 +49,41 @@ public final class FrameAllocator {
     }
 
     /// Uninitialised bytes, aligned (256 covers every Metal buffer-offset rule).
-    public func allocate(length: Int, alignment: Int = 256) -> BufferSlice {
+    /// The slice always lies inside its buffer. Throws if the allocator has to
+    /// grow and Metal cannot make the buffer.
+    public func allocate(length: Int, alignment: Int = 256) throws -> BufferSlice {
         let length = max(length, 16)
-        cursor = (cursor + alignment - 1) / alignment * alignment
-        if cursor + length > arenas[slot][arenaIndex].length {
-            arenaIndex += 1
-            cursor = 0
-            if arenaIndex >= arenas[slot].count {
+        let alignment = max(alignment, 1)
+        var index = arenaIndex
+        var offset = (cursor + alignment - 1) / alignment * alignment
+        if offset + length > arenas[slot][index].length {
+            index += 1
+            offset = 0
+            // An arena made by an earlier frame in this slot may be smaller than
+            // this request: replace it. The frame that last used this slot has
+            // finished on the GPU, so nothing still reads it.
+            if index >= arenas[slot].count || arenas[slot][index].length < length {
                 let size = max(arenaSize, length)
                 guard let b = device.makeBuffer(length: size, options: .storageModeShared) else {
-                    fatalError("Nightfall: FrameAllocator could not grow by \(size) bytes")
+                    throw NightfallError.resourceCreationFailed("FrameAllocator arena of \(size) bytes")
                 }
-                b.label = "FrameAllocator[\(slot)].\(arenaIndex)"
-                arenas[slot].append(b)
+                b.label = "FrameAllocator[\(slot)].\(index)"
+                if index < arenas[slot].count { arenas[slot][index] = b } else { arenas[slot].append(b) }
             }
         }
-        let slice = BufferSlice(buffer: arenas[slot][arenaIndex], offset: cursor, length: length)
-        cursor += length
-        return slice
+        arenaIndex = index
+        cursor = offset + length
+        return BufferSlice(buffer: arenas[slot][index], offset: offset, length: length)
     }
 
-    public func allocate<T>(_ value: T) -> BufferSlice {
-        let slice = allocate(length: MemoryLayout<T>.stride)
+    public func allocate<T>(_ value: T) throws -> BufferSlice {
+        let slice = try allocate(length: MemoryLayout<T>.stride)
         slice.contents.storeBytes(of: value, as: T.self)
         return slice
     }
 
-    public func allocate<T>(array: [T]) -> BufferSlice {
-        let slice = allocate(length: MemoryLayout<T>.stride * max(array.count, 1))
+    public func allocate<T>(array: [T]) throws -> BufferSlice {
+        let slice = try allocate(length: MemoryLayout<T>.stride * max(array.count, 1))
         array.withUnsafeBytes { raw in
             if let base = raw.baseAddress { slice.contents.copyMemory(from: base, byteCount: raw.count) }
         }

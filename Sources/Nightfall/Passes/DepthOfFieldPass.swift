@@ -130,15 +130,17 @@ public final class DepthOfFieldPass: RenderPass {
                                          Float(frame.outputSize.x) / outputHeight, reach))
 
         let halfTex = r.texture(Self.halfKey)
-        let depth = r.mipView(.linearDepthPyramid, level: 0)
+        let depth = try r.mipView(.linearDepthPyramid, level: 0)
         let resolved = r.texture(.resolved)
         try prefilter.dispatch(frame, width: halfTex.width, height: halfTex.height) { enc in
             enc.setTextures([resolved, depth, halfTex], startingAt: 0)
             enc.setValue(params, index: NFBufferIndex.pass)
         }
-        let blit = try frame.makeBlitEncoder("dof.mips")
-        blit.generateMipmaps(for: halfTex)
-        blit.endEncoding()
+        if halfTex.mipmapLevelCount > 1 {
+            let blit = try frame.makeBlitEncoder("dof.mips")
+            blit.generateMipmaps(for: halfTex)
+            blit.endEncoding()
+        }
 
         let tileTex = r.texture(Self.tilesKey)
         let farTex = r.texture(Self.farKey), nearTex = r.texture(Self.nearKey)

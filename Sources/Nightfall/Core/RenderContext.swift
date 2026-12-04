@@ -16,6 +16,9 @@ public enum NightfallError: Error, CustomStringConvertible, LocalizedError {
     case pipelineCreationFailed(name: String, reason: String)
     case missingTexture(String)
     case missingBuffer(String)
+    /// A frame resource was asked for in a way it cannot satisfy (a key used
+    /// twice with different kinds, a mip level the texture does not have).
+    case invalidResource(String)
     case unsupported(String)
     case invalidScene(String)
     case io(String)
@@ -34,6 +37,7 @@ public enum NightfallError: Error, CustomStringConvertible, LocalizedError {
         case .pipelineCreationFailed(let name, let reason): return "Pipeline '\(name)' could not be created: \(reason)"
         case .missingTexture(let key): return "Frame texture '\(key)' is not registered"
         case .missingBuffer(let key): return "Frame buffer '\(key)' is not registered"
+        case .invalidResource(let what): return "Invalid frame resource request: \(what)"
         case .unsupported(let what): return "Unsupported: \(what)"
         case .invalidScene(let what): return "Invalid scene: \(what)"
         case .io(let what): return "I/O error: \(what)"

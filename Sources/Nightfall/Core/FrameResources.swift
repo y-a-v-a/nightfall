@@ -202,7 +202,9 @@ public final class FrameResources {
     /// Registers (or updates) a texture. Safe to call from every `resize`.
     public func register(_ key: TextureKey, _ spec: TextureSpec) throws {
         if let existing = textures[key], existing.spec == spec { return }
-        precondition(pairs[key] == nil && pairAliases[key] == nil, "Texture key '\(key)' is already a history/ping-pong pair")
+        guard pairs[key] == nil && pairAliases[key] == nil else {
+            throw NightfallError.invalidResource("texture key '\(key)' is already a history/ping-pong pair")
+        }
         textures[key] = TextureEntry(spec: spec, texture: try makeTexture(key, spec))
         dropMipViews()
     }
@@ -213,7 +215,9 @@ public final class FrameResources {
     /// `historyInvalid` flag) before trusting `history`.
     public func registerHistory(_ key: TextureKey, history: TextureKey, _ spec: TextureSpec) throws {
         if let existing = pairs[key], existing.spec == spec, existing.previousKey == history { return }
-        precondition(textures[key] == nil && textures[history] == nil, "History keys '\(key)'/'\(history)' clash with plain textures")
+        guard textures[key] == nil && textures[history] == nil else {
+            throw NightfallError.invalidResource("history keys '\(key)'/'\(history)' clash with plain textures")
+        }
         pairs[key] = try makePair(spec, currentKey: key, previousKey: history, autoSwap: true)
         pairAliases[history] = key
         dropMipViews()
@@ -224,7 +228,9 @@ public final class FrameResources {
     /// by the renderer.
     public func registerPingPong(_ key: TextureKey, _ spec: TextureSpec) throws {
         if let existing = pairs[key], existing.spec == spec, existing.previousKey == nil { return }
-        precondition(textures[key] == nil, "Ping-pong key '\(key)' clashes with a plain texture")
+        guard textures[key] == nil else {
+            throw NightfallError.invalidResource("ping-pong key '\(key)' clashes with a plain texture")
+        }
         pairs[key] = try makePair(spec, currentKey: key, previousKey: nil, autoSwap: false)
         dropMipViews()
     }
@@ -294,17 +300,29 @@ public final class FrameResources {
     }
 
     /// A view of one mip level (and slice) of a texture, cached until resize.
-    public func mipView(_ key: TextureKey, level: Int, slice: Int = 0) -> MTLTexture {
-        mipView(texture(key), level: level, slice: slice)
+    /// Small textures have short mip chains: check `mipmapLevelCount` (a level
+    /// outside the chain throws).
+    public func mipView(_ key: TextureKey, level: Int, slice: Int = 0) throws -> MTLTexture {
+        try mipView(texture(key), level: level, slice: slice)
     }
 
-    public func mipView(_ texture: MTLTexture, level: Int, slice: Int = 0) -> MTLTexture {
+    public func mipView(_ texture: MTLTexture, level: Int, slice: Int = 0) throws -> MTLTexture {
         let viewKey = MipViewKey(texture: ObjectIdentifier(texture), level: level, slice: slice)
         if let view = mipViews[viewKey] { return view }
+        let slices: Int
+        switch texture.textureType {
+        case .type2DArray: slices = texture.arrayLength
+        case .typeCube: slices = 6
+        case .typeCubeArray: slices = 6 * texture.arrayLength
+        default: slices = 1
+        }
+        guard (0..<texture.mipmapLevelCount).contains(level), (0..<slices).contains(slice) else {
+            throw NightfallError.invalidResource("mip \(level) slice \(slice) of \(texture.label ?? "texture"), which has \(texture.mipmapLevelCount) mips and \(slices) slices")
+        }
         let type: MTLTextureType = texture.textureType == .type3D ? .type3D : .type2D
         guard let view = texture.makeTextureView(pixelFormat: texture.pixelFormat, textureType: type,
                                                  levels: level..<(level + 1), slices: slice..<(slice + 1)) else {
-            fatalError("Nightfall: could not create mip view \(level) of \(texture.label ?? "texture")")
+            throw NightfallError.resourceCreationFailed("mip view \(level) of \(texture.label ?? "texture")")
         }
         view.label = "\(texture.label ?? "texture").mip\(level)"
         mipViews[viewKey] = view
