@@ -336,13 +336,22 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
         if (p.settings.z > 0.0f) {
             float D = max(surfaceY - floorP.y, 0.0f);
             float floorFootprint = max(length(floorP - cam) * p.misc.z, 1e-4f);
-            WaveSlope fs = water_slope(s, floorP.xz, time, floorFootprint);
-            float k = D * (1.0f - 1.0f / n);
+            // The focusing ripple is where the moonlight entered the water, up the refracted moon
+            // ray, not straight above. Looking straight up gave every point of a vertical wall
+            // the same ripple, so the walls and step faces showed vertical stripes.
+            float3 Lm = su.moonDirection.xyz;
+            float moonUp = smoothstep(0.0f, 0.1f, Lm.y) * saturate(su.moonDirection.w / 0.05f);
+            float3 down = Lm.y > 0.0f ? refract(-Lm, float3(0.0f, 1.0f, 0.0f), 1.0f / n) : float3(0.0f, -1.0f, 0.0f);
+            float slant = 1.0f / max(-down.y, 0.3f);
+            float2 entry = floorP.xz - down.xz * (D * slant);
+            WaveSlope fs = water_slope(s, entry, time, floorFootprint);
+            float k = D * slant * (1.0f - 1.0f / n);
             float a = 1.0f + k * fs.hessian.x, b = k * fs.hessian.y, d = 1.0f + k * fs.hessian.z;
             float focus = 1.0f / max(abs(a * d - b * b), 0.2f);
-            // About 40% of the floor's light reaches it through the surface (moon, lamp light
-            // bounced off the underside of the surface); only that part is focused.
-            floorColor *= mix(1.0f, min(focus, 5.0f), 0.4f * saturate(D / 0.3f));
+            // About 40% of the floor's light reaches it through the surface by moonlight;
+            // only that part is focused. Without the moon that light is the diffuse sky glow,
+            // which a rippled surface hardly focuses (10%).
+            floorColor *= mix(1.0f, min(focus, 5.0f), mix(0.1f, 0.4f, moonUp) * saturate(D / 0.3f));
         }
 
         // The opaque pass lit the floor as if the pool were dry. Light reaching it

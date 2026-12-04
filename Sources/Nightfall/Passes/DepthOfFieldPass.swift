@@ -125,8 +125,11 @@ public final class DepthOfFieldPass: RenderPass {
         }
         let offsets = kernelCache!.offsets
         let reach = Float(Int((maxRadius / Float(Self.tileSize)).rounded(.up)))
+        // Rim boost 0.3 (was 0.6). Small blur discs are gathered with only 7 samples (a centre and
+        // one ring of 6), so a strong rim turned each small bright point into a ring of dots: the
+        // "DOF rings" on the pool water. Real lens bokeh has only a faintly brighter edge.
         let params = Params(coc: SIMD4(cocScale, camera.focusDistance, maxRadius, 0),
-                            shape: SIMD4(0.6, simd_clamp(post.bokehCatsEye, 0, 1) * 0.6,
+                            shape: SIMD4(0.3, simd_clamp(post.bokehCatsEye, 0, 1) * 0.6,
                                          Float(frame.outputSize.x) / outputHeight, reach))
 
         let halfTex = r.texture(Self.halfKey)
