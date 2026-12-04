@@ -33,6 +33,7 @@ struct AtmosphereParams {
     var cloudShape = SIMD4<Float>.zero
     var camera = SIMD4<Float>.zero
     var misc = SIMD4<Float>.zero
+    var citySide = SIMD4<Float>.zero
 
     static let fieldCount = 26
 }
@@ -40,6 +41,10 @@ struct AtmosphereParams {
 /// Builds `AtmosphereParams` for a frame. Pure CPU work, a few microseconds.
 enum AtmosphereModel {
     static let cityPyramidSize = 512
+    /// The narrow forward lobe added to the fog's phase function (Atmosphere.h atmo_fog_phase):
+    /// the aureole around the moon and around lights in haze.
+    static let fogSharpLobeWeight: Float = 0.12
+    static let fogSharpLobeG: Float = 0.93
 
     // Earth defaults (Hillaire 2020), per km.
     static let rayleighScattering = SIMD3<Float>(5.802, 13.558, 33.1) * 1e-3
@@ -114,7 +119,7 @@ enum AtmosphereModel {
         p.fogAlbedo = SIMD4(f.albedo, settings.volumetrics.froxelRange)
         p.marine = SIMD4(max(f.marineLayerDensity, 0), f.marineLayerTop, max(f.marineLayerFade, 1), 0)
         p.fogNoise = SIMD4(simd_clamp(f.noiseAmount, 0, 1), max(f.noiseScale, 1), wind.x, wind.y)
-        p.fogFar = SIMD4(max(f.maxDistance, settings.volumetrics.froxelRange + 1), 0.12, 0.93, 0)
+        p.fogFar = SIMD4(max(f.maxDistance, settings.volumetrics.froxelRange + 1), fogSharpLobeWeight, fogSharpLobeG, 0)
 
         // Stars.
         let s = env.stars
@@ -127,6 +132,7 @@ enum AtmosphereModel {
         p.cloudShape = SIMD4(simd_clamp(c.type, 0, 1), max(c.featureSize, 100), cloudWind.x, cloudWind.y)
 
         p.misc = SIMD4(time, Float(frameIndex % 65536), 1, 0)
+        p.citySide = SIMD4(max(env.cityHorizontalEmission, 0), 0, 0, 0)
         return p
     }
 

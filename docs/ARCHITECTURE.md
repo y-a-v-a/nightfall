@@ -385,9 +385,14 @@ normal) and scenecolor. Clusters, fog and the ray-traced views are drawn into
 - `Instance` has no previous-transform field; `SceneGPU` remembers last
   frame's transform.
 - `DistantLight`'s size class is a radius in metres.
-- `DistantLightsPass` runs after `VolumetricFogPass` and dims lights with the
-  fog's own transmittance; its cull and panorama run early as
-  `DistantLightsPanoramaPass`. `SkyPass` and `CloudPass` run before GI and
+- `DistantLightsPass` runs after `TemporalResolvePass`, at output resolution
+  with the un-jittered projection, and dims lights with the fog's own
+  transmittance. It writes `resolved + lights` into its own texture and points
+  `resolved` (and `postColor`) at it for the rest of the frame, so the TAA
+  history never holds the lights. Its cull and panorama run early as
+  `DistantLightsPanoramaPass`, which also undoes that override before the next
+  temporal resolve. The panorama is rebuilt only after the camera moves, over
+  16 frames. `SkyPass` and `CloudPass` run before GI and
   reflections.
 - TLAS instance masks: `NF_RT_MASK_OPAQUE` (0x01), `NF_RT_MASK_GLASS` (0x02),
   `NF_RT_MASK_WATER` (0x04). The trace helpers default to `NF_RT_MASK_ALL`.

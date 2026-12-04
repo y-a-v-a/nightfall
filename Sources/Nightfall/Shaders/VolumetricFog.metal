@@ -58,12 +58,22 @@ kernel void fog_volume_clear(texture3d<float, access::write> fogVolume [[texture
     fogVolume.write(float4(0.0f, 0.0f, 0.0f, 1.0f), gid);
 }
 
-// Per-frame constants computed on the GPU: x = sky ambient radiance (rgb).
+// Per-frame constants computed on the GPU: [0] sky ambient radiance, [1] and
+// [2] the city light (upward and sideways) at the camera. The froxel grid only
+// reaches `froxelRange` (160 m) from the camera, over which the city light
+// changes by a few percent, so the inject uses these instead of looking the
+// city up in every froxel.
 kernel void fog_ambient(texture2d<float> skyView [[texture(0)]],
+                        texture2d<float> cityPyramid [[texture(1)]],
+                        constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
+                        constant AtmosphereParams& a [[buffer(NFBufferIndexPass)]],
                         device float4* out [[buffer(NFBufferIndexPass + 1)]],
                         uint gid [[thread_position_in_grid]]) {
     if (gid > 0u) return;
     out[0] = float4(atmo_sky_ambient(skyView), 0.0f);
+    AtmoCityLight city = atmo_city_light(cityPyramid, a, frame.cameraPosition.xyz);
+    out[1] = float4(city.up, 0.0f);
+    out[2] = float4(city.side, 0.0f);
 }
 
 // View ray through screen uv (un-jittered, so the grid is stable).
@@ -147,8 +157,9 @@ kernel void fog_inject(texture3d<float, access::write> outInject [[texture(0)]],
             float3 v = fog_local_visibility(lighting, light, scene, P, L, sqrt(d2), rt);
             Lin += E * atmo_fog_phase(a, dot(L, dir)) * v;
         }
-        // The city below: emissive surfaces at distance, as an upward sheet.
-        Lin += atmo_city_light_at(cityPyramid, a, P) * atmo_hemi_phase_from_below(a.fog.w, dir.y);
+        // The city below: emissive surfaces at distance, as an upward sheet plus
+        // the lamps' sideways light (worked out once at the camera, fog_ambient).
+        Lin += ambientBuf[1].rgb * atmo_hemi_phase_from_below(a.fog.w, dir.y) + ambientBuf[2].rgb * atmo_ring_phase(a.fog.w, dir.y);
         // Sky light from above (isotropic over the upper hemisphere).
         Lin += ambientBuf[0].rgb * 0.5f;
     }
@@ -259,10 +270,13 @@ kernel void fog_far_march(depth2d<float, access::read> depth [[texture(0)]],
     float pR = atmo_rayleigh_phase(cosMoon), pM = atmo_cs_phase(cosMoon, a.mieExtinction.w);
     float hemiFog = atmo_hemi_phase_from_below(a.fog.w, dir.y);
     float hemiMie = atmo_hemi_phase_from_below(a.mieExtinction.w, dir.y);
+    float ringFog = atmo_ring_phase(a.fog.w, dir.y);
+    float ringMie = atmo_ring_phase(a.mieExtinction.w, dir.y);
     // Geometric steps: each boundary is the previous one times q.
     float q = pow(ratio, 1.0f / float(steps));
     float qj = pow(q, jitter);
     float ta = t0;
+    AtmoCityLight city = { float3(0.0f), float3(0.0f) };
     for (int i = 0; i < steps; ++i) {
         float tb = ta * q;
         float t = ta * qj;
@@ -271,8 +285,10 @@ kernel void fog_far_march(depth2d<float, access::read> depth [[texture(0)]],
         float3 P = cam + dir * t;
         // Fog.
         float sigmaFog = atmo_fog_extinction(a, P.y);
-        float3 cityL = atmo_city_light_at(cityPyramid, a, P);
-        float3 S = sigmaFog * a.fogAlbedo.rgb * (a.moonGround.rgb * fogPhaseMoon + cityL * hemiFog + ambient);
+        // The city light changes slowly along the ray: look it up on every
+        // second step (at that step's position) and reuse it on the next.
+        if ((i & 1) == 0) city = atmo_city_light(cityPyramid, a, P);
+        float3 S = sigmaFog * a.fogAlbedo.rgb * (a.moonGround.rgb * fogPhaseMoon + city.up * hemiFog + city.side * ringFog + ambient);
         if (a.sunE.w > 0.0f) S += sigmaFog * a.fogAlbedo.rgb * a.sunGround.rgb * fogPhaseSun;
         float3 ext = float3(sigmaFog);
         if (!sky) {
@@ -280,7 +296,8 @@ kernel void fog_far_march(depth2d<float, access::read> depth [[texture(0)]],
             // perspective). The sky LUT already holds it for sky pixels.
             AtmoMedium m = atmo_medium(a, atmo_altitude_km(a, P.y));
             float3 sR = m.scatterR * 0.001f, sM = m.scatterM * 0.001f;
-            S += a.moonGround.rgb * (sR * pR + sM * pM) + cityL * (sR * 0.5f + sM * hemiMie) + (sR + sM) * ambient;
+            S += a.moonGround.rgb * (sR * pR + sM * pM) + city.up * (sR * 0.5f + sM * hemiMie)
+               + city.side * (sR * atmo_ring_phase_rayleigh(dir.y) + sM * ringMie) + (sR + sM) * ambient;
             ext += m.extinction * 0.001f;
         }
         ext = max(ext, float3(1e-9f));

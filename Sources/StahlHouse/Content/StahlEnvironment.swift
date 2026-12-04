@@ -82,6 +82,33 @@ enum StahlEnvironment {
         e.atmosphere.mieScale = preset == .hazy ? 2.0 : 1.3
         // Ambient fallback (GI misses, glass, in-water scattering): the city's sky glow, faint.
         e.ambient = SIMD3(0.0025, 0.0024, 0.0026)
+
+        // MARK: Atmosphere-group recommended haze (round 2) — content, please review and keep or move.
+        // The haze over LA at night sits in a low layer under an inversion, mostly below the house
+        // (240 m). Seen from the house, the long horizontal paths through that layer glow with
+        // city light (the horizon band), while looking up crosses very little of it (dark sky).
+        // The old single exponential (2e-4 /m, scale height 400 m) put as much haze above the house
+        // as in a band, which washed the whole sky to one flat brown.
+        // Visibility over the basin floor (y ≈ 75 m) is unchanged: Koschmieder V = 3.912 / σ.
+        switch preset {
+        case .clear:
+            // σ(75 m) = 1.6e-4·e^(-75/180) + 0.9e-4 ≈ 1.95e-4 /m  →  V ≈ 20 km.
+            e.fog.density = 1.6e-4
+            e.fog.heightFalloff = 1.0 / 180
+            e.fog.baseHeight = 0
+            e.fog.marineLayerDensity = 0.9e-4
+            e.fog.marineLayerTop = 380
+            e.fog.marineLayerFade = 220
+        case .hazy:
+            // σ(75 m) = 3.0e-4·e^(-75/250) + 2.2e-4 ≈ 4.4e-4 /m  →  V ≈ 9 km. Layer top under the 650 m deck.
+            e.fog.density = 3.0e-4
+            e.fog.heightFalloff = 1.0 / 250
+            e.fog.baseHeight = 0
+            e.fog.marineLayerDensity = 2.2e-4
+            e.fog.marineLayerTop = 520
+            e.fog.marineLayerFade = 200
+        }
+        // MARK: end of atmosphere-group block
         return e
     }
 }

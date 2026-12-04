@@ -87,7 +87,7 @@ public final class VolumetricFogPass: RenderPass {
         noise = try AtmosphereNoise.shared(context)
 
         dummyBuffer = try context.makeBuffer(length: 256, label: "fog.dummyLighting")
-        ambientBuffer = try context.makeBuffer(length: 16, label: "fog.ambient", options: .storageModePrivate)
+        ambientBuffer = try context.makeBuffer(length: 48, label: "fog.ambient", options: .storageModePrivate)
     }
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
@@ -144,7 +144,8 @@ public final class VolumetricFogPass: RenderPass {
         let g = v.froxelGrid
 
         try ambientKernel.dispatch(frame, width: 1, label: "ambient") { enc in
-            enc.setTexture(frame.texture(.skyViewLUT), index: 0)
+            enc.setTextures([frame.texture(.skyViewLUT), frame.texture(.cityLightPyramid)], startingAt: 0)
+            enc.setAtmosphere(atmo)
             enc.setBuffer(ambientBuffer, offset: 0, index: NFBufferIndex.pass + 1)
         }
         try injectKernel.dispatch(frame, width: g.x, height: g.y, depth: g.z, label: "inject") { enc in

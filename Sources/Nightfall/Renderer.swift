@@ -47,9 +47,10 @@ public final class Renderer {
     /// debug view after the depth pyramid. Data flow that fixes the order:
     /// the sky LUTs and the distant-light panorama are built before GI and
     /// reflections, which sample them on a miss; the fog composite applies the
-    /// clouds and fogs every pixel; distant lights are drawn over the fogged
-    /// scene with the fog's own transmittance; water then glass go last, each
-    /// fogged at its own depth over everything behind it.
+    /// clouds and fogs every pixel; water then glass are each
+    /// fogged at its own depth over everything behind it; the distant lights
+    /// are drawn after the temporal resolve, at output resolution, dimmed by
+    /// the fog's own transmittance (so they stay sharp single pixels).
     public static func makeDefaultPasses(context: RenderContext) throws -> [RenderPass] {
         let distantLights = try DistantLightsPass(context: context)
         return [
@@ -68,10 +69,10 @@ public final class Renderer {
             try LightingCompositePass(context: context),
             try SkinPass(context: context),
             try VolumetricFogPass(context: context),
-            distantLights,
             try WaterPass(context: context),
             try TransparentPass(context: context),
             try TemporalResolvePass(context: context),
+            distantLights,
             try ExposurePass(context: context),
             try DepthOfFieldPass(context: context),
             try BloomPass(context: context),
