@@ -129,3 +129,67 @@ final class TargetSizeTests: XCTestCase {
         XCTAssertGreaterThan(Int(centre.x), Int(centre.y) + 20, "centre should be the red box: \(centre)")
     }
 }
+
+/// Passes after DeferredLightingPass read cluster lists and shadow maps only
+/// through the `lightingResources` argument buffer. Their encoders must
+/// declare those reads, or Metal does not order them after the writers.
+final class ArgumentBufferHazardTests: XCTestCase {
+    final class Probe: RenderPass {
+        let name = "Probe"
+        var isEnabled = true
+        var declared: Set<ObjectIdentifier> = []
+        var expected: [ObjectIdentifier] = []
+        func resize(context: RenderContext, resources: FrameResources) throws {}
+        func execute(frame: FrameContext) throws {
+            declared = Set(frame.indirectTextures.map { ObjectIdentifier($0) } + frame.indirectBuffers.map { ObjectIdentifier($0) })
+            let r = frame.resources
+            let textures = [r.textureIfPresent(.shadowAtlas), r.textureIfPresent(.shadowCascades)].compactMap { $0 }
+            let buffers = [r.bufferIfPresent(.lightClusterGrid), r.bufferIfPresent(.lightClusterIndices)].compactMap { $0 }
+            expected = textures.map { ObjectIdentifier($0) } + buffers.map { ObjectIdentifier($0) }
+        }
+    }
+
+    func testLightingResourcesAreDeclaredOnLaterEncoders() throws {
+        let context = try RenderContext()
+        var passes = try Renderer.makeDefaultPasses(context: context)
+        let probe = Probe()
+        let index = try XCTUnwrap(passes.firstIndex { $0 is DeferredLightingPass })
+        passes.insert(probe, at: index + 1)
+        let renderer = try Renderer(context: context, settings: .low, passes: passes)
+        let target = try ImageExport.makeTarget(context: context, width: 64, height: 36)
+        try renderer.render(scene: RenderSmokeTests().makeScene(),
+                            camera: Camera.lookingAt(eye: SIMD3(0, 1.5, 5), target: SIMD3(0, 0.5, 0)), to: target)
+        renderer.waitUntilIdle()
+        XCTAssertEqual(probe.expected.count, 4)
+        for id in probe.expected { XCTAssertTrue(probe.declared.contains(id)) }
+    }
+}
+
+/// Changing the grade LUT while frames are in flight writes a new texture
+/// instead of overwriting the one those frames read.
+final class ColorGradeUploadTests: XCTestCase {
+    func testCustomLUTChangesWhileFramesAreInFlight() throws {
+        let context = try RenderContext()
+        let renderer = try Renderer(context: context, settings: .low)
+        let output = try XCTUnwrap(renderer.pass(OutputPass.self))
+        XCTAssertThrowsError(try output.setCustomLUT([SIMD4<Float>](repeating: .one, count: 10)))
+        let n = 32
+        var red = [SIMD4<Float>](repeating: .zero, count: n * n * n)
+        for i in red.indices { red[i] = SIMD4(1, 0, 0, 1) }
+        let scene = RenderSmokeTests().makeScene()
+        let camera = Camera.lookingAt(eye: SIMD3(0, 1.5, 5), target: SIMD3(0, 0.5, 0))
+        let target = try ImageExport.makeTarget(context: context, width: 64, height: 36)
+        for i in 0..<6 {
+            try output.setCustomLUT(i % 2 == 0 ? red : nil)
+            try renderer.render(scene: scene, camera: camera, to: target)
+        }
+        try output.setCustomLUT(red)
+        renderer.settings.post.grain = 0
+        renderer.settings.post.vignette = 0
+        try renderer.render(scene: scene, camera: camera, to: target)
+        renderer.waitUntilIdle()
+        let image = try ImageExport.read(target, context: context)
+        let p = image.pixel(x: 32, y: 30)
+        XCTAssertEqual(Int(p.y), 0, "an all-red LUT leaves no green: \(p)")
+    }
+}

@@ -154,6 +154,9 @@ public final class FrameContext {
     public let historyInvalid: Bool
     /// Name of the pass being executed (used for encoder labels).
     public internal(set) var passName: String = ""
+    /// Resources that later passes read only through an argument buffer.
+    private(set) var indirectTextures: [MTLTexture] = []
+    private(set) var indirectBuffers: [MTLBuffer] = []
 
     init(context: RenderContext, commandBuffer: MTLCommandBuffer, resources: FrameResources, scene: SceneGPU,
          sceneModel: Scene, camera: Camera, settings: RenderSettings, uniforms: NFFrameUniforms,
@@ -221,6 +224,18 @@ public final class FrameContext {
 
     // MARK: Common bindings
 
+    /// Declares resources that the rest of the frame reads only through an
+    /// argument buffer (DeferredLightingPass does this for the
+    /// `lightingResources` table: cluster lists, shadow maps, LTC tables).
+    /// From then on `bindCommon` marks them as read on every encoder, so Metal
+    /// orders those reads after the passes that wrote them, and orders the
+    /// next writes after the reads. Residency alone does neither. Call it
+    /// after the last pass that writes them.
+    public func useIndirectResources(textures: [MTLTexture], buffers: [MTLBuffer]) {
+        indirectTextures = textures
+        indirectBuffers = buffers
+    }
+
     /// Binds frame uniforms at `NFBufferIndexFrame` and the scene argument
     /// buffer at `NFBufferIndexScene`, and marks the acceleration structure as
     /// read so this encoder waits for the frame's TLAS refit.
@@ -229,6 +244,8 @@ public final class FrameContext {
         let scene = self.scene.resourcesSlice
         encoder.setBuffer(scene.buffer, offset: scene.offset, index: NFBufferIndex.scene)
         self.scene.useAccelerationStructure(encoder)
+        if !indirectTextures.isEmpty { encoder.useResources(indirectTextures, usage: .read) }
+        if !indirectBuffers.isEmpty { encoder.useResources(indirectBuffers, usage: .read) }
     }
 
     /// Binds frame uniforms and scene resources to both vertex and fragment stages.
@@ -239,5 +256,7 @@ public final class FrameContext {
         encoder.setFragmentBuffer(uniformsSlice.buffer, offset: uniformsSlice.offset, index: NFBufferIndex.frame)
         encoder.setFragmentBuffer(scene.buffer, offset: scene.offset, index: NFBufferIndex.scene)
         self.scene.useAccelerationStructure(encoder)
+        if !indirectTextures.isEmpty { encoder.useResources(indirectTextures, usage: .read, stages: [.vertex, .fragment]) }
+        if !indirectBuffers.isEmpty { encoder.useResources(indirectBuffers, usage: .read, stages: [.vertex, .fragment]) }
     }
 }

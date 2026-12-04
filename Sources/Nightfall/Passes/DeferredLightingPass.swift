@@ -286,6 +286,7 @@ public final class DeferredLightingPass: RenderPass {
         let textures: [MTLTexture] = [ltcMatrix, ltcAmplitude, lightTextures, cascades, cascadeTint, cascadeTintDepth, atlas, atlasTint, atlasTintDepth]
         let buffers: [MTLBuffer] = [lightTextureLayers, grid, indices, shadowData ?? dummyBuffer, localShadows]
         keepResident(textures: textures, buffers: buffers)
+        frame.useIndirectResources(textures: textures, buffers: buffers)
     }
 
     /// Everything the argument buffer points to must be resident. Textures
