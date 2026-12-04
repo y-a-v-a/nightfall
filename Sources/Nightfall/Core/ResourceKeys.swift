@@ -105,6 +105,11 @@ public extension BufferKey {
     static let localShadows: BufferKey = "localShadows"
     /// NFExposure, written on the GPU every frame. ExposurePass; read by OutputPass.
     static let exposure: BufferKey = "exposure"
+    /// NFLightingResources argument buffer (LightingResources.h), one copy per frame in flight:
+    /// LTC tables, prefiltered light textures, cluster lists and shadow maps, kept resident.
+    /// Bind it in forward passes to light surfaces like DeferredLightingPass. DeferredLightingPass
+    /// (also written when that pass is disabled).
+    static let lightingResources: BufferKey = "lightingResources"
 }
 
 extension FrameResources {

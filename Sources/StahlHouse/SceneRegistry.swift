@@ -7,10 +7,13 @@ let sceneRegistry: [String: () -> SceneProvider] = [
     "demo": { DemoScene() },
     "atmosphere": { AtmosphereTestScene() },
     "rt": { RTTestScene() },
+    "post": { PostTestScene() },
+    "stahl": { StahlScene() },
+    "lighting": { LightingTestScene() },
 ]
 
 /// The scene used when none is named.
-let defaultSceneName = "demo"
+let defaultSceneName = "stahl"
 
 func makeSceneProvider(named requested: String?) -> SceneProvider? {
     let name = requested ?? ProcessInfo.processInfo.environment["NIGHTFALL_SCENE"] ?? defaultSceneName

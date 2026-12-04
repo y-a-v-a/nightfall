@@ -89,20 +89,101 @@ public struct RenderSettings: Equatable, Sendable {
             case agx
             /// Plain clamp (for debugging exposure).
             case clamp
+            /// ACES-like filmic fit (RRT + ODT approximation), hue-corrected like `agx`.
+            case aces
         }
+        /// Built-in 3D colour-grade LUTs (OutputPass builds them in code).
+        public enum ColorGrade: String, CaseIterable, Sendable {
+            /// Identity LUT (the stage still runs; useful to check LUT precision).
+            case neutral
+            /// Cool shadows, warm highlights, gentle toe, slightly muted shadow saturation.
+            case nightFilm
+        }
+        /// Histogram auto exposure. Off: exposure comes from the physical camera
+        /// (aperture, shutter, ISO), which keeps headless stills reproducible.
         public var autoExposure = false
-        /// Speed of auto-exposure adaptation (stops per second).
+        /// Auto-exposure adaptation rate (1/s, exponential) when the scene gets darker (image brightens).
         public var adaptationSpeed: Float = 1.5
-        public var depthOfField = true
+        /// Auto-exposure adaptation rate (1/s, exponential) when the scene gets brighter (image darkens).
+        public var adaptationSpeedUp: Float = 3.0
+        /// Extra exposure compensation in stops (positive = brighter), applied in manual and auto modes.
+        public var exposureCompensation: Float = 0
+        /// Auto-exposure EV100 limits (night scenes sit around EV100 -1…3).
+        public var minEV100: Float = -4
+        public var maxEV100: Float = 6
+        /// Metering: fraction of the (centre-weighted) luminance histogram ignored at the dark and bright ends.
+        public var meteringLowPercentile: Float = 0.45
+        public var meteringHighPercentile: Float = 0.97
+        /// 0 = average metering, 1 = strongly centre-weighted.
+        public var meteringCentreWeight: Float = 0.5
+
+        /// Depth of field from the physical camera (focal length, aperture, focus
+        /// distance). Off by default (deep-focus shots); off costs nothing.
+        public var depthOfField = false
+        /// Aperture blades (0 or < 3 = circular). Also sets the number of diffraction spikes.
+        public var apertureBlades = 6
+        /// Rotation of the aperture polygon and the diffraction star (degrees).
+        public var apertureRotation: Float = 15
+        /// Blend from a straight-edged polygon (0) to a circle (1).
+        public var apertureRoundness: Float = 0.25
+        /// Cat's-eye (optical vignetting) of bokeh towards the frame edge, 0…1.
+        public var bokehCatsEye: Float = 0.35
+        /// Largest bokeh radius as a fraction of the output height.
+        public var maxBokehRadius: Float = 0.025
+
         public var bloom = true
-        public var bloomStrength: Float = 0.04
+        /// Fraction of the image energy redistributed into the glare kernel (energy conserving).
+        public var bloomStrength: Float = 0.03
+        /// Glare tail exponent: the kernel falls like r^-tail. 2 = long tail, 3 = short.
+        public var bloomTail: Float = 2.6
+        /// Optional soft-knee threshold in exposed luminance (0 = none, physically correct).
+        public var bloomThreshold: Float = 0
+        /// Lens-dirt intensity (needs a texture registered under `bloom.dirtMask`).
+        public var bloomDirt: Float = 0
+        /// Karis average on the first downsample (0 = off, 1 = full). Kills fireflies but also takes energy
+        /// out of sub-pixel lamps; TAA already makes them stable, so it is off by default.
+        public var bloomFireflyReduction: Float = 0
+
         public var lens = true
+        /// Scene luminance (nits) above which lens effects start: only real lamps trigger them.
+        public var lensThreshold: Float = 10000
+        /// Diffraction spikes (count follows `apertureBlades`).
+        public var starIntensity: Float = 1
+        /// Spike length as a fraction of the output width.
+        public var starLength: Float = 0.08
+        /// Ghosts along the line through the image centre, and the halo ring.
+        public var ghostIntensity: Float = 1
+        public var haloIntensity: Float = 1
+        /// Horizontal anamorphic streak strength (0 = off).
+        public var anamorphicStreak: Float = 0
+        /// Lateral chromatic aberration at the frame corner, in output pixels (0 = off).
+        public var chromaticAberration: Float = 0
+        /// Barrel (+) / pincushion (−) distortion (0 = off).
+        public var distortion: Float = 0
+
         public var toneMapper: ToneMapper = .agx
+        /// Display-transform contrast (slope at middle grey, relative to the default).
+        public var toneContrast: Float = 1
+        /// Shoulder softness: higher values roll highlights off more gently.
+        public var toneShoulder: Float = 1
+        /// How much of the scene hue is restored after the per-channel curve (0…1).
+        public var hueRestore: Float = 0.8
+        /// AgX inset strength: 1 = full AgX (saturated lights reach white early), 0 = none.
+        public var toneInset: Float = 0.25
+        /// White balance: colour temperature (K) rendered as neutral, and green–magenta tint.
+        public var whiteBalance: Float = 6500
+        public var whiteBalanceTint: Float = 0
+        public var colorGrade: ColorGrade = .nightFilm
+        /// Blend of the grade LUT over the ungraded image.
+        public var gradeIntensity: Float = 1
         public var vignette: Float = 0.2
+        /// Film grain strength at ISO 800; scales with sqrt(ISO / 800).
         public var grain: Float = 0.015
         public var dither = true
-        /// Write rgba16Float extended-range output instead of tone-mapped SDR. Not implemented yet.
+        /// Write rgba16Float extended-range linear output (EDR) when the target is rgba16Float.
         public var edr = false
+        /// EDR headroom: the largest output value (1.0 = SDR white).
+        public var edrHeadroom: Float = 4
     }
 
     public struct Upscaling: Equatable, Sendable {
@@ -119,7 +200,12 @@ public struct RenderSettings: Equatable, Sendable {
         public var renderScale: Float = 0.67
         /// Length of the Halton(2,3) jitter sequence.
         public var jitterSequenceLength = 8
+        /// Output sharpening after the temporal resolve (0 = off, 1 = strong).
         public var sharpness: Float = 0.2
+        /// TAA: smallest weight of the current frame (larger = less ghosting, more shimmer).
+        public var taaMinBlend: Float = 0.04
+        /// TAA: how far the clip box widens for still pixels and isolated bright points (0 = plain variance clip).
+        public var taaAntiFlicker: Float = 1
 
         /// Whether the projection is jittered this configuration.
         public var jitterEnabled: Bool { mode != .native }

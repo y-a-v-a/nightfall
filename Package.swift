@@ -27,5 +27,11 @@ let package = Package(
             dependencies: ["Nightfall"],
             swiftSettings: swift5
         ),
+        // Tests for the demo's content generators (terrain, house, city).
+        .testTarget(
+            name: "StahlHouseTests",
+            dependencies: ["StahlHouse", "Nightfall"],
+            swiftSettings: swift5
+        ),
     ]
 )

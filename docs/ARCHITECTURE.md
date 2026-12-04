@@ -154,7 +154,7 @@ Registered by the renderer before any pass runs:
 | `sceneColor` | rgba16Float | render | lit opaque + sky + transparents + fog |
 | `sceneColorHistory` | rgba16Float | output | temporal resolve history (previous frame's `resolved`) |
 | `resolved` | rgba16Float | output | after temporal resolve |
-| `postColor` | rgba16Float | output | post chain colour: depth of field output, read by bloom, lens and output |
+| `postColor` | rgba16Float | output | post chain colour: depth of field output, read by bloom, lens and output. When depth of field is off, TemporalResolvePass binds it to `resolved` with `setExternal` (no copy); DepthOfFieldPass clears that binding and writes the real texture |
 | `bloomPyramid` | rg11b10Float, 6 mips | output/2 | |
 | `debug` | rgba16Float | render | written by the pass that owns the active pass-written debug view |
 | `final` | bgra8Unorm_srgb or rgba16Float (EDR) | output | presented (the drawable or off-screen target) |
@@ -236,7 +236,9 @@ Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
     temporal upscaling when available (the PSSR role). (Presentation)
 18. `ExposurePass` — histogram auto exposure with adaptation. Writes `exposure`.
 19. `DepthOfFieldPass` — physically parameterised CoC, gather bokeh.
-    `resolved` → `postColor`.
+    `resolved` → `postColor`. Off by default; when off it does nothing and
+    `postColor` is simply `resolved`. Output sharpening (RCAS) is done in
+    OutputPass, so the TAA history stays unsharpened.
 20. `BloomPass` — 13-tap downsample / tent upsample chain, energy preserving.
 21. `LensPass` — anamorphic streaks, ghosts, veiling glare from bright lights.
 22. `OutputPass` — film-style tone mapping (AgX-like with a filmic shoulder),

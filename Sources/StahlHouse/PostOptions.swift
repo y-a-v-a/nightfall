@@ -1,0 +1,105 @@
+import Foundation
+import Nightfall
+
+// Headless options for the presentation chain. main.swift collects the flags
+// below and calls `applyPostOptions` once; everything else lives here.
+//
+//   --ev <EV100>          manual exposure: sets the camera's compensation so its EV100 is this value
+//   --focus <metres>      camera focus distance (also turns depth of field on)
+//   --aperture <f-number> camera aperture (exposure is kept: the shutter compensates)
+//   --set name=value      any setting below, e.g. --set bloom=0 --set upscaler=metalfx
+//
+// Setting names: upscaler (native|taa|metalfx), renderScale, sharpness, taaMinBlend, taaAntiFlicker,
+// autoExposure, exposureCompensation, dof, blades, bladeRotation, roundness, catsEye, maxBokeh,
+// bloom, bloomStrength, bloomTail, bloomThreshold, firefly, lens, lensThreshold, star, starLength,
+// ghosts, halo, anamorphic, ca, distortion, tonemap (agx|aces|clamp), contrast, shoulder, hueRestore,
+// inset, whiteBalance, tint, grade (neutral|nightFilm|none), gradeIntensity, vignette, grain, dither,
+// edr, headroom, passTiming (0 = one command buffer per frame, for honest totals).
+
+/// Names of the flags main.swift should collect (each takes one value).
+let postOptionFlags: Set<String> = ["--ev", "--focus", "--aperture", "--set"]
+
+func applyPostOptions(_ options: [(flag: String, value: String)], settings: inout RenderSettings, camera: inout Camera) {
+    for (flag, value) in options {
+        switch flag {
+        case "--ev":
+            guard let ev = Float(value) else { fail("--ev expects a number") }
+            camera.exposureCompensation = camera.ev100FromSettings - ev
+        case "--focus":
+            guard let d = Float(value), d > 0 else { fail("--focus expects metres") }
+            camera.focusDistance = d
+            settings.post.depthOfField = true
+        case "--aperture":
+            guard let n = Float(value), n > 0 else { fail("--aperture expects an f-number") }
+            let ev = camera.ev100
+            camera.aperture = n
+            camera.exposureCompensation = camera.ev100FromSettings - ev
+        case "--set":
+            let parts = value.split(separator: "=", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { fail("--set expects name=value") }
+            applySetting(parts[0], parts[1], &settings)
+        default: break
+        }
+    }
+}
+
+private func applySetting(_ name: String, _ v: String, _ s: inout RenderSettings) {
+    func f() -> Float { guard let x = Float(v) else { fail("--set \(name) expects a number") }; return x }
+    func b() -> Bool { ["1", "true", "on", "yes"].contains(v.lowercased()) }
+    switch name {
+    case "upscaler":
+        switch v.lowercased() {
+        case "native": s.upscaling.mode = .native
+        case "taa": s.upscaling.mode = .taa
+        case "metalfx": s.upscaling.mode = .metalFX
+        default: fail("upscaler: native|taa|metalfx")
+        }
+    case "renderScale": s.upscaling.renderScale = f()
+    case "sharpness": s.upscaling.sharpness = f()
+    case "taaMinBlend": s.upscaling.taaMinBlend = f()
+    case "taaAntiFlicker": s.upscaling.taaAntiFlicker = f()
+    case "autoExposure": s.post.autoExposure = b()
+    case "exposureCompensation": s.post.exposureCompensation = f()
+    case "dof": s.post.depthOfField = b()
+    case "blades": s.post.apertureBlades = Int(f())
+    case "bladeRotation": s.post.apertureRotation = f()
+    case "roundness": s.post.apertureRoundness = f()
+    case "catsEye": s.post.bokehCatsEye = f()
+    case "maxBokeh": s.post.maxBokehRadius = f()
+    case "bloom": s.post.bloom = b()
+    case "bloomStrength": s.post.bloomStrength = f()
+    case "bloomTail": s.post.bloomTail = f()
+    case "bloomThreshold": s.post.bloomThreshold = f()
+    case "firefly": s.post.bloomFireflyReduction = f()
+    case "lens": s.post.lens = b()
+    case "lensThreshold": s.post.lensThreshold = f()
+    case "star": s.post.starIntensity = f()
+    case "starLength": s.post.starLength = f()
+    case "ghosts": s.post.ghostIntensity = f()
+    case "halo": s.post.haloIntensity = f()
+    case "anamorphic": s.post.anamorphicStreak = f()
+    case "ca": s.post.chromaticAberration = f()
+    case "distortion": s.post.distortion = f()
+    case "tonemap":
+        guard let t = RenderSettings.Post.ToneMapper(rawValue: v.lowercased()) else { fail("tonemap: agx|aces|clamp") }
+        s.post.toneMapper = t
+    case "contrast": s.post.toneContrast = f()
+    case "shoulder": s.post.toneShoulder = f()
+    case "hueRestore": s.post.hueRestore = f()
+    case "inset": s.post.toneInset = f()
+    case "whiteBalance": s.post.whiteBalance = f()
+    case "tint": s.post.whiteBalanceTint = f()
+    case "grade":
+        if v == "none" { s.post.gradeIntensity = 0; break }
+        guard let g = RenderSettings.Post.ColorGrade(rawValue: v) else { fail("grade: neutral|nightFilm|none") }
+        s.post.colorGrade = g
+    case "gradeIntensity": s.post.gradeIntensity = f()
+    case "vignette": s.post.vignette = f()
+    case "grain": s.post.grain = f()
+    case "dither": s.post.dither = b()
+    case "edr": s.post.edr = b()
+    case "headroom": s.post.edrHeadroom = f()
+    case "passTiming": s.debug.perPassTiming = b()
+    default: fail("unknown setting '\(name)' (see PostOptions.swift)")
+    }
+}
