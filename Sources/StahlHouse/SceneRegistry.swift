@@ -5,6 +5,7 @@ import Foundation
 /// parallel branches merge cleanly (this file uses the union merge driver).
 let sceneRegistry: [String: () -> SceneProvider] = [
     "demo": { DemoScene() },
+    "post": { PostTestScene() },
 ]
 
 /// The scene used when none is named.

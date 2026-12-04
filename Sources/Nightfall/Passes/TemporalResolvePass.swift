@@ -1,40 +1,212 @@
 import Metal
+import MetalFX
 
 /// Presentation stage of the article: temporal resolve and upscale (the PSSR role).
 ///
-/// STUB — plain bilinear upscale of sceneColor into resolved. No accumulation,
-/// so the projection jitter shows as slight shimmer.
+/// Two implementations behind `settings.upscaling.mode`:
 ///
-/// Target: in-house TAA with variance clipping and velocity reprojection that
-/// also upscales render → output size, or MetalFX temporal upscaling when
-/// `settings.upscaling.mode == .metalFX` and
-/// `context.capabilities.supportsMetalFXTemporal`. Use
-/// `frame.uniforms.jitterPixels` and `frame.historyInvalid`.
+/// - `.taa`: in-house temporal upscaling anti-aliasing (TemporalResolve.metal):
+///   jitter-aware sample accumulation into the output-resolution history,
+///   closest-depth velocity dilation, Catmull-Rom history, YCoCg variance clip
+///   with a motion- and depth-confidence-adaptive box, anti-flicker for
+///   isolated bright points, then RCAS sharpening.
+/// - `.metalFX`: `MTLFXTemporalScaler` (falls back to `.taa` when the device
+///   has none). Our motion vectors are UV units, current − previous; MetalFX
+///   wants render pixels pointing to the previous position, so the scale is
+///   −renderSize. Jitter is passed in render pixels as the renderer applies it
+///   (+x right, +y down; the sign is checked by `TemporalResolveTests`). Depth
+///   is reverse-Z. Exposure is last frame's value from ExposurePass, in a 1×1
+///   texture. History resets with `frame.historyInvalid`.
+/// - `.native`: no jitter, render = output; a plain copy.
 ///
-/// Inputs:  sceneColor (render size), velocity, depth, sceneColorHistory (output size).
-/// Outputs: resolved (output size). `resolved` and `sceneColorHistory` are a
-///          history pair swapped by the renderer after every frame.
+/// Inputs:  sceneColor (render size), velocity, depth, linearDepthPyramid,
+///          sceneColorHistory (output size), `exposure` buffer (last frame's).
+/// Outputs: resolved (output size; rgb colour, a = TAA sample weight).
+///          `postColor` is aliased to `resolved` (FrameResources.setExternal),
+///          so with depth of field off the post chain reads the resolve
+///          output without a copy; DepthOfFieldPass removes the alias and
+///          writes the real postColor when it runs. Output sharpening (RCAS,
+///          `upscaling.sharpness`) happens in OutputPass, on the display path
+///          only, so the history stays unsharpened. `resolved` and
+///          `sceneColorHistory` are a history pair swapped by the renderer
+///          after every frame.
 public final class TemporalResolvePass: RenderPass {
     public let name = "TemporalResolve"
     public var isEnabled = true
 
-    private let kernel: ComputeKernel
+    /// Which path ran last frame (for tests and the window title).
+    public private(set) var activePath: RenderSettings.Upscaling.Mode = .taa
+
+    struct Params {
+        var jitter: SIMD4<Float>
+        var sizes: SIMD4<Float>
+        var minBlend: Float
+        var antiFlicker: Float
+        var historyValid: Float
+        var sharpness: Float
+    }
+
+    private let resolve: ComputeKernel
+    private let passthrough: ComputeKernel
+    private let exposureToTexture: ComputeKernel
+    private let sanitize: ComputeKernel
+    private let supportsMetalFX: Bool
+
+    private var scaler: MTLFXTemporalScaler?
+    private var scalerSizes: (SIMD2<Int>, SIMD2<Int>)?
+    private var exposureTexture: MTLTexture?
+    /// MetalFX needs a fresh start after the in-house path ran (its history is stale).
+    private var metalFXNeedsReset = true
+
+    static let prevDepthKey: TextureKey = "taa.prevDepth"
+    static let sanitizedKey: TextureKey = "taa.metalFXInput"
 
     public init(context: RenderContext) throws {
-        kernel = try ComputeKernel(context, file: "TemporalResolve.metal", function: "temporal_resolve_stub")
+        let file = "TemporalResolve.metal"
+        resolve = try ComputeKernel(context, file: file, function: "taa_resolve")
+        passthrough = try ComputeKernel(context, file: file, function: "taa_passthrough")
+        exposureToTexture = try ComputeKernel(context, file: file, function: "taa_exposure_texture")
+        sanitize = try ComputeKernel(context, file: file, function: "taa_sanitize")
+        supportsMetalFX = context.capabilities.supportsMetalFXTemporal
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float, width: 1, height: 1, mipmapped: false)
+        d.usage = [.shaderRead, .shaderWrite]
+        d.storageMode = .private
+        exposureTexture = try context.makeTexture(d, label: "taa.exposure1x1")
     }
 
-    public func resize(context: RenderContext, resources: FrameResources) throws {}
+    public func resize(context: RenderContext, resources: FrameResources) throws {
+        try resources.register(Self.prevDepthKey, TextureSpec(.r32Float, .render(), clear: .color(Double(NFConstants.skyLinearDepth), 0, 0, 0)))
+        let wantsMetalFX = resources.settings.upscaling.mode == .metalFX && supportsMetalFX
+        if wantsMetalFX {
+            try resources.register(Self.sanitizedKey, TextureSpec(.rgba16Float, .render()))
+            let sizes = (resources.renderSize, resources.outputSize)
+            if scaler == nil || scalerSizes.map({ $0.0 != sizes.0 || $0.1 != sizes.1 }) ?? true {
+                scaler = try Self.makeScaler(device: context.device, render: sizes.0, output: sizes.1)
+                scalerSizes = sizes
+                metalFXNeedsReset = true
+            }
+        } else {
+            resources.unregister(Self.sanitizedKey)
+            scaler = nil
+            scalerSizes = nil
+        }
+    }
+
+    static func makeScaler(device: MTLDevice, render: SIMD2<Int>, output: SIMD2<Int>) throws -> MTLFXTemporalScaler {
+        let d = MTLFXTemporalScalerDescriptor()
+        d.inputWidth = render.x
+        d.inputHeight = render.y
+        d.outputWidth = output.x
+        d.outputHeight = output.y
+        d.colorTextureFormat = .rgba16Float
+        d.depthTextureFormat = .depth32Float
+        d.motionTextureFormat = .rg16Float
+        d.outputTextureFormat = .rgba16Float
+        d.isAutoExposureEnabled = false
+        d.isInputContentPropertiesEnabled = false
+        guard let scaler = d.makeTemporalScaler(device: device) else {
+            throw NightfallError.resourceCreationFailed("MetalFX temporal scaler \(render.x)x\(render.y) -> \(output.x)x\(output.y)")
+        }
+        return scaler
+    }
+
+    private func params(_ frame: FrameContext) -> Params {
+        let u = frame.settings.upscaling
+        let r = frame.renderSize, o = frame.outputSize
+        return Params(jitter: SIMD4(frame.uniforms.jitterPixels.x, frame.uniforms.jitterPixels.y, 0, 0),
+                      sizes: SIMD4(Float(r.x), Float(r.y), Float(o.x), Float(o.y)),
+                      minBlend: u.taaMinBlend, antiFlicker: u.taaAntiFlicker,
+                      historyValid: frame.historyInvalid || !frame.resources.isHistoryValid(.resolved) ? 0 : 1,
+                      sharpness: u.sharpness)
+    }
 
     public func execute(frame: FrameContext) throws {
-        try writeNeutral(frame: frame)
+        let mode = frame.settings.upscaling.mode
+        if mode == .native {
+            activePath = .native
+            try writeNeutral(frame: frame)
+            return
+        }
+        if mode == .metalFX, let scaler {
+            activePath = .metalFX
+            try encodeMetalFX(frame: frame, scaler: scaler)
+        } else {
+            activePath = .taa
+            metalFXNeedsReset = true
+            try encodeTAA(frame: frame)
+        }
+        Self.aliasPostColor(frame)
     }
 
-    public func writeNeutral(frame: FrameContext) throws {
-        let target = frame.texture(.resolved)
-        try kernel.dispatch(frame, width: target.width, height: target.height) { enc in
-            enc.setTexture(frame.texture(.sceneColor), index: 0)
-            enc.setTexture(target, index: 1)
+    /// Points `postColor` at this frame's `resolved` (no copy). DepthOfFieldPass undoes it when it runs.
+    static func aliasPostColor(_ frame: FrameContext) {
+        frame.resources.setExternal(.postColor, frame.resources.texture(.resolved))
+    }
+
+    private func encodeTAA(frame: FrameContext) throws {
+        let r = frame.resources
+        let out = r.texture(.resolved)
+        let p = params(frame)
+        try resolve.dispatch(frame, width: out.width, height: out.height) { enc in
+            enc.setTextures([r.texture(.sceneColor), r.texture(.velocity), r.texture(.depth), r.texture(.sceneColorHistory),
+                             r.texture(Self.prevDepthKey), out], startingAt: 0)
+            enc.setBuffer(r.buffer(.exposure), offset: 0, index: NFBufferIndex.pass)
+            enc.setValue(p, index: NFBufferIndex.pass + 1)
         }
+        // Keep this frame's linear depth for next frame's disocclusion test.
+        let prev = r.texture(Self.prevDepthKey)
+        let blit = try frame.makeBlitEncoder("prevDepth")
+        blit.copy(from: r.texture(.linearDepthPyramid), sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                  sourceSize: MTLSize(width: prev.width, height: prev.height, depth: 1),
+                  to: prev, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+        blit.endEncoding()
+    }
+
+    private func encodeMetalFX(frame: FrameContext, scaler: MTLFXTemporalScaler) throws {
+        let r = frame.resources
+        guard let exposureTexture else { return }
+        try exposureToTexture.dispatch(frame, width: 1, height: 1) { enc in
+            enc.setTexture(exposureTexture, index: 0)
+            enc.setBuffer(r.buffer(.exposure), offset: 0, index: NFBufferIndex.pass)
+        }
+        // fp16 overflow from very bright emitters arrives as +inf; MetalFX's history must never see it.
+        let input = r.texture(Self.sanitizedKey)
+        try sanitize.dispatch(frame, width: input.width, height: input.height) { enc in
+            enc.setTexture(r.texture(.sceneColor), index: 0)
+            enc.setTexture(input, index: 1)
+        }
+        let render = frame.renderSize
+        scaler.colorTexture = input
+        scaler.depthTexture = r.texture(.depth)
+        scaler.motionTexture = r.texture(.velocity)
+        scaler.outputTexture = r.texture(.resolved)
+        scaler.exposureTexture = exposureTexture
+        scaler.preExposure = 1
+        scaler.inputContentWidth = render.x
+        scaler.inputContentHeight = render.y
+        // Jitter: render pixels, +x right, +y down, as the projection was offset (see Projection.ndcJitter).
+        // Same sign and units as our jitter (render px, +y down): verified on the 3 mm fence, where the opposite
+        // sign doubles and softens the wires (scratchpad c_aa_fence.png).
+        scaler.jitterOffsetX = frame.uniforms.jitterPixels.x
+        scaler.jitterOffsetY = frame.uniforms.jitterPixels.y
+        // Motion: ours is UV, current - previous. MetalFX: pixels, pointing from current to previous.
+        scaler.motionVectorScaleX = -Float(render.x)
+        scaler.motionVectorScaleY = -Float(render.y)
+        scaler.isDepthReversed = true
+        scaler.reset = frame.historyInvalid || metalFXNeedsReset
+        metalFXNeedsReset = false
+        scaler.encode(commandBuffer: frame.commandBuffer)
+        // MetalFX keeps its own history; resolved's alpha (TAA weight) is meaningless on this path.
+    }
+
+    /// Bilinear upscale of sceneColor into resolved (also the `.native` path); postColor aliases it.
+    public func writeNeutral(frame: FrameContext) throws {
+        let r = frame.resources
+        let target = r.texture(.resolved)
+        try passthrough.dispatch(frame, width: target.width, height: target.height) { enc in
+            enc.setTextures([r.texture(.sceneColor), target], startingAt: 0)
+        }
+        Self.aliasPostColor(frame)
+        metalFXNeedsReset = true
     }
 }

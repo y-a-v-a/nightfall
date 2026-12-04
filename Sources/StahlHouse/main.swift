@@ -12,6 +12,7 @@ import Nightfall
 //   --motion dx,dy,dz[,yawDeg]        headless: move the camera by this much per frame (tests motion vectors)
 //   --timings                         headless: print the GPU timing table
 //   --list                            print debug views and cameras, then exit
+//   --ev, --focus, --aperture, --set name=value   headless: post-chain options (PostOptions.swift)
 
 /// The scene content: `--scene name`, see SceneRegistry.swift.
 let requestedSceneName: String? = {
@@ -39,6 +40,7 @@ struct Options {
     var motion: SIMD4<Float>?
     var printTimings = false
     var list = false
+    var post: [(flag: String, value: String)] = []   // see PostOptions.swift
 }
 
 func fail(_ message: String) -> Never {
@@ -83,6 +85,7 @@ func parseOptions(_ args: [String]) -> Options {
             o.motion = SIMD4(parts[0], parts[1], parts[2], parts.count == 4 ? parts[3] : 0)
         case "--timings": o.printTimings = true
         case "--list": o.list = true
+        case _ where postOptionFlags.contains(a): o.post.append((a, value(a)))
         case "-NSDocumentRevisionsDebugMode", "YES": break   // Xcode noise, harmless
         default: fail("unknown argument '\(a)'")
         }
@@ -103,11 +106,13 @@ func runHeadless(_ o: Options) {
     do {
         let context = try RenderContext()
         let scene = try provider.makeScene()
-        let renderer = try Renderer(context: context, settings: .preset(o.preset))
+        var settings = RenderSettings.preset(o.preset)
+        var cam = namedCamera(o.camera)
+        applyPostOptions(o.post, settings: &settings, camera: &cam)
+        let renderer = try Renderer(context: context, settings: settings)
         renderer.debugView = o.view
         renderer.fixedTimeStep = 1.0 / 60.0
         let target = try ImageExport.makeTarget(context: context, width: o.width, height: o.height)
-        var cam = namedCamera(o.camera)
         let start = Date()
         try renderer.prepare(scene: scene)
         let uploadSeconds = Date().timeIntervalSince(start)

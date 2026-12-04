@@ -1,24 +1,127 @@
 // Exposure.metal — ExposurePass. Presentation stage.
 //
-// STUB. Target: luminance histogram of `resolved`, average with outlier
-// rejection, smooth adaptation over time (settings.post.autoExposure,
-// adaptationSpeed) around the camera's EV100.
+// Manual mode: the physical camera's exposure (aperture, shutter, ISO, which
+// FrameUniforms carries as ev100), minus the extra compensation.
+// Auto mode:
+//   1. exposure_histogram: centre-weighted histogram of log2 luminance of
+//      `resolved`, read as 2×2 averages (bilinear tap between four pixels),
+//      threadgroup atomics merged into a global buffer.
+//   2. exposure_adapt: one threadgroup. Averages log luminance between the low
+//      and high percentiles (so the dark basin and the lamps both stop
+//      dominating), converts to EV100 (K = 12.5), clamps to the night range,
+//      applies compensation, then adapts from last frame's EV with separate
+//      speeds up and down (exponential, frame-rate independent).
 //
-// Inputs:  resolved, camera EV100 (FrameUniforms)
-// Outputs: exposure buffer (NFExposure), read by OutputPass
-//
-// The stub writes the manual camera exposure from FrameUniforms.
+// Inputs:  resolved, FrameUniforms (camera EV100, deltaTime)
+// Outputs: exposure buffer (NFExposure), read by TAA (next frame), DoF, bloom, lens, OutputPass
 
-#include "Common.h"
+#include "ColorScience.h"
 
-kernel void exposure_manual(device NFExposure& outExposure [[buffer(NFBufferIndexPass)]],
-                            constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
-                            uint gid [[thread_position_in_grid]]) {
-    if (gid != 0) return;
+#define EXPOSURE_BINS 128
+
+struct ExposureParams {
+    float minLog2;          // log2 luminance of bin 0
+    float log2Range;        // log2 span of all bins
+    float lowPercentile;
+    float highPercentile;
+    float minEV;
+    float maxEV;
+    float compensation;     // stops, positive = brighter
+    float speedUp;          // stops per second when EV rises (scene got brighter)
+    float speedDown;        // stops per second when EV falls (scene got darker)
+    float reset;            // 1 = snap to the target
+    float centreWeight;
+    float autoMode;         // 1 = auto, 0 = manual
+};
+
+struct ExposureState {
+    float ev100;
+    float valid;
+    float _pad0;
+    float _pad1;
+};
+
+kernel void exposure_clear(device atomic_uint* histogram [[buffer(NFBufferIndexPass)]],
+                           uint gid [[thread_position_in_grid]]) {
+    if (gid < EXPOSURE_BINS) atomic_store_explicit(&histogram[gid], 0u, memory_order_relaxed);
+}
+
+kernel void exposure_histogram(texture2d<float> resolved [[texture(0)]],
+                               device atomic_uint* histogram [[buffer(NFBufferIndexPass)]],
+                               constant ExposureParams& p [[buffer(NFBufferIndexPass + 1)]],
+                               uint2 gid [[thread_position_in_grid]],
+                               uint lid [[thread_index_in_threadgroup]],
+                               uint2 gridSize [[threads_per_grid]],
+                               uint2 groupSize [[threads_per_threadgroup]]) {
+    threadgroup atomic_uint local[EXPOSURE_BINS];
+    uint groupThreads = groupSize.x * groupSize.y;
+    for (uint i = lid; i < EXPOSURE_BINS; i += groupThreads) atomic_store_explicit(&local[i], 0u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // One thread per 2×2 block: the bilinear tap at the shared corner averages four pixels.
+    float2 size = float2(resolved.get_width(), resolved.get_height());
+    if (gid.x < gridSize.x && gid.y < gridSize.y && float(gid.x * 2 + 1) < size.x && float(gid.y * 2 + 1) < size.y) {
+        float2 uv = (float2(gid) * 2.0f + 1.0f) / size;
+        float lum = nf_luminance(nf_sanitize(resolved.sample(nf_linear_clamp, uv, level(0)).rgb));
+        float t = saturate((log2(max(lum, 1e-6f)) - p.minLog2) / p.log2Range);
+        uint bin = min(uint(t * float(EXPOSURE_BINS - 1) + 0.5f), uint(EXPOSURE_BINS - 1));
+        // Centre weighting: 1 at the centre falling to (1 - centreWeight) at the corners.
+        float2 d = (uv - 0.5f) * float2(size.x / size.y, 1.0f);
+        float w = 1.0f - p.centreWeight * saturate(dot(d, d) * 2.5f);
+        atomic_fetch_add_explicit(&local[bin], uint(w * 16.0f + 0.5f), memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = lid; i < EXPOSURE_BINS; i += groupThreads) {
+        uint v = atomic_load_explicit(&local[i], memory_order_relaxed);
+        if (v > 0u) atomic_fetch_add_explicit(&histogram[i], v, memory_order_relaxed);
+    }
+}
+
+static inline float exposure_from_ev(float ev) { return 1.0f / (1.2f * exp2(ev)); }
+
+kernel void exposure_adapt(device const uint* histogram [[buffer(NFBufferIndexPass)]],
+                           constant ExposureParams& p [[buffer(NFBufferIndexPass + 1)]],
+                           device ExposureState& state [[buffer(NFBufferIndexPass + 2)]],
+                           device NFExposure& outExposure [[buffer(NFBufferIndexPass + 3)]],
+                           constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
+                           uint tid [[thread_position_in_grid]]) {
+    if (tid != 0) return;
+    float avgLum = 0.0f;
+    float target;
+    if (p.autoMode > 0.5f) {
+        float total = 0.0f;
+        for (uint i = 0; i < EXPOSURE_BINS; ++i) total += float(histogram[i]);
+        float lo = total * p.lowPercentile, hi = total * p.highPercentile;
+        float acc = 0.0f, sum = 0.0f, weight = 0.0f;
+        for (uint i = 0; i < EXPOSURE_BINS; ++i) {
+            float c = float(histogram[i]);
+            // Part of this bin inside [lo, hi].
+            float inside = max(min(acc + c, hi) - max(acc, lo), 0.0f);
+            float logLum = p.minLog2 + (float(i) / float(EXPOSURE_BINS - 1)) * p.log2Range;
+            sum += inside * logLum;
+            weight += inside;
+            acc += c;
+        }
+        avgLum = weight > 0.0f ? exp2(sum / weight) : 1.0f;
+        target = clamp(log2(max(avgLum, 1e-6f) * 100.0f / 12.5f), p.minEV, p.maxEV);
+    } else {
+        target = frame.ev100;
+    }
+    target -= p.compensation;
+
+    float ev = target;
+    if (p.reset < 0.5f && state.valid > 0.5f && p.autoMode > 0.5f) {
+        float prev = state.ev100;
+        float speed = target > prev ? p.speedUp : p.speedDown;
+        // Exponential approach: frame-rate independent; `speed` is the rate constant (1/s).
+        ev = prev + (target - prev) * (1.0f - exp(-speed * max(frame.deltaTime, 0.0f)));
+    }
+    state.ev100 = ev;
+    state.valid = 1.0f;
     NFExposure e;
-    e.exposure = frame.exposure;
-    e.ev100 = frame.ev100;
-    e.averageLuminance = 0.0f;
+    e.exposure = exposure_from_ev(ev);
+    e.ev100 = ev;
+    e.averageLuminance = avgLum;
     e._pad = 0.0f;
     outExposure = e;
 }
