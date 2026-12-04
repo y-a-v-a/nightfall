@@ -11,19 +11,11 @@ change a shared file.
 
 ## Status
 
-This is the foundation. Every pass in the contract exists and runs, but most
-are still stubs that write a neutral value:
-
-- Implemented: `SceneUpdatePass` (culling, LOD choice, instance upload, TLAS
-  refit), `GBufferPass` (full G-buffer, normal mapping, motion vectors),
-  `DepthPyramidPass`, `LightingCompositePass`, `OutputPass` (exposure, AgX-style
-  tone map, vignette, grain, dither, debug views), and `DebugRayTracePass`.
-- Placeholder, to be replaced: `DeferredLightingPass` (moon plus area lights
-  treated as point lights, no shadows).
-- Stubs: every other pass. Each file's header comment says what it should do,
-  what it reads and what it writes.
-
-The demo scene in `Sources/StahlHouse/DemoScene.swift` is also a placeholder.
+Every pass in the contract is implemented and wired into one frame (see the
+pass order in `docs/ARCHITECTURE.md`). `--scene stahl` is the real content:
+the Stahl House, its hillside and Los Angeles at night. The other scenes
+(`lighting`, `rt`, `atmosphere`, `post`, `forward`, `demo`) are small test
+scenes for single pass groups.
 
 ## Requirements
 
@@ -88,7 +80,13 @@ Extra flags:
   check motion vectors)
 - `--list`: print the debug view and camera names
 
-Cameras in the placeholder scene: `default`, `overview`, `close`, `low`.
+- `--scene name`: `stahl` (default) or a test scene: `lighting`, `rt`,
+  `atmosphere`, `post`, `forward`, `demo`
+- `--set name=value`: switch a pass group off or tune it (see
+  `Sources/StahlHouse/PostOptions.swift`)
+
+Cameras in the `stahl` scene: `shulman` (default), `terrace`, `pool`,
+`interior`, `skyline`, `grid`, `aerial`, `house`, `overview`.
 
 ## Debug views
 

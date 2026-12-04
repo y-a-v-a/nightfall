@@ -271,7 +271,7 @@ typedef struct NFSceneUniforms {
     simd_float4 moonColor;          // rgb normalised colour, w = phase [0 new, 1 full]
     simd_float4 sunDirection;       // xyz towards the sun, w = illuminance (lux), 0 at night
     simd_float4 skyGlow;            // rgb horizon luminance of urban sky glow (nits), w = falloff exponent
-    simd_float4 ambient;            // rgb = ambient irradiance / pi (what a white Lambertian reflects), w = 0. Used by stubs and fallbacks.
+    simd_float4 ambient;            // rgb = ambient irradiance / pi (what a white Lambertian reflects), w = 0. Fallback for GI misses, glass and water.
     simd_float4 fogParams;          // x density at base height (1/m), y height falloff (1/m), z base height (m), w phase g
     simd_float4 fogAlbedo;          // rgb single-scattering albedo, w = froxel range (m)
     simd_float4 atmosphere;         // x planet radius (m), y atmosphere thickness (m), z Rayleigh scale, w Mie scale

@@ -37,12 +37,7 @@ final class RenderSmokeTests: XCTestCase {
                 let r = UInt32(image.pixels[i]), g = UInt32(image.pixels[i + 1]), b = UInt32(image.pixels[i + 2])
                 distinct.insert(r | (g << 8) | (b << 16))
             }
-            if view == .clusters {
-                // The stub cluster pass lists every light in every cluster, so the heat map is one colour.
-                XCTAssertGreaterThanOrEqual(distinct.count, 1)
-            } else {
-                XCTAssertGreaterThan(distinct.count, 1, "view \(view.name) is a flat image")
-            }
+            XCTAssertGreaterThan(distinct.count, 1, "view \(view.name) is a flat image")
         }
     }
 

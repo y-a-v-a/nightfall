@@ -203,49 +203,67 @@ Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
 6. `DeferredLightingPass` — textured area lights via linearly transformed
    cosines (rect, disk, tube, sphere), PCSS visibility multiplied in
    separately, tinted shadows through coloured glass. Writes `shadowMask`,
-   because ShadowPass runs before the G-buffer exists. (Stage 2)
-7. `DiffuseGIPass` — one ray per pixel at half resolution: screen trace
-   against Hi-Z first, continue into the BVH on a miss, simplified hit
-   lighting, further bounces from a world-space irradiance cache
-   (camera-centred clipmap of SH probes), temporal + à-trous denoise,
-   depth/normal-aware upsample. (Stage 3)
-8. `ReflectionPass` — GGX-importance-sampled rays, SSR first then BVH, sky /
-   captured cube fallback, own temporal + spatial denoiser. Planar mirror
-   support for flagged surfaces. (Stage 4)
-9. `SkyPass` — physically based atmosphere LUTs (transmittance,
+   because ShadowPass runs before the G-buffer exists. Also fills the
+   `lightingResources` argument buffer (LightingResources.h: cluster lists,
+   shadow maps, LTC tables) that the fog, water and glass shade with, so
+   every pass lights with the same lists and shadows. (Stage 2)
+7. `SkyPass` — physically based atmosphere LUTs (transmittance,
    multi-scattering, sky-view), moon disc, star field, urban sky-glow term.
-   Draws the sky into the sky pixels (depth 0) of `sceneColor`. (Stage 5)
-10. `CloudPass` — procedural volumetric clouds, quarter-res, temporally
-    reprojected, lit by moon and by the city from below. (Stage 5)
-11. `LightingCompositePass` — direct + GI·albedo + reflections·BRDF + emissive,
-    written only to opaque pixels (depth > 0).
-12. `SkinPass` — separable screen-space SSS on skin pixels (shading model 1). (Stage 6)
-13. `DistantLightsPass` — LOD light sprites: millions of city lights as
-    energy-conserving HDR points with atmospheric extinction and twinkle. Not
-    in the article; needed for a city at night and modelled on GTA V's distant
-    light LODs.
+   Draws the sky into the sky pixels (depth 0) of `sceneColor`. Runs before
+   GI and reflections because their misses sample this frame's sky-view LUT.
+   (Stage 5)
+8. `CloudPass` — procedural volumetric clouds, quarter-res, temporally
+   reprojected, lit by moon and by the city from below. Writes `cloudLayer`;
+   the fog composite blends it in at its own depth. (Stage 5)
+9. `DistantLightsPanoramaPass` — the first half of `DistantLightsPass`: tile
+   culling and the `distantLightsPanorama` (city lights around the camera,
+   with their full extinction), so reflections of this frame can read it.
+10. `DiffuseGIPass` — one ray per pixel at half resolution: screen trace
+    against Hi-Z first, continue into the BVH on a miss, simplified hit
+    lighting, further bounces from a world-space irradiance cache
+    (camera-centred clipmap of SH probes), temporal + à-trous denoise,
+    depth/normal-aware upsample. (Stage 3)
+11. `ReflectionPass` — GGX-importance-sampled rays, SSR first then BVH, sky /
+    captured cube fallback, own temporal + spatial denoiser. Planar mirror
+    support for flagged surfaces. (Stage 4)
+12. `LightingCompositePass` — direct + GI·albedo·occlusion + reflections·BRDF
+    + emissive, written only to opaque pixels (depth > 0).
+13. `SkinPass` — separable screen-space SSS on skin pixels (shading model 1),
+    with the same diffuse formula as the composite. (Stage 6)
 14. `VolumetricFogPass` — 160×88×64 froxel grid to 160 m, moon + clustered
     local lights with shadow-map visibility, then half-res far raymarch that
     keeps local-light scattering by sampling a top-down emission map of the
-    city. Applied to opaque here. (Stage 5)
-15. `WaterPass` — pool/ocean surface: wave normals, Fresnel, refraction of the
-    lit scene with depth absorption, SSR + ray-traced reflection, caustics. (Stage 7)
-16. `TransparentPass` — forward glass with clustered lights, reflection probe
-    and RT reflection reuse; each layer fogged at its own depth. (Stage 7)
-17. `TemporalResolvePass` — in-house TAA with variance clipping, or MetalFX
+    city. Applied to opaque here. The fog headers (Fog.h, Atmosphere.h) are
+    the one definition of extinction: every other pass that dims light by
+    the air uses them. (Stage 5)
+15. `DistantLightsPass` — LOD light sprites: millions of city lights as
+    energy-conserving HDR points with twinkle, drawn over the fogged scene and
+    dimmed by the fog's own transmittance at each light's depth (exactly
+    once). The haze's glow around the city comes from the fog (emission map),
+    not from the sprites. Not in the article; needed for a city at night and
+    modelled on GTA V's distant light LODs.
+16. `WaterPass` — pool/ocean surface: wave normals, Fresnel, refraction of the
+    lit scene with depth absorption, SSR + ray-traced reflection, caustics.
+    Planes are a displaced grid, meshes (a pool outline) are drawn as is.
+    Rebuilds `linearDepthPyramid` after writing depth, so TAA, depth of field
+    and glass see the water surface. (Stage 7)
+17. `TransparentPass` — forward glass with clustered lights, reflection probe
+    and RT reflection reuse; each layer fogged at its own depth with the fog
+    pass's results. (Stage 7)
+18. `TemporalResolvePass` — in-house TAA with variance clipping, or MetalFX
     temporal upscaling when available (the PSSR role). (Presentation)
-18. `ExposurePass` — histogram auto exposure with adaptation. Writes `exposure`.
-19. `DepthOfFieldPass` — physically parameterised CoC, gather bokeh.
+19. `ExposurePass` — histogram auto exposure with adaptation. Writes `exposure`.
+20. `DepthOfFieldPass` — physically parameterised CoC, gather bokeh.
     `resolved` → `postColor`. Off by default; when off it does nothing and
     `postColor` is simply `resolved`. Output sharpening (RCAS) is done in
     OutputPass, so the TAA history stays unsharpened.
-20. `BloomPass` — 13-tap downsample / tent upsample chain, energy preserving.
-21. `LensPass` — anamorphic streaks, ghosts, veiling glare from bright lights.
-22. `OutputPass` — film-style tone mapping (AgX-like with a filmic shoulder),
+21. `BloomPass` — 13-tap downsample / tent upsample chain, energy preserving.
+22. `LensPass` — anamorphic streaks, ghosts, veiling glare from bright lights.
+23. `OutputPass` — film-style tone mapping (AgX-like with a filmic shoulder),
     colour grade LUT, vignette, grain, dithering, optional EDR output.
 
 Hair (strand rendering) is the one article stage not in v1; the pass list
-leaves room for it between 12 and 13.
+leaves room for it after 13.
 
 ### Shared shader headers
 
@@ -259,12 +277,15 @@ Each header has one owner. Others include it but ask the owner for changes.
 | `GBuffer.h` | foundation | `nf_load_gbuffer` |
 | `BRDF.h` | foundation | GGX, Smith, Schlick, Lambert, environment BRDF; used by every pass that shades |
 | `SceneAccess.h` | foundation | texture table, material evaluation, vertex fetch and interpolation |
-| `RayTracing.h` | foundation | `nf_trace_closest`, `nf_trace_occluded`, `nf_shade_hit` |
-| `AreaLights.h` | DeferredLightingPass | `nf_eval_area_light` (placeholder: point lights) |
-| `Shadows.h` | ShadowPass | `nf_directional_shadow`, `nf_local_light_shadow` (placeholder: return 1) |
+| `RayTracing.h` | foundation | `nf_trace_closest`, `nf_trace_occluded` (optional instance mask, `NF_RT_MASK_*` in ShaderTypes.h), `nf_shade_hit` |
+| `LightingResources.h` | DeferredLightingPass | `NFLightingResources`, the argument buffer in `lightingResources` |
+| `AreaLights.h` | DeferredLightingPass | LTC area lights: `nf_ltc_surface`, `nf_eval_area_light_ltc`, `nf_area_light_illuminance` |
+| `Shadows.h` | ShadowPass | `nf_moon_visibility(_fast)`, `nf_area_light_visibility(_fast)` (RGB, tinted by coloured glass) |
 | `Clusters.h` | LightClusterPass | cluster slicing and lookup |
 | `Sky.h` | SkyPass | sky-view LUT mapping, `nf_sample_sky` |
-| `Fog.h` | VolumetricFogPass | froxel mapping, `nf_sample_fog`, `nf_apply_fog` |
+| `Fog.h` | VolumetricFogPass | froxel mapping, `nf_sample_fog`, `nf_sample_fog_far`, `nf_apply_fog`, `nf_fog_transmittance` |
+| `Atmosphere.h` | SkyPass / VolumetricFogPass | shared `AtmosphereParams`, closed-form `atmo_view_transmittance` |
+| `ForwardShading.h` | WaterPass / TransparentPass | clustered LTC lights and shadows for forward surfaces |
 
 ## Scene model (CPU side)
 
@@ -286,7 +307,7 @@ Each header has one owner. Others include it but ask the owner for changes.
   expected.
 - `Environment`: atmosphere, moon direction/phase/illuminance, star field,
   cloud layer, fog density and height falloff, city emission map, wind,
-  ambient term used by placeholders.
+  ambient term (fallback for GI misses, glass and in-water scattering).
 - `WaterSurface`: plane or mesh, wave spectrum parameters, absorption, scattering.
 - `Camera`: position, orientation, focal length, sensor size, aperture,
   focus distance, shutter, ISO / EV compensation.
@@ -321,8 +342,9 @@ streams, the basin fading into haze).
 
 Content comes from a type that conforms to `SceneProvider`
 (`Sources/StahlHouse/SceneProvider.swift`): it builds the `Scene`, names the
-cameras, and animates the scene each frame. `DemoScene.swift` is a placeholder
-provider; the real content replaces it.
+cameras, and animates the scene each frame. `StahlScene` is the real content
+(`--scene stahl`); `DemoScene.swift` and the other test scenes exercise single
+pass groups.
 
 It runs two ways:
 
@@ -361,3 +383,9 @@ normal) and scenecolor. Clusters, fog and the ray-traced views are drawn into
 - `Instance` has no previous-transform field; `SceneGPU` remembers last
   frame's transform.
 - `DistantLight`'s size class is a radius in metres.
+- `DistantLightsPass` runs after `VolumetricFogPass` and dims lights with the
+  fog's own transmittance; its cull and panorama run early as
+  `DistantLightsPanoramaPass`. `SkyPass` and `CloudPass` run before GI and
+  reflections.
+- TLAS instance masks: `NF_RT_MASK_OPAQUE` (0x01), `NF_RT_MASK_GLASS` (0x02),
+  `NF_RT_MASK_WATER` (0x04). The trace helpers default to `NF_RT_MASK_ALL`.

@@ -112,8 +112,8 @@ public struct Environment: Sendable {
     public var clouds = CloudLayer()
     public var fog = Fog()
     public var wind = Wind()
-    /// Ambient irradiance / π (what a white Lambertian surface reflects, nits)
-    /// used by placeholder GI and as a last-resort fallback.
+    /// Ambient irradiance / π (what a white Lambertian surface reflects, nits):
+    /// the fallback for GI rays and reflections that miss, glass and in-water scattering.
     public var ambient: SIMD3<Float> = SIMD3(0.004, 0.005, 0.007)
     /// Top-down map of city emission (nits per texel value) for far-fog
     /// scattering, and the world XZ rectangle it covers.

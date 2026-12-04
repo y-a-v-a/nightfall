@@ -77,7 +77,7 @@ enum StahlEnvironment {
         }
         e.atmosphere.skyGlowFalloff = 5
         e.atmosphere.mieScale = preset == .hazy ? 2.0 : 1.3
-        // Placeholder ambient (until GI lands): the city's sky glow lighting the house faintly.
+        // Ambient fallback (GI misses, glass, in-water scattering): the city's sky glow, faint.
         e.ambient = SIMD3(0.0025, 0.0024, 0.0026)
         return e
     }
