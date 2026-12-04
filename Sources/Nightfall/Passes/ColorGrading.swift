@@ -88,6 +88,7 @@ public enum ColorGrading {
     static let rgbToXYZ = simd_float3x3(rows: [SIMD3(0.4124564, 0.3575761, 0.1804375),
                                                SIMD3(0.2126729, 0.7151522, 0.0721750),
                                                SIMD3(0.0193339, 0.1191920, 0.9503041)])
+    static let xyzToRGB = rgbToXYZ.inverse
     static let cat02 = simd_float3x3(rows: [SIMD3(0.7328, 0.4296, -0.1624),
                                             SIMD3(-0.7036, 1.6975, 0.0061),
                                             SIMD3(0.0030, 0.0136, 0.9834)])
