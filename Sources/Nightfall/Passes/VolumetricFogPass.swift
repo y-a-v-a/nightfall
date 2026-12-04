@@ -73,6 +73,7 @@ public final class VolumetricFogPass: RenderPass {
         static let debug = Flags(rawValue: 1 << 4)
         static let clouds = Flags(rawValue: 1 << 5)
         static let lighting = Flags(rawValue: 1 << 6)
+        static let halfRate = Flags(rawValue: 1 << 7)
     }
 
     public init(context: RenderContext) throws {
@@ -137,6 +138,7 @@ public final class VolumetricFogPass: RenderPass {
         var flags: Flags = []
         if !frame.historyInvalid && frame.resources.isHistoryValid(Self.inject) { flags.insert(.historyValid) }
         if v.rayTracedShadowFallback { flags.insert(.rayTracedShadows) }
+        if v.halfRateLighting { flags.insert(.halfRate) }
         if frame.resources.bufferIfPresent(.lightingResources) != nil { flags.insert(.lighting) }
         if v.farRaymarch { flags.insert(.farEnabled) }
         if !frame.historyInvalid && frame.resources.isHistoryValid(.fogFarScatter) { flags.insert(.farHistoryValid) }

@@ -323,7 +323,10 @@ Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
 14. `VolumetricFogPass` — 160×88×64 froxel grid to 160 m, moon + clustered
     local lights with shadow-map visibility, then half-res far raymarch that
     keeps local-light scattering by sampling a top-down emission map of the
-    city. Applied to opaque here. The fog headers (Fog.h, Atmosphere.h) are
+    city. In the real-time tiers only half of the froxels are lit each
+    frame (alternating slabs of four depth slices); the others keep their
+    reprojected history (`Volumetrics.halfRateLighting`, off in `film`).
+    Applied to opaque here. The fog headers (Fog.h, Atmosphere.h) are
     the one definition of extinction: every other pass that dims light by
     the air uses them. (Stage 5)
 15. `DistantLightsPass` — LOD light sprites: millions of city lights as

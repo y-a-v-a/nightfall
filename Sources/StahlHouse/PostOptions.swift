@@ -18,7 +18,7 @@ import Nightfall
 // inset, whiteBalance, tint, farExposure (extra stops for the far field: Shulman's double exposure),
 // farExposureStart, farExposureEnd (metres), grade (neutral|nightFilm|none), gradeIntensity, vignette, grain, dither,
 // edr, headroom, passTiming (0 = one command buffer per frame, for honest totals).
-// Feature switches of the other groups (1/0): shadows, pcss, contactShadows, halfResShadows, gi, ignoreFlicker, reflections, fog, fogGrid (WxHxD), farFog, fogRTShadows,
+// Feature switches of the other groups (1/0): shadows, pcss, contactShadows, halfResShadows, gi, ignoreFlicker, reflections, fog, fogGrid (WxHxD), farFog, fogHalfRate, fogRTShadows,
 // clouds, distantLights, dlHalo (distant-light halo strength, a number), dlDensity (lights per output pixel),
 // dlFootprint (smallest light width, output px), dlAureole (haze glow multiplier), panorama, dlMirrors (mirrored city lights in flat glass), dlMirrorDensity (their density relative to the view), water, glass, skin,
 // waterRT, caustics (1/0) and waterSSR (screen-space reflection steps, a number).
@@ -133,6 +133,7 @@ private func applySetting(_ name: String, _ v: String, _ s: inout RenderSettings
     case "reflections": s.reflections.enabled = b()
     case "fog": s.volumetrics.enabled = b()
     case "farFog": s.volumetrics.farRaymarch = b()
+    case "fogHalfRate": s.volumetrics.halfRateLighting = b()
     case "fogGrid":
         let d = v.split(separator: "x").compactMap { Int($0) }
         guard d.count == 3 else { fail("fogGrid expects WxHxD") }

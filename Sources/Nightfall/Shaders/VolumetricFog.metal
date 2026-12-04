@@ -43,6 +43,7 @@ enum FogFlags {
     FogFlagDebug = 1u << 4,
     FogFlagClouds = 1u << 5,
     FogFlagLighting = 1u << 6,     // `lighting` (NFLightingResources) is bound
+    FogFlagHalfRate = 1u << 7,     // light half the froxels per frame (Volumetrics.halfRateLighting)
 };
 
 struct FogPassParams {
@@ -125,6 +126,40 @@ kernel void fog_inject(texture3d<float, access::write> outInject [[texture(0)]],
     float cosV = max(dot(dir, fwd), 1e-3f);
     float3 P = cam + dir * (depth / cosV);
 
+    // Temporal reprojection of the froxel centre into last frame's grid. Done first, so that a
+    // froxel whose turn it is to skip (half rate) is lit anyway when it has no usable history.
+    float4 h = 0.0f;
+    bool haveHistory = false;
+    if ((fp.grid.w & FogFlagHistoryValid) != 0u) {
+        float2 cuv = (float2(gid.xy) + 0.5f) / float2(grid.xy);
+        float cdepth = nf_fog_slice_depth((float(gid.z) + 0.5f) / float(grid.z), range);
+        float3 cdir = fog_ray(cuv, frame);
+        float3 C = cam + cdir * (cdepth / max(dot(cdir, fwd), 1e-3f));
+        float4 prev = frame.prevViewProjNoJitter * float4(C, 1.0f);
+        float prevDepth = -(frame.prevView * float4(C, 1.0f)).z;
+        if (prev.w > 1e-4f && prevDepth > 0.0f) {
+            float2 puv = nf_ndc_to_uv(prev.xy / prev.w);
+            float pw = nf_fog_slice_coord(prevDepth, range);
+            float3 tc = float3(puv, pw);
+            if (all(tc >= 0.0f) && all(tc <= 1.0f) && prevDepth < range) {
+                h = history.sample(fog_linear_clamp, tc, level(0));
+                // A NaN/Inf that got into the history would stay there for
+                // good: drop such a history sample (bit test, as fast math
+                // may fold isfinite()).
+                bool4 finite = (as_type<uint4>(h) & 0x7f800000u) != 0x7f800000u;
+                haveHistory = all(finite);
+            }
+        }
+    }
+    // Half rate: alternate slabs of four depth slices skip the lighting and keep their history.
+    // Slabs of four match the 4x4x4 threadgroups, so whole SIMD groups skip; a finer checkerboard
+    // saved nothing, because half the threads of every group still did the work.
+    bool halfRate = (fp.grid.w & FogFlagHalfRate) != 0u;
+    if (halfRate && haveHistory && (((gid.z >> 2) + frame.frameIndex) & 1u) != 0u) {
+        outInject.write(h, gid);
+        return;
+    }
+
     float sigmaT = fog_density(P, a, noise);
     float3 sigmaS = sigmaT * a.fogAlbedo.rgb;
     float3 Lin = 0.0f;   // phase-weighted incoming radiance (nits)
@@ -170,30 +205,10 @@ kernel void fog_inject(texture3d<float, access::write> outInject [[texture(0)]],
         Lin += ambientBuf[0].rgb * 0.5f;
     }
     float4 current = float4(sigmaS * Lin, sigmaT);
-
-    // Temporal reprojection of the froxel centre into last frame's grid.
-    float4 result = current;
-    if ((fp.grid.w & FogFlagHistoryValid) != 0u) {
-        float2 cuv = (float2(gid.xy) + 0.5f) / float2(grid.xy);
-        float cdepth = nf_fog_slice_depth((float(gid.z) + 0.5f) / float(grid.z), range);
-        float3 cdir = fog_ray(cuv, frame);
-        float3 C = cam + cdir * (cdepth / max(dot(cdir, fwd), 1e-3f));
-        float4 prev = frame.prevViewProjNoJitter * float4(C, 1.0f);
-        float prevDepth = -(frame.prevView * float4(C, 1.0f)).z;
-        if (prev.w > 1e-4f && prevDepth > 0.0f) {
-            float2 puv = nf_ndc_to_uv(prev.xy / prev.w);
-            float pw = nf_fog_slice_coord(prevDepth, range);
-            float3 tc = float3(puv, pw);
-            if (all(tc >= 0.0f) && all(tc <= 1.0f) && prevDepth < range) {
-                float4 h = history.sample(fog_linear_clamp, tc, level(0));
-                // A NaN/Inf that got into the history would stay there for
-                // good: drop such a history sample (bit test, as fast math
-                // may fold isfinite()).
-                bool4 finite = (as_type<uint4>(h) & 0x7f800000u) != 0x7f800000u;
-                if (all(finite)) result = mix(current, h, fp.jitter.w);
-            }
-        }
-    }
+    // At half rate a froxel is lit every second frame: blend in twice as strongly (weight squared),
+    // so the fog follows a change in the light as fast as at full rate.
+    float keepHistory = halfRate ? fp.jitter.w * fp.jitter.w : fp.jitter.w;
+    float4 result = haveHistory ? mix(current, h, keepHistory) : current;
     outInject.write(result, gid);
 }
 
