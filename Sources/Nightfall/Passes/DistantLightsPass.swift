@@ -33,6 +33,16 @@ import simd
 ///   2. Draw one point sprite per kept light (vertex pulling, instanced 32-light
 ///      chunks, indirect draw) into an output-size target, dimmed by the fog's
 ///      own transmittance at the light's depth (Fog.h `nf_fog_transmittance`).
+///      A light brighter than one 16-bit float pixel can hold (`peakRadiance`)
+///      gets a wider footprint, so its energy never depends on where it sits
+///      inside a pixel.
+///   2b. Diffraction stars (`GlareModel`): the vertex stage of step 2 lists
+///      every light whose spikes would be visible at this exposure (longer than
+///      `post.starMinimumLength`), and one thin quad per spike line is drawn for
+///      each, from the light's exact position and energy. The spikes take
+///      their light from the light's core. Being computed per light, a star
+///      does not flicker as the light crosses pixel centres, and its spikes
+///      are crisp at output resolution.
 ///   3. The haze aureole: the light each beam scatters forward into a small cone
 ///      around the light (fog albedo × the fog phase function's share of that
 ///      cone; the fog owns everything scattered at larger angles), plus the
@@ -86,6 +96,8 @@ public final class DistantLightsPass: RenderPass {
         public var panoramaLightSlots = 0
         public var tiles = 0
         public var sceneLights = 0
+        /// Lights that got a diffraction star (may exceed the star capacity; the rest are not drawn).
+        public var stars = 0
     }
     public private(set) var statistics = Statistics()
 
@@ -93,6 +105,9 @@ public final class DistantLightsPass: RenderPass {
     private let cull: ComputeKernel
     private let haloBlur: ComputeKernel
     private let viewPipeline: MTLRenderPipelineState
+    private let starPipeline: MTLRenderPipelineState
+    /// The stars appended by `dl_view_vertex` this frame (`DLStar`, 32 bytes each).
+    private let starBuffer: MTLBuffer
     private let haloDownsample: ComputeKernel
     private let panoramaPipeline: MTLRenderPipelineState
     private let composite: FullscreenPass
@@ -136,6 +151,11 @@ public final class DistantLightsPass: RenderPass {
                 topology: .point, label: "DistantLights.\(vertex)"))
         }
         viewPipeline = try points("dl_view_vertex", "dl_point_fragment")
+        starPipeline = try context.shaders.renderPipeline(RenderPipelineDescription(
+            file: file, vertex: "dl_star_vertex", fragment: "dl_star_fragment", colorFormats: [.rgba16Float],
+            blending: [.additive], topology: .triangle, label: "DistantLights.stars"))
+        starBuffer = try context.makeBuffer(length: Self.starCapacity * 32, label: "DistantLights.stars",
+                                            options: .storageModePrivate)
         haloDownsample = try ComputeKernel(context, file: file, function: "dl_halo_downsample")
         panoramaPipeline = try points("dl_panorama_vertex", "dl_panorama_fragment")
         composite = try FullscreenPass(context, file: file, fragment: "dl_composite", blending: [.opaque],
@@ -204,7 +224,7 @@ public final class DistantLightsPass: RenderPass {
         let words = args.contents().bindMemory(to: UInt32.self, capacity: 16)
         statistics = Statistics(viewLights: Int(words[8]), panoramaLights: Int(words[9]),
                                 viewLightSlots: Int(words[1]) * Self.chunk, panoramaLightSlots: Int(words[5]) * Self.chunk,
-                                tiles: tiles, sceneLights: scene.distantLightCount)
+                                tiles: tiles, sceneLights: scene.distantLightCount, stars: Int(words[13]))
 
         // Panorama schedule: nothing, the whole panorama now, or the next slice of a rebuild.
         enum PanoramaWork { case none, full, slice(Int) }
@@ -244,10 +264,9 @@ public final class DistantLightsPass: RenderPass {
         // 1. Cull tiles, build the chunk lists and the indirect draw arguments.
         let enc = try frame.makeComputeEncoder("cull")
         frame.bindCommon(enc)
-        enc.setBuffer(args, offset: 0, index: NFBufferIndex.pass)
-        reset.encode(enc, width: 1)
         enc.setValue(p, index: NFBufferIndex.pass)
         enc.setBuffer(args, offset: 0, index: NFBufferIndex.pass + 1)
+        reset.encode(enc, width: 1)
         enc.setBuffer(viewWork, offset: 0, index: NFBufferIndex.pass + 2)
         enc.setBuffer(viewTileInfo, offset: 0, index: NFBufferIndex.pass + 3)
         enc.setBuffer(panoramaWork, offset: 0, index: NFBufferIndex.pass + 4)
@@ -296,10 +315,24 @@ public final class DistantLightsPass: RenderPass {
         let halo = r.texture(Self.haloKey), haloTemp = r.texture(Self.haloTempKey)
         let p = preparedParams
 
-        // 2. Points into the pass's own target (rgb = radiance, a = aureole luminance).
+        // 2. Points into the pass's own target (rgb = radiance, a = aureole luminance). The vertex stage
+        //    also lists the lights bright enough for a diffraction star, which are drawn next.
         let direct = r.texture(Self.directKey)
         try drawPoints(frame, pipeline: viewPipeline, target: direct, load: .clear, params: p,
                        work: viewWork, tileInfo: viewTileInfo, argsOffset: 0, label: "view")
+        if p.star.w > 0 {
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = direct
+            rp.colorAttachments[0].loadAction = .load
+            rp.colorAttachments[0].storeAction = .store
+            let enc = try frame.makeRenderEncoder(rp, "stars")
+            enc.setRenderPipelineState(starPipeline)
+            frame.bindCommon(enc)
+            enc.setVertexValue(p, index: NFBufferIndex.pass)
+            enc.setVertexBuffer(starBuffer, offset: 0, index: NFBufferIndex.pass + 1)
+            enc.drawPrimitives(type: .triangle, indirectBuffer: args, indirectBufferOffset: 12 * 4)
+            enc.endEncoding()
+        }
 
         // 3. Aureole: the light the haze scatters forward around each light, downsampled and blurred.
         if p.misc.w + p.halo.w > 0 {
@@ -351,6 +384,11 @@ public final class DistantLightsPass: RenderPass {
         enc.setVertexBuffer(work, offset: 0, index: NFBufferIndex.pass + 1)
         enc.setVertexBuffer(tileInfo, offset: 0, index: NFBufferIndex.pass + 2)
         let r = frame.resources
+        if pipeline === viewPipeline {
+            enc.setVertexBuffer(args, offset: 0, index: NFBufferIndex.pass + 3)
+            enc.setVertexBuffer(starBuffer, offset: 0, index: NFBufferIndex.pass + 4)
+            enc.setVertexBuffer(r.buffer(.exposure), offset: 0, index: NFBufferIndex.pass + 5)
+        }
         enc.setVertexTextures([r.texture(.depth), r.texture(.fogVolume), r.texture(.fogFarScatter),
                                r.texture(.fogFarTransmittance)], range: 0..<4)
         // The front-most glass at each pixel (ForwardReflections' pre-pass): lights behind a pane
@@ -409,8 +447,26 @@ public final class DistantLightsPass: RenderPass {
         let glassValid = ForwardReflectionsPass.isActive(frame)
             && frame.resources.textureIfPresent(ForwardReflectionsPass.frontKey) != nil
         p.counts = SIMD4(UInt32(tileCount), UInt32(workCapacity), glassValid ? 1 : 0, 0)
+
+        // Diffraction stars (GlareModel): spike strength from the aperture and the f-number.
+        let post = frame.settings.post
+        let optics = GlareModel.optics(frame: frame)
+        let spikes = GlareModel.spikeCount(blades: optics.blades)
+        let k = GlareModel.spikeCoefficient(optics, intensity: post.starIntensity)
+        let starsOn = post.lens && spikes > 0 && k.y > 0 && post.starMinimumLength > 0
+        p.star = SIMD4(k.y, Float(spikes / 2), optics.rotationDegrees * .pi / 180,
+                       starsOn ? max(post.starMinimumLength, 1) : 0)
+        p.starColor = SIMD4(k / max(k.y, 1e-12), max(post.starLength * Float(frame.outputSize.x), 8))
+        p.starLimits = SIMD4(starFadeRadiance, Float(starCapacity), Float(spikes), peakRadiance)
         return p
     }
+
+    /// Radiance after exposure at which a spike has faded out of sight (the star's drawn length).
+    static let starFadeRadiance: Float = 0.012
+    /// Most stars drawn in one frame.
+    static let starCapacity = 32768
+    /// Peak radiance (nits) of one light in one pixel; brighter lights get a wider footprint.
+    static let peakRadiance: Float = 30000
 }
 
 /// Runs the cull and the panorama of a `DistantLightsPass` early in the frame (before DiffuseGIPass and
@@ -442,7 +498,7 @@ public final class DistantLightsPanoramaPass: RenderPass {
 }
 
 /// Parameters of DistantLights.metal (`DLParams`). Every member is a 16-byte vector, so the
-/// layout matches the Metal struct exactly (272 bytes).
+/// layout matches the Metal struct exactly (320 bytes).
 struct DLParams {
     var plane0 = SIMD4<Float>(), plane1 = SIMD4<Float>(), plane2 = SIMD4<Float>()
     var plane3 = SIMD4<Float>(), plane4 = SIMD4<Float>(), plane5 = SIMD4<Float>()
@@ -456,6 +512,9 @@ struct DLParams {
     var counts = SIMD4<UInt32>()
     var panoCamera = SIMD4<Float>()
     var panoSlice = SIMD4<UInt32>()
+    var star = SIMD4<Float>()
+    var starColor = SIMD4<Float>()
+    var starLimits = SIMD4<Float>()
 }
 
 /// The energy and thinning maths of DistantLights.metal, on the CPU (for tests and tools).
