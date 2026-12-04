@@ -301,7 +301,7 @@ kernel void refl_temporal(texture2d<float> raw [[texture(0)]],
         if (roughness < 0.6f && hd > 0.0f) {
             float3 X = frame.cameraPosition.xyz - V * (camDist + hd);
             float2 motion = refl_project_uv(frame.viewProjNoJitter, X) - refl_project_uv(frame.prevViewProjNoJitter, X);
-            float2 prevUV = uv - motion;
+            float2 prevUV = uv - motion - rt_jitter_uv_delta(frame);
             float expected = refl_prev_plane_depth(prevUV, P, N, frame);
             if (expected > 0.0f) {
                 float tol = rt_depth_tolerance(expected, NdotV, pa, 2.0f * float(max(params.scale.x, params.scale.y)), 0.02f);
@@ -310,7 +310,7 @@ kernel void refl_temporal(texture2d<float> raw [[texture(0)]],
             }
         }
         if (!rp.valid) {
-            float2 prevUV = uv - velocity.read(p).xy;
+            float2 prevUV = uv - velocity.read(p).xy - rt_jitter_uv_delta(frame);
             float expected = -(frame.prevView * float4(P, 1.0f)).z;
             float tol = rt_depth_tolerance(expected, NdotV, pa, 2.0f * float(max(params.scale.x, params.scale.y)), 0.03f);
             rp = rt_reproject(prevGuide, prevUV, frame.renderSize, params.traceSize, params.scale,
