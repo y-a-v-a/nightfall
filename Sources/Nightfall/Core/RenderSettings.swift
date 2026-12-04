@@ -207,6 +207,10 @@ public struct RenderSettings: Equatable, Sendable {
         /// Width at half maximum of the smallest footprint a light is drawn with, in render pixels.
         /// Lights smaller than this are spread over this footprint with their total energy kept, which stops shimmer.
         public var minFootprintPixels: Float = 1.5
+        /// Largest sprite drawn for one light, in render pixels (the Gaussian's ±3 sigma square), with its energy
+        /// kept. Close lights seen through a long lens would otherwise become wide soft balls that read as bokeh;
+        /// at these distances real geometry shows the fixture and the sprite only needs to be its bright core.
+        public var maxPointSizePixels: Float = 12
         /// Lights closer than `nearFadeStart` metres are not drawn (real geometry and area lights show them);
         /// they fade in up to `nearFadeEnd`.
         public var nearFadeStart: Float = 120

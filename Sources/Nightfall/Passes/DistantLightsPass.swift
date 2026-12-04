@@ -264,7 +264,8 @@ public final class DistantLightsPass: RenderPass {
         p.twinkle = SIMD4(settings.twinkle, settings.twinkleStartDistance,
                           max(settings.twinkleFullDistance, settings.twinkleStartDistance + 1), settings.flickerFraction)
         // x: largest point size (px); larger lights are clamped (they are real geometry by then).
-        p.misc = SIMD4(128, frame.settings.volumetrics.froxelRange, u.time, settings.haloStrength)
+        p.misc = SIMD4(max(settings.maxPointSizePixels, 6 * sigmaMin),
+                       frame.settings.volumetrics.froxelRange, u.time, settings.haloStrength)
         p.panorama = SIMD4(Float(panoramaSize.x), Float(panoramaSize.y), 2, settings.panorama ? 1 : 0)
         p.halo = SIMD4(Float(halo.x), Float(halo.y), 1.5, 0)
         p.counts = SIMD4(UInt32(tileCount), UInt32(workCapacity), 0, 0)
