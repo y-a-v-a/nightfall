@@ -172,9 +172,12 @@ fragment GlassOut transparent_fragment(GlassVaryings in [[stage_in]],
         transmittance *= 1.0f - frost;
     }
 
-    // Fog for this pane: what the pane adds is fogged at its own depth.
+    // Fog for this pane: what the pane adds is fogged at its own depth. The
+    // blend multiplies the scene behind, which already holds the fog in front
+    // of the pane, by the transmittance per channel; give that fog back per
+    // channel too, so coloured glass does not tint the fog in front of it.
     float4 fog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uv, paneDepth, su);
-    color = color * fog.a + fog.rgb * (1.0f - nf_luminance(transmittance));
+    color = color * fog.a + fog.rgb * (1.0f - saturate(transmittance));
 
     GlassOut o;
     o.added = float4(min(color, float3(60000.0f)), 0.0f);
