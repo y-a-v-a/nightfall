@@ -268,11 +268,16 @@ Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
     frame: a raster pre-pass finds the front-most water or glass surface at
     each pixel, then one hybrid ray (screen, then BVH) per 2×2 block where the
     reflection would be visible after exposure, then temporal accumulation.
-    Water and glass read it for their front-most surface only. (Stage 7)
+    Water and glass read it for their front-most surface only. It first fills
+    the water's ripple texture for the frame (40 small waves summed into a
+    tileable 256×256 texture with mips, `WaterRipples`), which its pre-pass and
+    pass 17 both read. (Stage 7)
 17. `WaterPass` — pool/ocean surface: wave normals, Fresnel, refraction of the
     lit scene with absorption on the way down and back up, caustics, the
-    reflection from pass 16. Planes are a displaced grid, meshes (a pool
-    outline) are drawn as is. Rebuilds `linearDepthPyramid` after writing
+    reflection from pass 16. Caustics focus two lights: the moon, refracted on
+    the way in, and each pool lamp, reflected back down by the underside of
+    the surface. Each light's size blurs its own pattern. Planes are a
+    displaced grid, meshes (a pool outline) are drawn as is. Rebuilds `linearDepthPyramid` after writing
     depth, so TAA, depth of field and glass see the water surface. (Stage 7)
 18. `TransparentPass` — forward glass as thin slabs, back to front: every
     pane gets tint, Fresnel and fog at its own depth; the front-most pane also

@@ -60,6 +60,9 @@ public final class ForwardReflectionsPass: RenderPass {
     private let depthState: MTLDepthStencilState
     private let trace: ComputeKernel
     private let temporal: ComputeKernel
+    /// The water's ripple texture. Filled here, first thing each frame, because the
+    /// pre-pass below already needs the water's normals; WaterPass reads it later.
+    private let ripples: WaterRipples
     /// Pixels per traced sample along each axis: 4 (one ray per 4×4 block), or 2 with
     /// `RenderDiagnostics.forwardReflectionBlock`. A ray costs a lot where the GPU walks
     /// the BVH in software, and water and glass reflections are smooth enough for 4.
@@ -86,6 +89,7 @@ public final class ForwardReflectionsPass: RenderPass {
         depthState = state
         trace = try ComputeKernel(context, file: "ForwardReflections.metal", function: "fwr_trace")
         temporal = try ComputeKernel(context, file: "ForwardReflections.metal", function: "fwr_temporal")
+        ripples = try WaterRipples(context: context)
     }
 
     /// Whether this pass has work this frame. Water and glass read its output only then.
@@ -104,18 +108,26 @@ public final class ForwardReflectionsPass: RenderPass {
         try resources.register(Self.guideKey, TextureSpec(.r32Float, reduced))
         try resources.registerHistory(Self.accumKey, history: Self.accumPrevKey, TextureSpec(.rgba16Float, reduced))
         try resources.registerHistory(Self.countKey, history: Self.countPrevKey, TextureSpec(.r16Float, reduced))
+        try WaterRipples.register(resources)
     }
 
     public func execute(frame: FrameContext) throws {
         guard Self.isActive(frame) else { try writeNeutral(frame: frame); return }
+        if Self.hasWater(frame) { try ripples.update(frame: frame) }
         try drawFront(frame: frame)
         try traceAndAccumulate(frame: frame)
     }
 
     /// Nothing reads this pass's output while it is idle; its history goes stale.
+    /// The water still needs its ripples.
     public func writeNeutral(frame: FrameContext) throws {
         frame.resources.discardHistory(Self.accumKey)
         frame.resources.discardHistory(Self.countKey)
+        if Self.hasWater(frame) { try ripples.update(frame: frame) }
+    }
+
+    static func hasWater(_ frame: FrameContext) -> Bool {
+        frame.settings.water.enabled && frame.scene.waterSurfaceCount > 0
     }
 
     /// Step 1: the front-most water or glass surface at each pixel.
@@ -142,6 +154,7 @@ public final class ForwardReflectionsPass: RenderPass {
             enc.setVertexValue(p, index: NFBufferIndex.pass)
             enc.setFragmentValue(p, index: NFBufferIndex.pass)
             enc.setCullMode(.none)
+            enc.setFragmentTextures([r.texture(WaterRipples.aKey), r.texture(WaterRipples.bKey)], range: 0..<2)
             WaterPass.drawSurfaces(frame: frame, encoder: enc, grid: waterGrid, mesh: waterMesh)
         }
         let items = frame.visibility.transparent

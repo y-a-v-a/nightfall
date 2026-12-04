@@ -33,4 +33,34 @@ final class ForwardReflectionTests: XCTestCase {
         XCTAssertEqual(MemoryLayout<WaterParams>.stride, 64)   // Water.metal WaterParams
         XCTAssertEqual(MemoryLayout<TransparentParams>.stride, 32)
     }
+
+    /// The ripple texture must wrap without a seam: every wave fits a whole number of
+    /// wavelengths across the tile. The set must also stay inside the wavelengths the
+    /// texture can hold, have no wave twice (or its mirror, which would cancel or double
+    /// it), and add up to the curvature the caustics are tuned for.
+    func testRippleWavesTileAndHaveTheIntendedSpectrum() {
+        let waves = WaterRipples.waves
+        XCTAssertEqual(waves.count, WaterRipples.waveCount)
+        let step = 2 * Float.pi / WaterRipples.tile
+        let texel = WaterRipples.tile / Float(WaterRipples.size)
+        var seen = Set<SIMD2<Int32>>()
+        var meanSquareCurvature: Float = 0
+        for w in waves {
+            let m = SIMD2<Float>(w.x, w.y) / step
+            let mi = SIMD2<Int32>(Int32(m.x.rounded()), Int32(m.y.rounded()))
+            XCTAssertEqual(m.x, Float(mi.x), accuracy: 1e-3)
+            XCTAssertEqual(m.y, Float(mi.y), accuracy: 1e-3)
+            XCTAssertFalse(seen.contains(mi) || seen.contains(SIMD2<Int32>.zero &- mi), "wave \(mi) twice")
+            seen.insert(mi)
+            let k = simd_length(SIMD2(w.x, w.y))
+            let wavelength = 2 * Float.pi / k
+            XCTAssertGreaterThan(wavelength, 4 * texel)       // well above the texture's limit
+            XCTAssertLessThan(wavelength, 0.5)
+            XCTAssertGreaterThan(w.z, 0)
+            // A sine's curvature amplitude is a k^2; its mean square is half that squared.
+            meanSquareCurvature += 0.5 * (w.z * k * k) * (w.z * k * k)
+        }
+        XCTAssertEqual(sqrtf(meanSquareCurvature), WaterRipples.curvature, accuracy: 0.01 * WaterRipples.curvature)
+        XCTAssertEqual(WaterRipples.waves, WaterRipples.makeWaves())   // the same every run
+    }
 }
