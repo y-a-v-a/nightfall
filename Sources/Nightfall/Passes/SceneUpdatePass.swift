@@ -44,5 +44,12 @@ public final class SceneUpdatePass: RenderPass {
         vis.transparent = result.transparent
         vis.visibleInstanceCount = result.visibleInstances
         vis.culledInstanceCount = gpu.totalInstanceCount - result.visibleInstances
+        let dl = frame.settings.distantLights
+        if dl.enabled && dl.mirrors && frame.settings.transparents.enabled && !vis.transparent.isEmpty
+            && frame.scene.distantLightCount > 0 {
+            vis.planarMirrors = PlanarMirrors.select(frame.sceneModel.resolvedPlanarMirrors, camera: frame.camera.position,
+                                                     viewProjection: frame.uniforms.viewProjNoJitter,
+                                                     maxCount: dl.maxMirrorPlanes)
+        }
     }
 }

@@ -39,6 +39,18 @@
 //                       and glass when a reflection leaves the screen. Built
 //                       from a fixed position over 16 frames (1/16 of the
 //                       tiles each) and only when the camera has moved.
+//   dl_mirror_vertex    the same lights again, reflected across each flat
+//                       glass plane (up to 4). dl_cull_tiles keeps a tile
+//                       for a plane when its mirror image falls on that
+//                       pane's part of the screen and works out its haze
+//                       from the mirrored camera (the eye -> pane -> light
+//                       path has the same length). Each point is weighted by
+//                       mirrorMask (reflectance x the share that escapes the
+//                       house, only where the pixel's plane id matches), so the
+//                       pane's edges, the frame and anything in front of the
+//                       glass cut it off. Drawn in the same render pass as
+//                       the view, with the same fragment shader, so stars and
+//                       glare follow from the dimmer light by themselves.
 //
 // Fog. Each light is dimmed by the fog's own transmittance at the light's
 // depth (Fog.h nf_fog_transmittance: near froxels times the far raymarch),
@@ -54,7 +66,8 @@
 // cone is tiny next to the city, so the two hardly overlap.
 //
 // Inputs:  distantLights, distantLightTiles, depth, fogVolume, fogFarScatter,
-//          fogFarTransmittance, AtmosphereParams (panorama, in the cull)
+//          fogFarTransmittance, AtmosphereParams (panorama and mirrors, in the
+//          cull), mirrorMask
 // Outputs: sceneColor (additive), distantLightsPanorama
 
 #include "Common.h"
@@ -75,7 +88,7 @@ struct DLParams {
     float4 misc;           // x largest point size (px), y fog range (m), z time (s), w halo strength
     float4 panorama;       // xy panorama size (texels), z max lights per texel, w 1 = panorama enabled
     float4 halo;           // xy halo target size (texels), z halo blur sigma (texels), w aureole fraction (see Fog above)
-    uint4 counts;          // x tile count, y chunk capacity per list, z 0, w 0
+    uint4 counts;          // x tile count, y chunk capacity per list, z 1 = fw.front valid, w light capacity of the mirror list
     float4 panoCamera;     // xyz position the panorama is being built from, w = 0
     uint4 panoSlice;       // x slice drawn this frame, y slice count (tiles with index % y == x are drawn), zw = 0
     float4 star;           // x spike strength k (green, see GlareModel.spikeCoefficient), y lines (spikes / 2),
@@ -85,10 +98,28 @@ struct DLParams {
                            // z spike count, w peak radiance above which a light's footprint is widened
 };
 
-// Indirect argument layout (uint words): three draw-primitives argument blocks.
+// Indirect argument layout (uint words): four draw-primitives argument blocks and counters.
 #define DL_ARG_VIEW 0u     // vertexCount, instanceCount, vertexStart, baseInstance
 #define DL_ARG_PANO 4u
+#define DL_STAT_VIEW 8u    // lights kept (statistics): view, panorama, mirrors
+#define DL_STAT_PANO 9u
+#define DL_STAT_MIRROR 10u
 #define DL_ARG_STAR 12u    // the diffraction stars (instanceCount = stars appended by dl_view_vertex)
+#define DL_ARG_MIRROR 16u  // the lights mirrored in flat glass
+
+// Mirrored lights (PlanarMirrors.h). A light L seen in a flat mirror is the point L mirrored
+// across the plane, seen from the real camera. Keep in sync with DistantLightsPass.swift (DLMirrors).
+#define DL_MAX_MIRRORS 4
+struct DLMirror {
+    float4 plane;          // xyz unit normal facing the camera, w offset
+    float4 camera;         // xyz the camera mirrored across the plane, w = plane id (mirrorMask.g)
+    float4 frustum[6];     // culling planes in world space (inside: dot >= 0): the frustum of the plane's
+                           // screen rectangle carried across the mirror, then the mirror plane itself
+};
+struct DLMirrors {
+    uint4 count;           // x = mirrors, y = density of the mirrored lights relative to the view (float bits), zw = 0
+    DLMirror mirrors[DL_MAX_MIRRORS];
+};
 
 // Diffraction stars (GlareModel.swift). Each spike is a thin line of light falling like 1/r^2
 // along its length, with a Gaussian cross-section of this width (output pixels).
@@ -107,9 +138,11 @@ kernel void dl_reset(constant DLParams& p [[buffer(NFBufferIndexPass)]],
     if (tid != 0) return;
     args[0] = DL_CHUNK; args[1] = 0; args[2] = 0; args[3] = 0;
     args[4] = DL_CHUNK; args[5] = 0; args[6] = 0; args[7] = 0;
-    args[8] = 0; args[9] = 0;     // lights kept (view, panorama), for statistics
+    args[DL_STAT_VIEW] = 0; args[DL_STAT_PANO] = 0; args[DL_STAT_MIRROR] = 0;
     args[DL_ARG_STAR + 0] = 6u * uint(p.star.y);   // one quad (two triangles) per spike line
     args[DL_ARG_STAR + 1] = 0; args[DL_ARG_STAR + 2] = 0; args[DL_ARG_STAR + 3] = 0;
+    // Mirrors: one vertex per listed light (vertexCount grows in the cull), one instance.
+    args[DL_ARG_MIRROR + 0] = 0; args[DL_ARG_MIRROR + 1] = 1; args[DL_ARG_MIRROR + 2] = 0; args[DL_ARG_MIRROR + 3] = 0;
 }
 
 // Number of a tile's lights to draw so that it puts at most `maxPerUnit` lights in each
@@ -131,15 +164,35 @@ static float dl_tile_keep(NFDistantLightTile tile, float3 camera, float distance
     return max(mix(n, keep, t), min(n, 1.0f));
 }
 
-static void dl_emit_chunks(device uint* args, uint argBase, device uint2* work, uint capacity, uint tileIndex, uint lightCount) {
+// `item` is what dl_fetch finds the tile by: the tile index (mirrors: tile | mirror << 24).
+static void dl_emit_chunks(device uint* args, uint argBase, uint statWord, device uint2* work, uint capacity, uint item,
+                           uint lightCount) {
     uint chunks = (lightCount + DL_CHUNK - 1u) / DL_CHUNK;
     if (chunks == 0u) return;
-    atomic_fetch_add_explicit((device atomic_uint*)&args[8u + argBase / 4u], lightCount, memory_order_relaxed);
+    atomic_fetch_add_explicit((device atomic_uint*)&args[statWord], lightCount, memory_order_relaxed);
     device atomic_uint* counter = (device atomic_uint*)&args[argBase + 1u];   // instanceCount
     uint base = atomic_fetch_add_explicit(counter, chunks, memory_order_relaxed);
     for (uint c = 0; c < chunks; ++c) {
-        if (base + c < capacity) work[base + c] = uint2(tileIndex, c * DL_CHUNK);
+        if (base + c < capacity) work[base + c] = uint2(item, c * DL_CHUNK);
     }
+}
+
+// Mirrors list single lights: work[s] = (tile | mirror << 24, index of the light in the tile), and
+// the draw runs exactly one vertex per entry. Chunks of 32 would waste most of their vertices here:
+// a far tile keeps only 1-3 lights, and each tile can be seen in up to four mirrors.
+static void dl_emit_lights(device uint* args, uint argBase, uint statWord, device uint2* work, uint capacity, uint item,
+                           uint lightCount) {
+    if (lightCount == 0u) return;
+    atomic_fetch_add_explicit((device atomic_uint*)&args[statWord], lightCount, memory_order_relaxed);
+    device atomic_uint* counter = (device atomic_uint*)&args[argBase];   // vertexCount
+    uint base = atomic_fetch_add_explicit(counter, lightCount, memory_order_relaxed);
+    uint end = min(base + lightCount, capacity);
+    for (uint s = base; s < end; ++s) work[s] = uint2(item, s - base);
+}
+
+// Nearest and farthest distance from `c` to the box [lo, hi].
+static float2 dl_box_range(float3 c, float3 lo, float3 hi) {
+    return float2(length(clamp(c, lo, hi) - c), length(select(lo, hi, c < 0.5f * (lo + hi)) - c));
 }
 
 // Three values in [0, 1] packed as 10-bit unorm into one word (panorama tile transmittance).
@@ -161,6 +214,9 @@ kernel void dl_cull_tiles(constant DLParams& p [[buffer(NFBufferIndexPass)]],
                           device uint2* panoWork [[buffer(NFBufferIndexPass + 4)]],
                           device float4* panoTileInfo [[buffer(NFBufferIndexPass + 5)]],
                           constant AtmosphereParams& atmo [[buffer(NFBufferIndexPass + 6)]],
+                          constant DLMirrors& mirrors [[buffer(NFBufferIndexPass + 7)]],
+                          device uint2* mirrorWork [[buffer(NFBufferIndexPass + 8)]],
+                          device float4* mirrorTileInfo [[buffer(NFBufferIndexPass + 9)]],
                           constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
                           uint tid [[thread_position_in_grid]]) {
     if (tid >= p.counts.x) return;
@@ -169,6 +225,34 @@ kernel void dl_cull_tiles(constant DLParams& p [[buffer(NFBufferIndexPass)]],
     float n = float(tile.lightCount);
     viewTileInfo[tid] = float4(0.0f);
     panoTileInfo[tid] = float4(0.0f);
+
+    // Mirrors: the same test as the view below, against the mirrored frustum of each plane, with
+    // distances (thinning, fade) from the mirrored camera. The reflection's haze is worked out per tile
+    // from the mirrored camera, which is the length of the real path (eye -> pane -> light).
+    // The reflection is 5-10 % as bright as the view, so it is thinned harder (fewer, brighter lights:
+    // the same energy).
+    uint mirrorCount = min(mirrors.count.x, uint(DL_MAX_MIRRORS));
+    float mirrorPerUnit = p.thinning.z * as_type<float>(mirrors.count.y);
+    for (uint m = 0; m < mirrorCount; ++m) {
+        DLMirror mr = mirrors.mirrors[m];
+        float3 mc = mr.camera.xyz;
+        float2 range = dl_box_range(mc, lo, hi);
+        if (range.x > p.fade.z || range.y < p.fade.x) continue;
+        bool inside = true;
+        for (uint i = 0; i < 6; ++i) {
+            float4 pl = mr.frustum[i];
+            if (dot(pl.xyz, select(lo, hi, pl.xyz >= 0.0f)) + pl.w < 0.0f) { inside = false; break; }
+        }
+        if (!inside) continue;
+        float3 centre = 0.5f * (lo + hi);
+        float mDistance = max(length(centre - mc), range.x);
+        float keep = dl_tile_keep(tile, mc, mDistance, p.thinning.w, mirrorPerUnit, p.thinning.x, p.thinning.y);
+        uint count = uint(ceil(keep));
+        float3 t = atmo_view_transmittance(atmo, mc, centre);
+        mirrorTileInfo[m * p.counts.x + tid] = float4(float(count), keep - float(count - 1u), n / keep,
+                                                      as_type<float>(dl_pack_unorm10(t)));
+        dl_emit_lights(args, DL_ARG_MIRROR, DL_STAT_MIRROR, mirrorWork, p.counts.w, tid | (m << 24), count);
+    }
 
     // Panorama: every direction around panoCamera, this frame's slice of the tiles only.
     bool inSlice = p.panoSlice.y <= 1u || (tid % p.panoSlice.y) == p.panoSlice.x;
@@ -185,7 +269,7 @@ kernel void dl_cull_tiles(constant DLParams& p [[buffer(NFBufferIndexPass)]],
             // integrates); it hardly changes across a 250 m tile, so it is worked out once here.
             float3 t = atmo_view_transmittance(atmo, pc, 0.5f * (lo + hi));
             panoTileInfo[tid] = float4(float(count), keep - float(count - 1u), n / keep, as_type<float>(dl_pack_unorm10(t)));
-            dl_emit_chunks(args, DL_ARG_PANO, panoWork, p.counts.y, tid, count);
+            dl_emit_chunks(args, DL_ARG_PANO, DL_STAT_PANO, panoWork, p.counts.y, tid, count);
         }
     }
 
@@ -204,7 +288,7 @@ kernel void dl_cull_tiles(constant DLParams& p [[buffer(NFBufferIndexPass)]],
     float keep = dl_tile_keep(tile, camera, distance, p.thinning.w, p.thinning.z, p.thinning.x, p.thinning.y);
     uint count = uint(ceil(keep));
     viewTileInfo[tid] = float4(float(count), keep - float(count - 1u), n / keep, 0.0f);
-    dl_emit_chunks(args, DL_ARG_VIEW, viewWork, p.counts.y, tid, count);
+    dl_emit_chunks(args, DL_ARG_VIEW, DL_STAT_VIEW, viewWork, p.counts.y, tid, count);
 }
 
 // Smooth, zero-mean noise in about [-1, 1]: three incommensurate sines per light.
@@ -285,6 +369,10 @@ inline DLPoint dl_culled() {
     return o;
 }
 
+static DLPoint dl_finish(DLLight l, float d, float2 px, float sigma, bool coreOnScreen, float3 T, float tLight, float factor,
+                         constant DLParams& p, device atomic_uint* args, device DLStar* stars,
+                         constant NFExposure& exposure, constant NFFrameUniforms& frame);
+
 // One point per light, vertex-pulled from the chunk list. Writes into the pass's own
 // `direct` target: rgb = radiance, a = luminance of the haze-scattered (halo) light.
 vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
@@ -350,8 +438,85 @@ vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
         float reflectance = glassFront.read(q).w;
         if (reflectance > 0.0f && glassFrontDepth.read(q) > lightDepth) T *= saturate(1.0f - reflectance);
     }
+    return dl_finish(l, d, px, sigma, coreOnScreen, T, tLight, nearFade * visibility, p, args, stars, exposure, frame);
+}
+
+// The lights seen in flat glass (PlanarMirrors.h): each light mirrored across a chosen plane and
+// seen from the real camera, weighted by the mirror mask where it lands. Same chunk lists and
+// thinning as the view; `work.x` is tile | mirror << 24, and `tileInfo` holds one row of tiles per
+// mirror (w = the haze along the reflected path, from the mirrored camera).
+vertex DLPoint dl_mirror_vertex(uint vid [[vertex_id]],
+                                constant DLParams& p [[buffer(NFBufferIndexPass)]],
+                                device const uint2* work [[buffer(NFBufferIndexPass + 1)]],
+                                device const float4* tileInfo [[buffer(NFBufferIndexPass + 2)]],
+                                device atomic_uint* args [[buffer(NFBufferIndexPass + 3)]],
+                                device DLStar* stars [[buffer(NFBufferIndexPass + 4)]],
+                                constant NFExposure& exposure [[buffer(NFBufferIndexPass + 5)]],
+                                constant DLMirrors& mirrors [[buffer(NFBufferIndexPass + 6)]],
+                                texture2d<float> mirrorMask [[texture(6)]],
+                                constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
+                                constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]]) {
+    if (vid >= p.counts.w) return dl_culled();
+    uint2 item = work[vid];
+    uint tileIndex = item.x & 0xFFFFFFu, m = item.x >> 24;
+    if (m >= min(mirrors.count.x, uint(DL_MAX_MIRRORS))) return dl_culled();
+    float4 info = tileInfo[m * p.counts.x + tileIndex];
+    uint k = item.y;
+    uint count = uint(info.x);
+    if (k >= count) return dl_culled();
+    NFDistantLightTile tile = scene.distantLightTiles[tileIndex];
+    NFDistantLight nl = scene.distantLights[tile.firstLight + k];
+    DLLight l;
+    l.position = nl.positionSize.xyz;
+    l.size = nl.positionSize.w;
+    l.intensity = nl.colorSeed.rgb;
+    l.seed = nl.colorSeed.w;
+    l.weight = info.z * (k + 1u == count ? info.y : 1.0f);
+
+    DLMirror mr = mirrors.mirrors[m];
+    float side = dot(mr.plane.xyz, l.position) + mr.plane.w;
+    if (side <= 0.0f) return dl_culled();                 // behind the glass: not in this mirror
+    float3 image = l.position - 2.0f * side * mr.plane.xyz;
+    float d = length(image - p.camera.xyz);              // = eye -> pane -> light
+    float nearFade = smoothstep(p.fade.x, p.fade.y, d);
+    if (nearFade <= 0.0f || d > p.fade.z) return dl_culled();
+    float4 clip = frame.viewProjNoJitter * float4(image, 1.0f);
+    if (clip.w <= frame.nearPlane) return dl_culled();
+    float2 size = frame.outputSize;
+    float2 px = nf_ndc_to_uv(clip.xy / clip.w) * size;
+    float sigma = min(max(p.fade.w, 0.5f * l.size / (d * p.camera.w)), p.misc.x / 6.0f);
+    float margin = 3.0f * sigma + 1.0f;
+    float starMargin = p.star.w > 0.0f ? margin + p.starColor.w : margin;
+    if (px.x < -starMargin || px.y < -starMargin || px.x > size.x + starMargin || px.y > size.y + starMargin) return dl_culled();
+    bool coreOnScreen = px.x >= -margin && px.y >= -margin && px.x <= size.x + margin && px.y <= size.y + margin;
+
+    // The mirror mask (render size, un-jittered, resolved over frames): bilinear over the 2x2
+    // around the image, counting only texels of this plane.
+    float2 msize = float2(mirrorMask.get_width(), mirrorMask.get_height());
+    float2 mp = px * (msize / size);
+    float2 muv = clamp(mp, float2(0.5f), msize - 0.5f) / msize;
+    float2 f = fract(mp - 0.5f);
+    float4 mv = mirrorMask.gather(nf_point_clamp, muv, int2(0), component::x);   // (u0,v1) (u1,v1) (u1,v0) (u0,v0)
+    float4 mid = mirrorMask.gather(nf_point_clamp, muv, int2(0), component::y);
+    float4 w = float4((1.0f - f.x) * f.y, f.x * f.y, f.x * (1.0f - f.y), (1.0f - f.x) * (1.0f - f.y));
+    float4 same = select(float4(0.0f), float4(1.0f), abs(mid - mr.camera.w) < 0.5f);
+    float visibility = dot(w, mv * same);
+    if (visibility <= 1e-5f) return dl_culled();
+
+    float3 T = dl_unpack_unorm10(as_type<uint>(info.w));
+    float tLight = max(nf_luminance(T), 1e-4f);
+    return dl_finish(l, d, px, sigma, coreOnScreen, T, tLight, nearFade * visibility, p, args, stars, exposure, frame);
+}
+
+// The part both draws share: twinkle, energy, the diffraction star, and the point's footprint.
+// `factor` scales the light (near fade x visibility); T is the haze in front of it.
+static DLPoint dl_finish(DLLight l, float d, float2 px, float sigma, bool coreOnScreen, float3 T, float tLight, float factor,
+                         constant DLParams& p, device atomic_uint* args, device DLStar* stars,
+                         constant NFExposure& exposure, constant NFFrameUniforms& frame) {
+    float2 size = frame.outputSize;
+    bool starsOn = p.star.w > 0.0f;
     float temporal = dl_temporal(l.seed, d, p.misc.z, p);
-    float3 e = l.intensity * T * (l.weight * nearFade * temporal * visibility / (d * d));
+    float3 e = l.intensity * T * (l.weight * factor * temporal / (d * d));
     float omega = dl_pixel_solid_angle(clamp(px, float2(0.0f), size), frame);
 
     // Diffraction star. Its strength follows the light's energy alone (never the pixels it lands

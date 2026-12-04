@@ -97,6 +97,13 @@ public extension TextureKey {
     /// city lights with their own haze extinction, drawn every frame; zero when the pass is off. For reflections
     /// that leave the screen (`fw_distant_light_panorama` in ForwardPanorama.h). DistantLightsPass.
     static let distantLightsPanorama: TextureKey = "distantLightsPanorama"
+    /// rg16Float, render size, not jittered, temporally resolved (history pair). Where flat glass in one of this
+    /// frame's mirror planes (`Visibility.planarMirrors`) is the front-most surface: r = what fraction of a
+    /// mirrored light reaches the eye (the pane's slab reflectance × the share of the reflection ray that left the
+    /// house; the haze is added per light), g = the plane's id (`PlanarMirrors.Selection.id`), 0 = no mirror.
+    /// Cleared to 0. Layout in PlanarMirrors.h. ForwardReflectionsPass; DistantLightsPass draws the mirrored city
+    /// lights with it.
+    static let mirrorMask: TextureKey = "mirrorMask"
 }
 
 public extension BufferKey {

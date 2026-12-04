@@ -201,6 +201,7 @@ when the producer is switched off:
 | `fogVolume` | rgba16Float 3D | VolumetricFogPass | in-scatter rgb, transmittance a (layout in `Fog.h`) |
 | `lensFlare` | rg11b10Float, output/2 | LensPass | added by OutputPass |
 | `exposure` | buffer | ExposurePass (registered by the renderer) | `NFExposure`, read by OutputPass |
+| `mirrorMask` | rg16Float, render, history pair | ForwardReflectionsPass | flat glass that acts as a mirror for the city lights: r = reflectance × share of the reflection that escapes to the sky, g = plane id (0 = no mirror). Un-jittered and temporally steadied. Cleared to 0. Read by DistantLightsPass (layout in `PlanarMirrors.h`) |
 
 A pass's private textures use keys prefixed with the pass name
 (`"gi.halfResNormal"`). `FrameResources` supports history pairs
@@ -266,6 +267,12 @@ Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
     modelled on GTA V's distant light LODs. Lights bright enough get a
     diffraction star (spikes from the aperture blades, length from the
     f-number and exposure), drawn in a second draw at output resolution.
+    Flat glass mirrors the city: for each mirror plane in
+    `Visibility.planarMirrors` the culling pass also keeps the tiles whose
+    mirror image lands on that pane's part of the screen, and the same lights
+    are drawn a second time at their mirrored positions, weighted by
+    `mirrorMask`. The haze along the reflected path (eye → pane → light) is
+    the transmittance seen from the mirrored camera.
 16. `ForwardReflectionsPass` — reflections for water and glass, once per
     frame: a raster pre-pass finds the front-most water or glass surface at
     each pixel, then one hybrid ray (screen, then BVH) per 2×2 block where the
@@ -273,7 +280,8 @@ Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
     Water and glass read it for their front-most surface only. It first fills
     the water's ripple texture for the frame (40 small waves summed into a
     tileable 256×256 texture with mips, `WaterRipples`), which its pre-pass and
-    pass 17 both read. (Stage 7)
+    pass 17 both read. Afterwards it writes `mirrorMask` for the mirror
+    planes of the frame. (Stage 7)
 17. `WaterPass` — pool/ocean surface: wave normals, Fresnel, refraction of the
     lit scene with absorption on the way down and back up, caustics, the
     reflection from pass 16. Caustics focus two lights: the moon, refracted on
@@ -283,7 +291,10 @@ Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
     depth, so TAA, depth of field and glass see the water surface. (Stage 7)
 18. `TransparentPass` — forward glass as thin slabs, back to front: every
     pane gets tint, Fresnel and fog at its own depth; the front-most pane also
-    gets the reflection from pass 16 and lamp highlights. (Stage 7)
+    gets the reflection from pass 16 and lamp highlights. On a mirror pane
+    the city lights are left out of that reflection: pass 15 draws them as
+    sharp mirrored points instead. Smooth panes behind it reflect only the
+    sky. (Stage 7)
 19. `TemporalResolvePass` — in-house TAA with variance clipping, or MetalFX
     temporal upscaling when available (the PSSR role). (Presentation)
 20. `ExposurePass` — histogram auto exposure with adaptation. Writes `exposure`.
@@ -324,6 +335,7 @@ Each header has one owner. Others include it but ask the owner for changes.
 | `Fog.h` | VolumetricFogPass | froxel mapping, `nf_sample_fog`, `nf_sample_fog_far`, `nf_apply_fog`, `nf_fog_transmittance` |
 | `Atmosphere.h` | SkyPass / VolumetricFogPass | shared `AtmosphereParams`, closed-form `atmo_view_transmittance` |
 | `ForwardShading.h` | WaterPass / TransparentPass | clustered LTC lights and shadows for forward surfaces, front-surface reflection lookup |
+| `PlanarMirrors.h` | ForwardReflectionsPass | `NFMirrorPlanes`, `nf_mirror_plane_id`, layout of `mirrorMask` |
 
 ## Scene model (CPU side)
 
@@ -349,6 +361,11 @@ Each header has one owner. Others include it but ask the owner for changes.
   cloud layer, fog density and height falloff, city emission map, wind,
   ambient term (fallback for GI misses, glass and in-water scattering).
 - `WaterSurface`: plane or mesh, wave spectrum parameters, absorption, scattering.
+- `PlanarMirror`: a plane, its bounds and its glass area. `Scene.planarMirrors`
+  lists them; when it is nil (the default) they are found automatically from
+  smooth flat glass (`PlanarMirrors.find`), once per revision. Each frame
+  `SceneUpdatePass` picks the ones that cover the most screen (up to
+  `distantLights.maxMirrorPlanes`, 4) into `Visibility.planarMirrors`.
 - `Camera`: position, orientation, focal length, sensor size, aperture,
   focus distance, shutter, ISO / EV compensation.
 
@@ -442,6 +459,11 @@ normal) and scenecolor. Clusters, fog and the ray-traced views are drawn into
 - `Post.farExposureOffset/Start/End` adds stops by linear depth after
   exposure (Shulman's double exposure). Per-camera exposure tweaks like this
   come from `SceneProvider.look(forCamera:)`.
+- Flat glass reflects the city as sharp mirrored points instead of the
+  panorama: `ForwardReflectionsPass` writes `mirrorMask`, and
+  `DistantLightsPass` draws each light a second time across each mirror plane.
+  Water and curved or rough glass keep the panorama. Reflections of
+  reflections (light bouncing between two panes) are left out.
 - TLAS instance masks: `NF_RT_MASK_OPAQUE` (0x01), `NF_RT_MASK_GLASS` (0x02),
   `NF_RT_MASK_WATER` (0x04). The trace helpers default to `NF_RT_MASK_ALL`.
 - `InstanceFlags.rayTracingOnly` (additive): the Stahl hillside is traced as a

@@ -98,6 +98,8 @@ public final class DistantLightsPass: RenderPass {
         public var sceneLights = 0
         /// Lights that got a diffraction star (may exceed the star capacity; the rest are not drawn).
         public var stars = 0
+        /// Lights kept for the mirror planes (summed over planes; most are then hidden by the mirror mask).
+        public var mirrorLights = 0
     }
     public private(set) var statistics = Statistics()
 
@@ -105,6 +107,7 @@ public final class DistantLightsPass: RenderPass {
     private let cull: ComputeKernel
     private let haloBlur: ComputeKernel
     private let viewPipeline: MTLRenderPipelineState
+    private let mirrorPipeline: MTLRenderPipelineState
     private let starPipeline: MTLRenderPipelineState
     /// The stars appended by `dl_view_vertex` this frame (`DLStar`, 32 bytes each).
     private let starBuffer: MTLBuffer
@@ -119,6 +122,12 @@ public final class DistantLightsPass: RenderPass {
     private var panoramaTileInfo: MTLBuffer?
     private var viewWork: MTLBuffer?
     private var panoramaWork: MTLBuffer?
+    /// Mirror lists: one row of tile info per mirror plane, and one chunk list for all planes.
+    private var mirrorTileInfo: MTLBuffer?
+    private var mirrorWork: MTLBuffer?
+    private var mirrorWorkCapacity = 0
+    /// This frame's mirror planes (`DLMirrors`), set by `prepare`; count 0 = no mirrored draw.
+    private var mirrors = DLMirrors()
 
     static let directKey: TextureKey = "distantLights.direct"
     static let haloKey: TextureKey = "distantLights.halo"
@@ -151,6 +160,7 @@ public final class DistantLightsPass: RenderPass {
                 topology: .point, label: "DistantLights.\(vertex)"))
         }
         viewPipeline = try points("dl_view_vertex", "dl_point_fragment")
+        mirrorPipeline = try points("dl_mirror_vertex", "dl_point_fragment")
         starPipeline = try context.shaders.renderPipeline(RenderPipelineDescription(
             file: file, vertex: "dl_star_vertex", fragment: "dl_star_fragment", colorFormats: [.rgba16Float],
             blending: [.additive], topology: .triangle, label: "DistantLights.stars"))
@@ -160,8 +170,8 @@ public final class DistantLightsPass: RenderPass {
         panoramaPipeline = try points("dl_panorama_vertex", "dl_panorama_fragment")
         composite = try FullscreenPass(context, file: file, fragment: "dl_composite", blending: [.opaque],
                                        prewarm: [.rgba16Float])
-        // Shared so `statistics` can read a recent frame's counts on the CPU.
-        args = try context.makeBuffer(length: 16 * 4, label: "DistantLights.args", options: .storageModeShared)
+        // Shared so `statistics` can read a recent frame's counts on the CPU. Layout: DL_ARG_* in DistantLights.metal.
+        args = try context.makeBuffer(length: 24 * 4, label: "DistantLights.args", options: .storageModeShared)
     }
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
@@ -185,6 +195,14 @@ public final class DistantLightsPass: RenderPass {
         panoramaTileInfo = try context.makeBuffer(length: tileCapacity * 16, label: "DistantLights.panoramaTileInfo", options: .storageModePrivate)
         viewWork = try context.makeBuffer(length: workCapacity * 8, label: "DistantLights.viewWork", options: .storageModePrivate)
         panoramaWork = try context.makeBuffer(length: workCapacity * 8, label: "DistantLights.panoramaWork", options: .storageModePrivate)
+        // Mirrors list single lights (not chunks): at most every light in every plane, capped at 1 M
+        // entries (8 MB). Thinning keeps the real count far below that (about 130 k on the interior view).
+        let planes = PlanarMirrors.maxPlanes
+        mirrorWorkCapacity = min(max(lights, 1) * planes, 1 << 20)
+        mirrorTileInfo = try context.makeBuffer(length: tileCapacity * planes * 16, label: "DistantLights.mirrorTileInfo",
+                                                options: .storageModePrivate)
+        mirrorWork = try context.makeBuffer(length: mirrorWorkCapacity * 8, label: "DistantLights.mirrorWork",
+                                            options: .storageModePrivate)
     }
 
     /// Frame index whose cull and panorama are done (by `DistantLightsPanoramaPass` or by `execute`).
@@ -220,11 +238,19 @@ public final class DistantLightsPass: RenderPass {
         let tiles = scene.distantLightTiles.count
         guard settings.enabled, tiles > 0 else { return try clearPanorama(frame: frame) }
         try ensureCapacity(context: frame.context, tiles: tiles, lights: scene.distantLightCount)
-        guard let viewTileInfo, let panoramaTileInfo, let viewWork, let panoramaWork else { return }
-        let words = args.contents().bindMemory(to: UInt32.self, capacity: 16)
+        guard let viewTileInfo, let panoramaTileInfo, let viewWork, let panoramaWork,
+              let mirrorTileInfo, let mirrorWork else { return }
+        let words = args.contents().bindMemory(to: UInt32.self, capacity: 24)
         statistics = Statistics(viewLights: Int(words[8]), panoramaLights: Int(words[9]),
                                 viewLightSlots: Int(words[1]) * Self.chunk, panoramaLightSlots: Int(words[5]) * Self.chunk,
-                                tiles: tiles, sceneLights: scene.distantLightCount, stars: Int(words[13]))
+                                tiles: tiles, sceneLights: scene.distantLightCount, stars: Int(words[13]),
+                                mirrorLights: Int(words[10]))
+        // Mirror planes: only when ForwardReflectionsPass writes the mirror mask this frame.
+        mirrors = ForwardReflectionsPass.hasMirrorMask(frame) && frame.resources.textureIfPresent(.mirrorMask) != nil
+            && tiles < (1 << 24)
+            ? Self.makeMirrors(frame.visibility.planarMirrors, camera: frame.camera.position,
+                               viewProjection: frame.uniforms.viewProjNoJitter, density: frame.settings.distantLights.mirrorDensity)
+            : DLMirrors()
 
         // Panorama schedule: nothing, the whole panorama now, or the next slice of a rebuild.
         enum PanoramaWork { case none, full, slice(Int) }
@@ -253,6 +279,7 @@ public final class DistantLightsPass: RenderPass {
         let halo = r.texture(Self.haloKey)
         var p = Self.makeParams(frame: frame, settings: settings, tileCount: tiles, workCapacity: workCapacity,
                                 halo: SIMD2(halo.width, halo.height))
+        p.counts.w = UInt32(mirrorWorkCapacity)
         p.panoCamera = SIMD4(pano.buildCamera, 0)
         switch work {
         case .none: p.panorama.w = 0
@@ -272,6 +299,9 @@ public final class DistantLightsPass: RenderPass {
         enc.setBuffer(panoramaWork, offset: 0, index: NFBufferIndex.pass + 4)
         enc.setBuffer(panoramaTileInfo, offset: 0, index: NFBufferIndex.pass + 5)
         enc.setValue(AtmosphereModel.params(frame: frame), index: NFBufferIndex.pass + 6)
+        enc.setValue(mirrors, index: NFBufferIndex.pass + 7)
+        enc.setBuffer(mirrorWork, offset: 0, index: NFBufferIndex.pass + 8)
+        enc.setBuffer(mirrorTileInfo, offset: 0, index: NFBufferIndex.pass + 9)
         cull.encode(enc, width: tiles)
         enc.endEncoding()
 
@@ -317,9 +347,13 @@ public final class DistantLightsPass: RenderPass {
 
         // 2. Points into the pass's own target (rgb = radiance, a = aureole luminance). The vertex stage
         //    also lists the lights bright enough for a diffraction star, which are drawn next.
+        //    The lights seen in flat glass are drawn in the same render pass (one load and store of `direct`).
         let direct = r.texture(Self.directKey)
-        try drawPoints(frame, pipeline: viewPipeline, target: direct, load: .clear, params: p,
-                       work: viewWork, tileInfo: viewTileInfo, argsOffset: 0, label: "view")
+        var draws = [PointDraw(pipeline: viewPipeline, work: viewWork, tileInfo: viewTileInfo, argsOffset: 0)]
+        if mirrors.count.x > 0, let mirrorWork, let mirrorTileInfo {
+            draws.append(PointDraw(pipeline: mirrorPipeline, work: mirrorWork, tileInfo: mirrorTileInfo, argsOffset: 16 * 4))
+        }
+        try drawPoints(frame, draws: draws, target: direct, load: .clear, params: p, label: "view")
         if p.star.w > 0 {
             let rp = MTLRenderPassDescriptor()
             rp.colorAttachments[0].texture = direct
@@ -370,25 +404,32 @@ public final class DistantLightsPass: RenderPass {
         }
     }
 
+    /// One indirect point draw: its pipeline, chunk list, tile info, and where its arguments are in `args`.
+    private struct PointDraw {
+        var pipeline: MTLRenderPipelineState
+        var work: MTLBuffer
+        var tileInfo: MTLBuffer
+        var argsOffset: Int
+    }
+
     private func drawPoints(_ frame: FrameContext, pipeline: MTLRenderPipelineState, target: MTLTexture, load: MTLLoadAction,
                             params: DLParams, work: MTLBuffer, tileInfo: MTLBuffer, argsOffset: Int, label: String) throws {
+        try drawPoints(frame, draws: [PointDraw(pipeline: pipeline, work: work, tileInfo: tileInfo, argsOffset: argsOffset)],
+                       target: target, load: load, params: params, label: label)
+    }
+
+    /// Several point draws into `target`, in one render pass.
+    private func drawPoints(_ frame: FrameContext, draws: [PointDraw], target: MTLTexture, load: MTLLoadAction,
+                            params: DLParams, label: String) throws {
         let rp = MTLRenderPassDescriptor()
         rp.colorAttachments[0].texture = target
         rp.colorAttachments[0].loadAction = load
         rp.colorAttachments[0].storeAction = .store
         rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         let enc = try frame.makeRenderEncoder(rp, label)
-        enc.setRenderPipelineState(pipeline)
         frame.bindCommon(enc)
         enc.setVertexValue(params, index: NFBufferIndex.pass)
-        enc.setVertexBuffer(work, offset: 0, index: NFBufferIndex.pass + 1)
-        enc.setVertexBuffer(tileInfo, offset: 0, index: NFBufferIndex.pass + 2)
         let r = frame.resources
-        if pipeline === viewPipeline {
-            enc.setVertexBuffer(args, offset: 0, index: NFBufferIndex.pass + 3)
-            enc.setVertexBuffer(starBuffer, offset: 0, index: NFBufferIndex.pass + 4)
-            enc.setVertexBuffer(r.buffer(.exposure), offset: 0, index: NFBufferIndex.pass + 5)
-        }
         enc.setVertexTextures([r.texture(.depth), r.texture(.fogVolume), r.texture(.fogFarScatter),
                                r.texture(.fogFarTransmittance)], range: 0..<4)
         // The front-most glass at each pixel (ForwardReflections' pre-pass): lights behind a pane
@@ -397,7 +438,21 @@ public final class DistantLightsPass: RenderPass {
            let frontDepth = r.textureIfPresent(ForwardReflectionsPass.frontDepthKey) {
             enc.setVertexTextures([front, frontDepth], range: 4..<6)
         }
-        enc.drawPrimitives(type: .point, indirectBuffer: args, indirectBufferOffset: argsOffset)
+        for draw in draws {
+            enc.setRenderPipelineState(draw.pipeline)
+            enc.setVertexBuffer(draw.work, offset: 0, index: NFBufferIndex.pass + 1)
+            enc.setVertexBuffer(draw.tileInfo, offset: 0, index: NFBufferIndex.pass + 2)
+            if draw.pipeline === viewPipeline || draw.pipeline === mirrorPipeline {
+                enc.setVertexBuffer(args, offset: 0, index: NFBufferIndex.pass + 3)
+                enc.setVertexBuffer(starBuffer, offset: 0, index: NFBufferIndex.pass + 4)
+                enc.setVertexBuffer(r.buffer(.exposure), offset: 0, index: NFBufferIndex.pass + 5)
+            }
+            if draw.pipeline === mirrorPipeline, let mask = r.textureIfPresent(.mirrorMask) {
+                enc.setVertexValue(mirrors, index: NFBufferIndex.pass + 6)
+                enc.setVertexTexture(mask, index: 6)
+            }
+            enc.drawPrimitives(type: .point, indirectBuffer: args, indirectBufferOffset: draw.argsOffset)
+        }
         enc.endEncoding()
     }
 
@@ -461,6 +516,30 @@ public final class DistantLightsPass: RenderPass {
         return p
     }
 
+    /// The mirror planes in the layout of `DLMirrors`: for each plane, the camera mirrored across it and the
+    /// culling planes of the lights it can show (the frustum of the plane's screen rectangle carried across the
+    /// mirror, then the mirror plane itself: only lights on the camera's side are reflected).
+    static func makeMirrors(_ selections: [PlanarMirrors.Selection], camera: SIMD3<Float>,
+                            viewProjection: simd_float4x4, density: Float = 0.25) -> DLMirrors {
+        var out = DLMirrors()
+        let chosen = selections.prefix(PlanarMirrors.maxPlanes)
+        out.count = SIMD4(UInt32(chosen.count), max(density, 0).bitPattern, 0, 0)
+        withUnsafeMutableBytes(of: &out.mirrors) { raw in
+            let mirrors = raw.bindMemory(to: DLMirror.self)
+            for (i, s) in chosen.enumerated() {
+                var m = DLMirror()
+                m.plane = s.plane
+                m.camera = SIMD4(PlanarMirrors.reflect(camera, across: s.plane), Float(s.id))
+                let sub = PlanarMirrors.frustumPlanes(viewProjection: viewProjection, ndcRect: s.ndcRect)
+                    .map { PlanarMirrors.reflectPlane($0, across: s.plane) }
+                m.frustum0 = sub[0]; m.frustum1 = sub[1]; m.frustum2 = sub[2]; m.frustum3 = sub[3]; m.frustum4 = sub[4]
+                m.frustum5 = s.plane
+                mirrors[i] = m
+            }
+        }
+        return out
+    }
+
     /// Radiance after exposure at which a spike has faded out of sight (the star's drawn length).
     static let starFadeRadiance: Float = 0.012
     /// Most stars drawn in one frame.
@@ -515,6 +594,20 @@ struct DLParams {
     var star = SIMD4<Float>()
     var starColor = SIMD4<Float>()
     var starLimits = SIMD4<Float>()
+}
+
+/// `DLMirror` in DistantLights.metal (128 bytes).
+struct DLMirror {
+    var plane = SIMD4<Float>()
+    var camera = SIMD4<Float>()
+    var frustum0 = SIMD4<Float>(), frustum1 = SIMD4<Float>(), frustum2 = SIMD4<Float>()
+    var frustum3 = SIMD4<Float>(), frustum4 = SIMD4<Float>(), frustum5 = SIMD4<Float>()
+}
+
+/// `DLMirrors` in DistantLights.metal (16 + 4 × 128 = 528 bytes).
+struct DLMirrors {
+    var count = SIMD4<UInt32>()
+    var mirrors = (DLMirror(), DLMirror(), DLMirror(), DLMirror())
 }
 
 /// The energy and thinning maths of DistantLights.metal, on the CPU (for tests and tools).

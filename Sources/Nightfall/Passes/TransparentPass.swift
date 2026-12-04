@@ -26,7 +26,7 @@ import Metal
 ///
 /// Inputs:  transparent draws, sceneColor, depth, lightingResources, fogVolume,
 ///          skyViewLUT, distantLightsPanorama, fw.frontDepth, fw.reflAccum,
-///          fw.reflGuide (ForwardReflectionsPass).
+///          fw.reflGuide, fw.mirrorRaw (ForwardReflectionsPass).
 /// Outputs: sceneColor (blended), velocity (blended).
 public final class TransparentPass: RenderPass {
     public let name = "Transparent"
@@ -95,6 +95,10 @@ public final class TransparentPass: RenderPass {
         p.misc = SIMD4(Float(frame.frameIndex % 1024), Float(copy.mipmapLevelCount - 1),
                        DistantLightMath.pixelAngle(tanHalfFovY: u.tanHalfFovY, renderHeight: Float(frame.renderSize.y)),
                        ForwardReflectionsPass.isActive(frame) ? 1 : 0)
+        // x: 1 when ForwardReflectionsPass wrote this frame's mirror mask. Glass in a mirror plane then leaves
+        // the city lights out of its reflection: DistantLightsPass draws them there as mirrored points.
+        let mirrors = ForwardReflectionsPass.hasMirrorMask(frame)
+        p.settings = SIMD4(mirrors ? 1 : 0, PlanarMirrors.maxRoughness + 0.005, 0, 0)
 
         // Colour.
         let rp = MTLRenderPassDescriptor()
@@ -113,7 +117,8 @@ public final class TransparentPass: RenderPass {
         enc.setFragmentTextures([copy, r.texture(.skyViewLUT), r.texture(.distantLightsPanorama), r.texture(.fogVolume),
                                  r.texture(.fogFarScatter), r.texture(.fogFarTransmittance),
                                  r.texture(ForwardReflectionsPass.frontDepthKey), r.texture(ForwardReflectionsPass.accumKey),
-                                 r.texture(ForwardReflectionsPass.guideKey)], startingAt: 0)
+                                 r.texture(ForwardReflectionsPass.guideKey), r.texture(ForwardReflectionsPass.mirrorRawKey)],
+                                startingAt: 0)
         Self.drawItems(items, encoder: enc, scene: frame.scene)
         enc.endEncoding()
 

@@ -308,6 +308,15 @@ public struct RenderSettings: Equatable, Sendable {
         /// Also splat the lights into a small panorama around the camera, used by water and glass for reflections
         /// that leave the screen (`distantLightsPanorama`).
         public var panorama = true
+        /// Draw the lights a second time, mirrored, in flat glass (`Scene.planarMirrors`): exact sharp points
+        /// instead of the panorama on panes that lie in one of the chosen planes.
+        public var mirrors = true
+        /// Most mirror planes used per frame (the ones covering most of the screen), at most
+        /// `PlanarMirrors.maxPlanes`. Glass in other planes keeps the panorama.
+        public var maxMirrorPlanes = 4
+        /// Density of the mirrored lights relative to `maxLightsPerPixel`. A reflection is 5–10 % as bright
+        /// as the view, so fewer, brighter lights (the same total light) look the same and cost less.
+        public var mirrorDensity: Float = 0.25
     }
 
     /// WaterPass.
@@ -457,6 +466,7 @@ public struct RenderSettings: Equatable, Sendable {
             s.upscaling.renderScale = 0.5
             s.distantLights.maxLightsPerPixel = 1
             s.distantLights.panorama = false
+            s.distantLights.mirrors = false
             s.water.reflectionSteps = 24
             s.water.rayTracedReflections = false
             s.transparents.reflectionSteps = 20
@@ -501,6 +511,7 @@ public struct RenderSettings: Equatable, Sendable {
             s.gi.ignoreLightFlicker = false
             s.shadows.halfResolutionVisibility = false
             s.upscaling.renderScale = 1
+            s.distantLights.mirrorDensity = 1
         }
         // Real-time tiers: dynamic resolution between the preset's scale (the
         // most it renders) and a floor; film renders every frame at one scale.
