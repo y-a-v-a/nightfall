@@ -418,7 +418,10 @@ Each header has one owner. Others include it but ask the owner for changes.
   extruded profiles; uvs are in metres.
 - `Material`: base colour, metallic, roughness, emissive (nits), normal /
   ORM / emissive textures, shading model, alpha mode, transmission tint,
-  optional procedural-window parameters for buildings.
+  optional procedural-window parameters for buildings. The G-buffer
+  averages the window pattern over each pixel (four samples) once a window
+  cell is no bigger than a few pixels, so far buildings do not blink as
+  the jitter moves the sample. Ray hits take one sample.
 - `Instance`: mesh, material overrides, transform, flags (casts shadow, in
   ray-tracing scene, static, visible). `InstanceFlags.rayTracingOnly` is a
   stand-in only rays see (not rasterised, no shadow maps), for coarse proxies

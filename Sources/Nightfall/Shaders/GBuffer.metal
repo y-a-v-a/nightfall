@@ -56,7 +56,7 @@ fragment GBufferOut gbuffer_fragment(GBufferVaryings in [[stage_in]],
                                      constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
                                      constant NFDrawData& draw [[buffer(NFBufferIndexPass)]]) {
     NFMaterial m = scene.materials[draw.materialIndex];
-    NFSurface s = nf_eval_material(scene, m, in.uv, in.color, -1.0f);
+    NFSurface s = nf_eval_material(scene, m, in.uv, in.color, -1.0f, dfdx(in.uv), dfdy(in.uv));
     if (m.alphaMode == NFAlphaModeMask && s.opacity < m.alphaCutoff) discard_fragment();
 
     float3 n = normalize(in.normal);

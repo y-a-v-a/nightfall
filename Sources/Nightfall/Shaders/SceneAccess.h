@@ -118,9 +118,38 @@ inline float3 nf_procedural_windows(NFMaterial m, float2 uv, thread float3& albe
     return color * (brightness * shape / 0.563f);
 }
 
+// The procedural windows averaged over one pixel. `uvDx` / `uvDy` are the uv steps to the
+// next pixel (screen derivatives). Where a window cell covers fewer than about four pixels,
+// four samples spread over the pixel (rotated grid) are averaged. A single sample per pixel
+// made far windows blink on and off from frame to frame as the jittered sample moved across
+// their edges, and the distant city's buildings shimmered while the camera moved. The
+// windows stay sharp dots; the pattern's mean brightness does not change.
+inline float3 nf_procedural_windows_filtered(NFMaterial m, float2 uv, float2 uvDx, float2 uvDy,
+                                             thread float3& albedo, thread float& roughness) {
+    float2 cx = uvDx * m.windowParams.xy, cy = uvDy * m.windowParams.xy;
+    float cellsPerPixel = sqrt(length(cx) * length(cy));
+    if (cellsPerPixel < 0.25f) return nf_procedural_windows(m, uv, albedo, roughness);
+    const float2 offsets[4] = { float2(-0.125f, -0.375f), float2(0.375f, -0.125f), float2(0.125f, 0.375f), float2(-0.375f, 0.125f) };
+    float3 e = 0.0f, a = 0.0f;
+    float r = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        float3 ai = albedo;
+        float ri = roughness;
+        e += nf_procedural_windows(m, uv + offsets[i].x * uvDx + offsets[i].y * uvDy, ai, ri);
+        a += ai; r += ri;
+    }
+    albedo = a * 0.25f;
+    roughness = r * 0.25f;
+    return e * 0.25f;
+}
+
 // Evaluates a material. `vertexColor` multiplies base colour. Pass lod < 0 to
 // use hardware derivatives (raster); ray-tracing callers pass an explicit lod.
-inline NFSurface nf_eval_material(constant NFSceneResources& scene, NFMaterial m, float2 uv, float4 vertexColor, float lod) {
+// `uvDx` / `uvDy`: the uv steps to the next pixel, from a fragment function's
+// screen derivatives; they let the procedural windows average over the pixel.
+// Zero (ray hits) samples the windows once.
+inline NFSurface nf_eval_material(constant NFSceneResources& scene, NFMaterial m, float2 uv, float4 vertexColor, float lod,
+                                  float2 uvDx = float2(0.0f), float2 uvDy = float2(0.0f)) {
     NFSurface s;
     float4 base = m.baseColor * vertexColor;
     float4 orm = float4(1.0f);
@@ -147,7 +176,7 @@ inline NFSurface nf_eval_material(constant NFSceneResources& scene, NFMaterial m
     s.tangentNormal = normalize(float3(txy, sqrt(saturate(1.0f - dot(txy, txy)))));
     s.shadingModel = m.shadingModel;
     if ((m.flags & NFMaterialFlagProceduralWindows) != 0u) {
-        s.emissive += nf_procedural_windows(m, uv, s.albedo, s.roughness);
+        s.emissive += nf_procedural_windows_filtered(m, uv, uvDx, uvDy, s.albedo, s.roughness);
     }
     return s;
 }
