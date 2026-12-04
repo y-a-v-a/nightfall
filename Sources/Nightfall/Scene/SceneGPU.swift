@@ -193,7 +193,14 @@ public final class SceneGPU {
             if mask & NFConstants.rtMaskCutout != 0 { return NFConstants.rtMaskCutout }
             return mask == 0 ? NFConstants.rtMaskOpaque : mask
         }
+        let rayMasks = instanceRayMasks
         instanceOpacityOptions = scene.instances.indices.map { i in
+            // Cutout instances: every triangle is a candidate, classified by its
+            // resolved material (RayTracing.h, nf_rt_classify_candidate). The
+            // mesh's acceleration structure may mark a submesh opaque that an
+            // override made a cutout; the traversal would then commit it
+            // without the alpha test.
+            if rayMasks[i] == NFConstants.rtMaskCutout { return .nonOpaque }
             let lod0 = meshes[scene.instances[i].mesh.index].lods[0]
             var mismatch = false, allOpaque = true, allClear = true
             for k in 0..<lod0.submeshCount where submeshes[lod0.firstSubmesh + k].indexCount > 0 {

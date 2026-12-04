@@ -45,6 +45,15 @@ final class RayCutoutTests: XCTestCase {
                         submeshes: [Submesh(indexStart: 0, indexCount: roofQuad.indices.count, material: roof),
                                     Submesh(indexStart: roofQuad.indices.count, indexCount: holeQuad.indices.count, material: holeID)])
         scene.addInstance(of: scene.add(mesh), transform: simd_float4x4(translation: SIMD3(3, 1, 0)))
+        // The same two quads, both opaque in the mesh, at x = -3. The instance
+        // overrides the lower quad with the transparent cutout material, so the
+        // mesh's acceleration structure marks that quad opaque but the ray must
+        // still alpha-test it.
+        let plain = Mesh(name: "plainMixed", vertices: mesh.vertices, indices: mesh.indices,
+                         submeshes: [Submesh(indexStart: 0, indexCount: roofQuad.indices.count, material: roof),
+                                     Submesh(indexStart: roofQuad.indices.count, indexCount: holeQuad.indices.count, material: roof)])
+        scene.addInstance(of: scene.add(plain), transform: simd_float4x4(translation: SIMD3(-3, 1, 0)),
+                          materials: [roof, holeID])
         return scene
     }
 
@@ -60,6 +69,9 @@ final class RayCutoutTests: XCTestCase {
             (SIMD3(3.2, 2, 0.2), down, 10),    // 4: onto the opaque roof of the mixed mesh
             (SIMD3(3.2, 1.2, 0.2), down, 10),  // 5: under the roof, through the hole quad
             (SIMD3(6, 2, 0), down, 10),        // 6: open ground (the plain opaque path)
+            (SIMD3(-2.8, 2, 0.2), down, 10),   // 7: onto the opaque roof of the overridden mesh
+            (SIMD3(-2.8, 1.2, 0.2), down, 10), // 8: under it, through the quad overridden to a cutout
+            (SIMD3(-2.8, 1.2, 0.2), down, 1.1),// 9: shadow ray from there, ending just above the ground
         ])
     }
 
@@ -81,6 +93,13 @@ final class RayCutoutTests: XCTestCase {
         XCTAssertTrue(near(r[5].x, 1.2) && near(r[5].z, 1.2), "hole quad of the mixed mesh: \(r[5])")
         // Plain opaque geometry is unchanged.
         XCTAssertTrue(near(r[6].x, 2) && near(r[6].z, 2) , "open ground: \(r[6])")
+        // A material override that turns one of two opaque submeshes into a cutout:
+        // the roof is still hit, the overridden quad is alpha-tested (fully transparent).
+        XCTAssertTrue(near(r[7].x, 0.5) && near(r[7].z, 0.5), "roof of the overridden mesh: \(r[7])")
+        XCTAssertTrue(near(r[8].x, 1.2), "nf_trace_closest through the overridden quad: \(r[8])")
+        XCTAssertTrue(near(r[8].z, 1.2), "rt_trace_opaque through the overridden quad: \(r[8])")
+        XCTAssertEqual(r[9].y, 0, "nf_trace_occluded through the overridden quad: \(r[9])")
+        XCTAssertEqual(r[9].w, 0, "rt_occluded through the overridden quad: \(r[9])")
     }
 
     /// The same scene with the leaf opaque: it blocks everywhere (the

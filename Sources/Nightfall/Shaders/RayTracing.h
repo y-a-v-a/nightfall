@@ -72,9 +72,11 @@ inline uint nf_rt_classify_candidate(constant NFSceneResources& scene, uint inst
     return alpha >= m.alphaCutoff ? NF_RT_CANDIDATE_SOLID : NF_RT_CANDIDATE_REJECT;
 }
 
-// Closest hit among the cutout instances only, in (tMin, tMax): opaque
-// submeshes are committed by the traversal itself, alpha-tested ones only
-// where their alpha passes. Glass submeshes count as hits when
+// Closest hit among the cutout instances only, in (tMin, tMax). Cutout
+// instances are non-opaque as a whole (SceneGPU.instanceOpacityOptions), so
+// every triangle comes here as a candidate and is classified by its resolved
+// material: opaque submeshes always commit, alpha-tested ones only where
+// their alpha passes. Glass submeshes count as hits when
 // `glassIsSolid`, otherwise rays pass through them. Returns false when
 // nothing is hit before tMax; `r` is left alone then.
 inline bool nf_trace_cutouts_closest(constant NFSceneResources& scene, float3 origin, float3 direction, float tMin, float tMax,
