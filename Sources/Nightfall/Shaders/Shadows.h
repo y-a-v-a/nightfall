@@ -86,7 +86,13 @@ constant float2 nf_vogel16[16] = {
     float2(-0.764746f, -0.443186f), float2(0.897134f, -0.197232f), float2(-0.547507f, 0.778772f), float2(-0.126487f, -0.976090f),
 };
 
-// The same spiral with 8 points (blocker search, narrow penumbrae).
+// The same spiral with 4 points (blocker search and filter; the pattern turns
+// every frame and the temporal resolve averages it).
+constant float2 nf_vogel4[4] = {
+    float2(0.353553f, 0.000000f), float2(-0.451544f, 0.413649f), float2(0.069174f, -0.787539f), float2(0.569057f, 0.742403f),
+};
+
+// The same spiral with 8 points.
 constant float2 nf_vogel8[8] = {
     float2(0.250000f, 0.000000f), float2(-0.319290f, 0.292500f), float2(0.048910f, -0.556900f), float2(0.402700f, 0.524700f),
     float2(-0.739500f, -0.130900f), float2(0.699700f, -0.445000f), float2(-0.234000f, 0.870500f), float2(-0.445400f, -0.859700f),
@@ -152,6 +158,12 @@ inline NFCascadeProjection nf_cascade_project(constant NFShadowData& data, uint 
 
 // PCSS for an orthographic map. Returns opaque visibility and the filter
 // radius it used (uv), which the tint lookup reuses.
+//
+// Cost control: the blocker search is 4 gathers (16 texels). It returns
+// early when no texel blocks (fully lit) or every texel blocks (fully
+// shadowed: the whole search disc is behind a caster, so the filter disc,
+// which is never larger, is too). Otherwise 4 filter taps; the temporal
+// resolve averages the rotating pattern over frames.
 template <typename DepthArray>
 inline float nf_cascade_filter(DepthArray map, uint layer, NFCascadeProjection p, float tanLight, float NdotL,
                                float constantBiasMetres, bool pcss, float noise, thread float& radiusOut) {
@@ -163,8 +175,8 @@ inline float nf_cascade_filter(DepthArray map, uint layer, NFCascadeProjection p
         float searchUV = max(NF_SHADOW_MOON_SEARCH_METRES * tanLight * p.uvPerMetre, 2.0f * texel);
         float searchBias = (constantBiasMetres + searchUV / p.uvPerMetre * min(tanN, 4.0f)) * p.depthPerMetre;
         float blockerSum = 0.0f, blockerCount = 0.0f;
-        for (uint i = 0; i < 8u; ++i) {
-            float2 o = rot * nf_vogel8[i] * searchUV;
+        for (uint i = 0; i < 4u; ++i) {
+            float2 o = rot * nf_vogel4[i] * searchUV;
             float4 g = map.gather(nf_shadow_point, p.uv + o, layer);
             float4 isBlocker = select(float4(0.0f), float4(1.0f), g > p.depth + searchBias);
             blockerSum += dot(g, isBlocker);
@@ -177,26 +189,29 @@ inline float nf_cascade_filter(DepthArray map, uint layer, NFCascadeProjection p
         float blocker = blockerSum / blockerCount;
         float distMetres = max(blocker - p.depth, 0.0f) / p.depthPerMetre;
         radiusUV = clamp(distMetres * tanLight * p.uvPerMetre, 1.0f * texel, searchUV);
+        if (blockerCount == 16.0f) {
+            radiusOut = radiusUV;
+            return 0.0f;   // every texel around blocks: fully shadowed
+        }
     }
     radiusOut = radiusUV;
     float bias = (constantBiasMetres + radiusUV / p.uvPerMetre * min(tanN, 4.0f)) * p.depthPerMetre;
     float ref = p.depth + bias;
     float sum = 0.0f;
-    // Narrow penumbra: 8 bilinear taps are enough; wide: 16.
+    // Narrow penumbra: 4 bilinear taps; wide: 4 gathers (16 texels).
     if (radiusUV <= 2.0f * texel) {
-        for (uint i = 0; i < 8u; ++i) {
-            float2 o = rot * nf_vogel8[i] * radiusUV;
+        for (uint i = 0; i < 4u; ++i) {
+            float2 o = rot * nf_vogel4[i] * radiusUV;
             sum += map.sample_compare(nf_shadow_compare, p.uv + o, layer, ref, level(0));
         }
-        return sum * (1.0f / 8.0f);
+        return sum * 0.25f;
     }
-    // Wide: 8 gathers, each comparing 4 texels (32 in all).
-    for (uint i = 0; i < 8u; ++i) {
-        float2 o = rot * nf_vogel8[i] * radiusUV;
+    for (uint i = 0; i < 4u; ++i) {
+        float2 o = rot * nf_vogel4[i] * radiusUV;
         float4 g = map.gather_compare(nf_shadow_compare, p.uv + o, layer, ref);
         sum += g.x + g.y + g.z + g.w;
     }
-    return sum * (1.0f / 32.0f);
+    return sum * (1.0f / 16.0f);
 }
 
 // Tint of translucent casters between P and the moon (4 taps over `radiusUV`).
@@ -282,18 +297,14 @@ template <typename DepthArray>
 inline float nf_moon_opaque_visibility(DepthArray cascades, constant NFShadowData& data, NFMoonLookup m, bool pcss,
                                        float3 P, float3 N, float noise, thread float& radiusOut) {
     float tanLight = tan(max(data.params.x, 1e-5f));
-    float result = 0.0f;
-    radiusOut = 0.0f;
-    for (uint k = 0; k < 2u; ++k) {
-        uint c = m.cascade + k;
-        float w = k == 0u ? 1.0f - m.blend : m.blend;
-        if (w <= 0.0f || c >= data.cascadeCount) continue;
-        NFCascadeProjection p = nf_cascade_project(data, c, nf_moon_offset_position(data, c, m, P, N));
-        float bias = data.params.y + 0.5f * data.cascadeTexelWorldSize[c];
-        float r;
-        result += w * nf_cascade_filter(cascades, c, p, tanLight, m.NdotL, bias, pcss, noise, r);
-        if (k == 0u) radiusOut = r;
-    }
+    // In the band where two cascades overlap, pick one per pixel at random
+    // (weighted by the blend) instead of filtering both; the temporal
+    // resolve turns that into the blend.
+    uint c = m.cascade;
+    if (m.blend > 0.0f && c + 1u < data.cascadeCount && fract(noise * 13.0f + 0.37f) < m.blend) c += 1u;
+    NFCascadeProjection p = nf_cascade_project(data, c, nf_moon_offset_position(data, c, m, P, N));
+    float bias = data.params.y + 0.5f * data.cascadeTexelWorldSize[c];
+    float result = nf_cascade_filter(cascades, c, p, tanLight, m.NdotL, bias, pcss, noise, radiusOut);
     return mix(result, 1.0f, m.fade);
 }
 
@@ -333,17 +344,19 @@ inline float nf_local_filter(Depth atlas, NFLocalShadow s, NFLocalProjection p, 
     float tanN = sqrt(max(1.0f - NdotL * NdotL, 0.0f)) / max(NdotL, 0.05f);
     float lightSize = s.params.w;                         // emitter half-size (m)
     float constantBias = s.params.y;                      // metres
-    float radiusUV = 1.5f * p.texelUV;
-    if (pcss && lightSize > 0.0f) {
-        // Assume blockers are no nearer the light than a quarter of the
-        // receiver distance. Then a blocker that can shade P lies within
-        // 3 * lightSize metres (measured at P's depth) of P's own texel.
-        float searchUV = clamp(3.0f * lightSize * p.uvPerMetreAtZ, 2.0f * p.texelUV, 0.12f * s.atlasRect.z);
+    float radiusUV = 1.0f * p.texelUV;
+    // Assume blockers are no nearer the light than a quarter of the receiver
+    // distance. Then a blocker that can shade P lies within 3 * lightSize
+    // metres (measured at P's depth) of P's own texel.
+    float searchUV = pcss ? clamp(3.0f * lightSize * p.uvPerMetreAtZ, 0.0f, 0.12f * s.atlasRect.z) : 0.0f;
+    // Small light for this receiver: the penumbra cannot be wider than a
+    // couple of texels, so skip the search and filter narrowly.
+    if (searchUV > 2.5f * p.texelUV) {
         float searchBias = constantBias + searchUV / p.uvPerMetreAtZ * min(tanN, 4.0f);
         float refDepth = p.near / max(p.z - searchBias, 1e-4f);
         float blockerZ = 0.0f, blockerCount = 0.0f;
-        for (uint i = 0; i < 8u; ++i) {
-            float2 uv = clamp(p.uv + rot * nf_vogel8[i] * searchUV, p.tileMin, p.tileMax);
+        for (uint i = 0; i < 4u; ++i) {
+            float2 uv = clamp(p.uv + rot * nf_vogel4[i] * searchUV, p.tileMin, p.tileMax);
             float4 g = atlas.gather(nf_shadow_point, uv);
             float4 isBlocker = select(float4(0.0f), float4(1.0f), g > refDepth);
             float4 zb = p.near / max(g, 1e-7f);
@@ -352,31 +365,34 @@ inline float nf_local_filter(Depth atlas, NFLocalShadow s, NFLocalProjection p, 
         }
         if (blockerCount == 0.0f) {
             radiusOut = 1.0f * p.texelUV;
-            return 1.0f;
+            return 1.0f;   // fully lit
         }
         float zb = blockerZ / blockerCount;
         float penumbraMetres = lightSize * max(p.z - zb, 0.0f) / max(zb, 1e-3f);
         radiusUV = clamp(penumbraMetres * p.uvPerMetreAtZ, 1.0f * p.texelUV, searchUV);
+        if (blockerCount == 16.0f) {
+            radiusOut = radiusUV;
+            return 0.0f;   // fully shadowed
+        }
     }
     radiusOut = radiusUV;
     float biasMetres = constantBias + radiusUV / p.uvPerMetreAtZ * min(tanN, 4.0f);
     float ref = p.near / max(p.z - biasMetres, 1e-4f);
     float sum = 0.0f;
-    // Narrow penumbra: 8 bilinear taps are enough; wide: 16.
+    // Narrow penumbra: 4 bilinear taps; wide: 4 gathers (16 texels).
     if (radiusUV <= 2.0f * p.texelUV) {
-        for (uint i = 0; i < 8u; ++i) {
-            float2 uv = clamp(p.uv + rot * nf_vogel8[i] * radiusUV, p.tileMin, p.tileMax);
+        for (uint i = 0; i < 4u; ++i) {
+            float2 uv = clamp(p.uv + rot * nf_vogel4[i] * radiusUV, p.tileMin, p.tileMax);
             sum += atlas.sample_compare(nf_shadow_compare, uv, ref, level(0));
         }
-        return sum * (1.0f / 8.0f);
+        return sum * 0.25f;
     }
-    // Wide: 8 gathers, each comparing 4 texels (32 in all).
-    for (uint i = 0; i < 8u; ++i) {
-        float2 uv = clamp(p.uv + rot * nf_vogel8[i] * radiusUV, p.tileMin, p.tileMax);
+    for (uint i = 0; i < 4u; ++i) {
+        float2 uv = clamp(p.uv + rot * nf_vogel4[i] * radiusUV, p.tileMin, p.tileMax);
         float4 g = atlas.gather_compare(nf_shadow_compare, uv, ref);
         sum += g.x + g.y + g.z + g.w;
     }
-    return sum * (1.0f / 32.0f);
+    return sum * (1.0f / 16.0f);
 }
 
 inline float3 nf_local_tint(texture2d<float> tint, depth2d<float> tintDepth, NFLocalShadow s, NFLocalProjection p,
@@ -441,6 +457,69 @@ inline float3 nf_area_light_visibility(constant NFLightingResources& R, NFAreaLi
     float vis = nf_local_filter(R.shadowAtlas, s, p, NdotL, (R.flags & NFLightingFlagPCSS) != 0u, noise, radius);
     if (vis <= 0.0f || (R.flags & NFLightingFlagTranslucency) == 0u) return float3(vis);
     return vis * nf_local_tint(R.atlasTint, R.atlasTintDepth, s, p, radius, NdotL, noise);
+}
+
+// MARK: - Split visibility (opaque part and glass tint apart)
+//
+// DeferredLightingPass computes the opaque part in its own small kernel and
+// stores it, then multiplies in the tint while lighting. The two together
+// give the same answer as nf_moon_visibility / nf_area_light_visibility.
+
+// Moon, casters that block light only.
+inline float nf_moon_opaque_visibility_at(constant NFLightingResources& R, float3 P, float3 N, float linearDepth, float noise) {
+    if ((R.flags & NFLightingFlagShadows) == 0u) return 1.0f;
+    constant NFShadowData& data = *R.shadowData;
+    NFMoonLookup m = nf_moon_lookup(data, P, N, linearDepth);
+    if (m.backFacing) return 0.0f;
+    if (!m.valid) return 1.0f;
+    float radius;
+    return nf_moon_opaque_visibility(R.shadowCascades, data, m, (R.flags & NFLightingFlagPCSS) != 0u, P, N, noise, radius);
+}
+
+// Moon, the colour of glass in between (1 when the scene has no glass).
+inline float3 nf_moon_tint(constant NFLightingResources& R, float3 P, float3 N, float linearDepth, float noise) {
+    if ((R.flags & NFLightingFlagShadows) == 0u || (R.flags & NFLightingFlagTranslucency) == 0u) return float3(1.0f);
+    constant NFShadowData& data = *R.shadowData;
+    NFMoonLookup m = nf_moon_lookup(data, P, N, linearDepth);
+    if (m.backFacing || !m.valid) return float3(1.0f);
+    NFCascadeProjection p = nf_cascade_project(data, m.cascade, nf_moon_offset_position(data, m.cascade, m, P, N));
+    float3 tint = nf_cascade_tint(R.cascadeTint, R.cascadeTintDepth, m.cascade, p, 2.0f / float(R.shadowCascades.get_width()),
+                                  m.NdotL, data.params.y + 0.5f * data.cascadeTexelWorldSize[m.cascade], noise);
+    return mix(tint, float3(1.0f), m.fade);
+}
+
+// Local light, casters that block light only.
+inline float nf_area_light_opaque_visibility(constant NFLightingResources& R, NFAreaLight light, float3 P, float3 N, float noise) {
+    if (light.shadowIndex < 0 || (R.flags & NFLightingFlagShadows) == 0u) return 1.0f;
+    float3 d = P - light.position.xyz;
+    uint face = nf_shadow_face(light, d);
+    if (face == NF_INVALID_INDEX) return 1.0f;
+    NFLocalShadow s = R.localShadows[uint(light.shadowIndex) + face];
+    if (s.atlasRect.z <= 0.0f) return 1.0f;
+    float atlasSize = float(R.shadowAtlas.get_width());
+    bool hasNormal = dot(N, N) > 0.5f;
+    float NdotL = hasNormal ? saturate(dot(N, normalize(-d))) : 1.0f;
+    float3 Po = hasNormal ? nf_local_offset_position(s, P, N, NdotL, atlasSize) : P;
+    NFLocalProjection p = nf_local_project(s, Po, atlasSize);
+    float radius;
+    return nf_local_filter(R.shadowAtlas, s, p, NdotL, (R.flags & NFLightingFlagPCSS) != 0u, noise, radius);
+}
+
+// Local light, the colour of glass in between.
+inline float3 nf_area_light_tint(constant NFLightingResources& R, NFAreaLight light, float3 P, float3 N, float noise) {
+    if (light.shadowIndex < 0 || (R.flags & NFLightingFlagShadows) == 0u || (R.flags & NFLightingFlagTranslucency) == 0u)
+        return float3(1.0f);
+    float3 d = P - light.position.xyz;
+    uint face = nf_shadow_face(light, d);
+    if (face == NF_INVALID_INDEX) return float3(1.0f);
+    NFLocalShadow s = R.localShadows[uint(light.shadowIndex) + face];
+    if (s.atlasRect.z <= 0.0f) return float3(1.0f);
+    float atlasSize = float(R.shadowAtlas.get_width());
+    bool hasNormal = dot(N, N) > 0.5f;
+    float NdotL = hasNormal ? saturate(dot(N, normalize(-d))) : 1.0f;
+    float3 Po = hasNormal ? nf_local_offset_position(s, P, N, NdotL, atlasSize) : P;
+    NFLocalProjection p = nf_local_project(s, Po, atlasSize);
+    return nf_local_tint(R.atlasTint, R.atlasTintDepth, s, p, 2.0f * p.texelUV, NdotL, noise);
 }
 
 // One bilinear comparison tap plus the tint (for fog and other many-sample uses).

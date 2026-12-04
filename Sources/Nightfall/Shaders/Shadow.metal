@@ -4,7 +4,8 @@
 // atlas, reverse-Z, compare `greater`) and translucent casters into the tint
 // maps. Sampling (PCSS) lives in Shadows.h.
 //
-//   shadow_depth_vertex                       opaque casters, depth only
+//   shadow_position_vertex                    opaque casters, depth only (packed positions)
+//   shadow_depth_vertex                       same from the full vertex (kept for other users)
 //   shadow_caster_vertex + shadow_alpha_fragment   alpha-tested casters
 //   shadow_caster_vertex + shadow_tint_fragment    translucent casters: their
 //       transmission tint, multiplied into the tint map (blend: src * dst)
@@ -22,6 +23,15 @@ vertex float4 shadow_depth_vertex(uint vid [[vertex_id]],
     NFVertex v = scene.vertices[vid];
     NFInstance inst = scene.instances[draw.instanceIndex];
     return params.viewProj * (inst.modelMatrix * float4(v.position, 1.0f));
+}
+
+// Cheapest depth-only path: packed float3 positions (ShadowGeometry, same
+// vertex numbering as the scene's vertex buffer) and one combined
+// view-projection * model matrix per draw. No scene or instance fetch.
+vertex float4 shadow_position_vertex(uint vid [[vertex_id]],
+                                     constant float4x4& mvp [[buffer(NFBufferIndexPass)]],
+                                     const device packed_float3* positions [[buffer(NFBufferIndexPass + 2)]]) {
+    return mvp * float4(float3(positions[vid]), 1.0f);
 }
 
 // Clears the current viewport (one atlas tile): a full-viewport triangle at

@@ -353,6 +353,7 @@ struct NFLTCSurface {
     float3 diffuseColor;
     float3 specularWeight;   // f0 * norm + (1 - f0) * fresnel weight
     float alpha;             // GGX alpha = roughness^2 (picks the polygon detail)
+    float specularDet;       // det of the lobe's inverse matrix (small-light shortcut)
 };
 
 inline NFLTCSurface nf_ltc_surface(constant NFLightingResources& R, float3 P, float3 N, float3 V,
@@ -373,8 +374,16 @@ inline NFLTCSurface nf_ltc_surface(constant NFLightingResources& R, float3 P, fl
     s.toSpecular = Minv * s.toTangent;
     s.specularWeight = f0 * t2.x + (1.0f - f0) * t2.y;
     s.alpha = saturate(roughness) * saturate(roughness);
+    s.specularDet = t1.x * t1.w - t1.y * t1.z;
     return s;
 }
+
+// A light whose bounding radius is below this fraction of its distance is
+// "small" for the diffuse lobe: integrating its outline and treating it as a
+// point differ by under ~1 %.
+#define NF_LTC_SMALL_DIFFUSE 0.1f
+// Same for the specular lobe, as a fraction of alpha (the lobe's width in radians).
+#define NF_LTC_SMALL_SPECULAR 0.2f
 
 // Unshadowed diffuse and specular radiance from one area light.
 inline NFLightSample nf_eval_area_light_ltc(constant NFLightingResources& R, NFLTCSurface s, NFAreaLight light) {
@@ -390,41 +399,63 @@ inline NFLightSample nf_eval_area_light_ltc(constant NFLightingResources& R, NFL
     float3 L = light.luminance.rgb * shape.attenuation;
     bool textured = light.shape == NFLightShapeRect && light.textureIndex >= 0;
 
-    // Diffuse. Spheres: exact (sin^2 of the angular radius, towards the
-    // centre). Disks and spots: a square of the same area; the cosine lobe is
-    // too wide to tell it from a circle except right at the light.
+    // How big the light looks. Small next to a lobe: treat it as a point
+    // (solid angle times the lobe's value towards it); no outline needed.
+    float distance = max(length(shape.center), 1e-4f);
+    float3 toLight = shape.center / distance;
+    float boundRadius = light.right.w + abs(light.up.w);
+    bool smallDiffuse = boundRadius < NF_LTC_SMALL_DIFFUSE * distance;
+    bool smallSpecular = boundRadius < NF_LTC_SMALL_SPECULAR * s.alpha * distance;
+    // Solid angle of the outline seen from P (area times its tilt, over d^2).
+    float outlineArea = shape.round ? NF_PI : 4.0f;
+    float solidAngle = outlineArea * abs(dot(cross(shape.ex, shape.ey), toLight)) / (distance * distance);
+    bool needQuad = !(smallDiffuse || light.shape == NFLightShapeSphere) || !smallSpecular || textured;
     float3 quad[4];
-    nf_light_shape_quad(shape, quad);
-    float3 Fd;
+    if (needQuad) nf_light_shape_quad(shape, quad);
+
+    // Diffuse. Spheres: exact (sin^2 of the angular radius, towards the
+    // centre). Small lights: a point. Disks and spots: a square of the same
+    // area; the cosine lobe is too wide to tell it from a circle except
+    // right at the light.
+    float ffd;
     if (light.shape == NFLightShapeSphere) {
         float3 c = light.position.xyz - s.P;
         float d2 = max(dot(c, c), 1e-8f);
         float k2 = min(light.right.w * light.right.w / d2, 1.0f);
-        Fd = s.toTangent * (c * rsqrt(d2)) * k2;
+        ffd = nf_ltc_clipped_form_factor(R, s.toTangent * (c * rsqrt(d2)) * k2);
+    } else if (smallDiffuse) {
+        ffd = max((s.toTangent * toLight).z, 0.0f) * solidAngle * (1.0f / NF_PI);
     } else {
-        Fd = nf_ltc_polygon_vector_n<4>(s.toTangent, quad);
+        ffd = nf_ltc_clipped_form_factor(R, nf_ltc_polygon_vector_n<4>(s.toTangent, quad));
     }
-    float ffd = nf_ltc_clipped_form_factor(R, Fd);
 
-    // Specular. A circle needs its real outline (an octagon) only when it
-    // looks large next to the lobe's width (~alpha radians); otherwise the
-    // same-area square gives the same integral. On near-mirror surfaces a
-    // light much larger than the lobe shows its outline sharply, so it gets
-    // 16 corners.
-    float3 Fs;
-    float circleRadius = length(shape.ex), circleDistance = length(shape.center);
-    if (shape.round && circleRadius > 2.0f * s.alpha * circleDistance) {
-        float3 poly[16];
-        nf_light_shape_hexadecagon(shape, poly);
-        Fs = nf_ltc_polygon_vector_n<16>(s.toSpecular, poly);
-    } else if (shape.round && circleRadius * 4.0f > s.alpha * circleDistance) {
-        float3 oct[8];
-        nf_light_shape_octagon(shape, oct);
-        Fs = nf_ltc_polygon_vector_n<8>(s.toSpecular, oct);
+    // Specular. Small next to the lobe: the lobe's value towards the light
+    // times its solid angle. Otherwise a circle needs its real outline (an
+    // octagon) only when it looks large next to the lobe's width (~alpha
+    // radians); else the same-area square gives the same integral. On
+    // near-mirror surfaces a light much larger than the lobe shows its
+    // outline sharply, so it gets 16 corners.
+    float ffs;
+    if (smallSpecular) {
+        float3 w = s.toSpecular * toLight;
+        float len = max(length(w), 1e-6f);
+        ffs = max(w.z / len, 0.0f) * (1.0f / NF_PI) * s.specularDet / (len * len * len) * solidAngle;
     } else {
-        Fs = nf_ltc_polygon_vector_n<4>(s.toSpecular, quad);
+        float3 Fs;
+        float circleRadius = length(shape.ex);
+        if (shape.round && circleRadius > 2.0f * s.alpha * distance) {
+            float3 poly[16];
+            nf_light_shape_hexadecagon(shape, poly);
+            Fs = nf_ltc_polygon_vector_n<16>(s.toSpecular, poly);
+        } else if (shape.round && circleRadius * 4.0f > s.alpha * distance) {
+            float3 oct[8];
+            nf_light_shape_octagon(shape, oct);
+            Fs = nf_ltc_polygon_vector_n<8>(s.toSpecular, oct);
+        } else {
+            Fs = nf_ltc_polygon_vector_n<4>(s.toSpecular, quad);
+        }
+        ffs = nf_ltc_clipped_form_factor(R, Fs);
     }
-    float ffs = nf_ltc_clipped_form_factor(R, Fs);
 
     float3 texd = 1.0f, texs = 1.0f;
     if (textured) {

@@ -57,9 +57,15 @@ public enum CascadeFitting {
     ///   - tanHalfFovY, aspect, near: the camera's projection.
     ///   - maxDistance: view depth covered by the last cascade (m).
     ///   - towardsLight: unit vector towards the moon.
-    ///   - casterBounds: world bounds of every shadow caster (sets the depth range).
+    ///   - casterBounds: world bounds of every shadow caster (sets how far the
+    ///     map reaches towards the moon).
+    ///   - snapFraction: 0 snaps the centre to whole texels. A value s > 0
+    ///     snaps it to a grid of about s × radius instead and widens the map
+    ///     by half a grid step, so the matrix only changes when the camera
+    ///     has moved that far. That is what lets a cascade be cached.
     public static func fit(cameraView: simd_float4x4, tanHalfFovY: Float, aspect: Float, near: Float, maxDistance: Float,
-                           count: Int, resolution: Int, towardsLight: SIMD3<Float>, casterBounds: AABB) -> [Cascade] {
+                           count: Int, resolution: Int, towardsLight: SIMD3<Float>, casterBounds: AABB,
+                           snapFraction: Float = 0) -> [Cascade] {
         let invView = cameraView.inverse
         let camPos = invView.columns.3.xyz
         let forward = -simd_normalize(invView.columns.2.xyz)
@@ -73,18 +79,33 @@ public enum CascadeFitting {
             let sliceFar = splitFars[i]
             let s = sliceSphere(near: sliceNear, far: sliceFar, k: k)
             // Quantise the radius so float noise does not change the texel size.
-            let radius = (s.radius * 16).rounded(.up) / 16
+            let sliceRadius = (s.radius * 16).rounded(.up) / 16
+            let snap = max(snapFraction, 0)
+            let radius = snap > 0 ? (sliceRadius * (1 + 0.5 * snap) * 16).rounded(.up) / 16 : sliceRadius
             let centerWorld = camPos + forward * s.center
             let texel = 2 * radius / Float(resolution)
-            // Snap the centre to the texel grid in light space.
+            // Snap the centre in light space: to whole texels, or to a coarser
+            // grid (a whole number of texels, at most snap × slice radius, so
+            // the widened map still holds the whole slice).
+            let step = snap > 0 ? max(1, (sliceRadius * snap / texel).rounded(.down)) * texel : texel
             var c = rotation.transformPoint(centerWorld)
-            c.x = (c.x / texel).rounded(.down) * texel
-            c.y = (c.y / texel).rounded(.down) * texel
+            if snap > 0 {
+                // Along the light too: otherwise the depth offset changes
+                // with every camera step and the matrix is never the same.
+                c.x = (c.x / step).rounded() * step
+                c.y = (c.y / step).rounded() * step
+                c.z = (c.z / step).rounded() * step
+            } else {
+                c.x = (c.x / texel).rounded(.down) * texel
+                c.y = (c.y / texel).rounded(.down) * texel
+            }
             let snappedWorld = rotation.inverse.transformPoint(c)
-            // Depth range: from the caster nearest the moon to the farthest
-            // point the cascade can receive on.
+            // Depth range: from the caster nearest the moon to the far side of
+            // the slice's sphere. Casters further from the moon than that
+            // cannot shadow anything this cascade is used for, and leaving them
+            // out lets the frustum cull them.
             var towards: Float = radius
-            var away: Float = radius
+            let away: Float = radius + 1
             if casterBounds.min.x <= casterBounds.max.x {
                 let corners = (0..<8).map { j -> SIMD3<Float> in
                     SIMD3(j & 1 == 0 ? casterBounds.min.x : casterBounds.max.x,
@@ -93,7 +114,12 @@ public enum CascadeFitting {
                 }
                 let along = corners.map { simd_dot($0 - snappedWorld, dir) }
                 towards = min(max(along.max()!, radius), 4000)
-                away = min(max(-along.min()!, radius), 4000)
+                if snap > 0 {
+                    // Coarse steps, so a caster moving at the edge of the
+                    // scene does not change the matrix every frame.
+                    let q = max(16, radius)
+                    towards = (towards / q).rounded(.up) * q
+                }
             }
             let view = rotation * simd_float4x4(translation: -(snappedWorld + dir * (towards + 1)))
             let proj = Projection.reverseZOrthographic(left: -radius, right: radius, bottom: -radius, top: radius,

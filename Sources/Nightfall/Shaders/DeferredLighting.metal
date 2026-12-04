@@ -21,17 +21,194 @@
 #include "Shadows.h"
 #include "Clusters.h"
 
+// Profiling switches (NIGHTFALL_LIGHTING_TERMS, a bit mask; all on normally).
+#define NF_TERM_MOON           1u    // moon light
+#define NF_TERM_MOON_SHADOW    2u    // moon cascades
+#define NF_TERM_LOCAL          4u    // the cluster's light list at all
+#define NF_TERM_LOCAL_LTC      8u    // LTC evaluation (off: a constant, to time the rest)
+#define NF_TERM_LOCAL_SHADOW  16u    // local shadow maps
+#define NF_TERM_CONTACT       32u    // screen-space contact shadows
+
+// Shadow visibility is worked out by `deferred_shadows` (small kernel, many
+// threads in flight) and stored in an RGBA8 array: channel 0 of slice 0 is
+// the moon, shadow slot s (see DeferredLightingPass) is channel s + 1.
+// `deferred_lighting` (the heavy LTC kernel) only reads it. Splitting them
+// keeps each kernel's register use low; one kernel doing both was the
+// main cost.
+#define NF_SHADOW_SLOTS 15u
+#define NF_SHADOW_SLICES 4u
+
 struct DeferredLightingParams {
-    uint shadows;            // 1: multiply light by its shadow-map visibility
+    uint shadows;            // 1: multiply light by its shadow visibility
     uint referenceSamples;   // Monte Carlo samples per light (reference kernel)
-    uint _pad0;
-    uint _pad1;
+    uint terms;              // profiling switches, NF_TERM_* (all set normally)
+    uint visScale;           // visibility texels are this many pixels wide (1 or 2)
+    uint visSlices;          // slices of the visibility array in use
+    float contactLength;     // contact shadow ray length (m); 0: off
+    uint contactBudget;      // contact shadows per pixel (most important lights)
+    uint _pad;
 };
 
 // Breaks up the 6-bit mantissa steps of rg11b10Float in slow gradients:
 // +-half a step of relative noise that averages out under TAA.
 inline float3 nf_dither_r11g11b10(float3 c, float noise) {
     return c * (1.0f + (noise - 0.5f) * (1.0f / 48.0f));
+}
+
+// MARK: - Contact shadows
+
+// A short march from P towards the light through the depth buffer, for the
+// last few centimetres a shadow map cannot hold (its bias hides them). The
+// result is how much of the light gets through: an occluder hit at distance t
+// covers about `width / t` radians, against the light's `lightAngle`; a hit
+// right at the contact blocks all of a small light but only part of a large
+// one (the kitchen ceiling).
+//
+// Cheap on purpose: the ray is projected once (clip space is linear along
+// it), 6 steps, and the receiver-plane test runs only on a candidate hit.
+inline float nf_contact_shadow(depth2d<float, access::read> depth, constant NFFrameUniforms& frame, float3 P, float3 N,
+                               float3 toLight, float rayLength, float lightAngle, float noise) {
+    const uint steps = 6u;
+    float3 start = P + N * 0.01f;
+    float4 clip0 = frame.viewProj * float4(start, 1.0f);
+    float4 clipD = frame.viewProj * float4(toLight, 0.0f);
+    float2 size = frame.renderSize;
+    for (uint i = 0; i < steps; ++i) {
+        float t = (float(i) + noise) * (rayLength / float(steps));
+        float4 clip = clip0 + clipD * t;
+        if (clip.w <= 1e-3f) break;
+        float2 uv = nf_ndc_to_uv(clip.xy / clip.w);
+        if (any(uv <= 0.0f) || any(uv >= 1.0f)) break;
+        uint2 px = uint2(uv * size);
+        float sd = depth.read(px);
+        float diff = clip.w - nf_linear_depth(sd, frame);   // > 0: something is in front of the ray
+        float bias = 0.003f * clip.w + 0.005f;              // about a pixel's depth step, plus the start offset
+        float thickness = 0.08f + 0.01f * clip.w;           // thicker than this: it is behind, not around, the ray
+        if (diff > bias && diff < thickness) {
+            // Only something standing above the receiver's own plane can
+            // block: seen at a grazing angle, the receiver's own surface is
+            // "in front of" the ray too. The tolerance grows along the ray
+            // because N may come from a normal map.
+            float3 S = nf_world_position(nf_pixel_uv(px, frame.invRenderSize), sd, frame);
+            if (dot(S - P, N) < 0.02f + 0.002f * clip.w + 0.2f * t) continue;
+            float occluderAngle = 0.05f / max(t + 0.01f, 1e-3f);
+            return 1.0f - saturate(occluderAngle / max(lightAngle, 1e-3f));
+        }
+    }
+    return 1.0f;
+}
+
+// MARK: - Shadow visibility
+
+// Stores v in channel `channel` (0..15) of the four registers, with fixed
+// register names so nothing spills to memory.
+inline void nf_set_channel(thread float4& v0, thread float4& v1, thread float4& v2, thread float4& v3, uint channel, float v) {
+    uint c = channel & 3u;
+    switch (channel >> 2) {
+        case 0u: v0[c] = v; break;
+        case 1u: v1[c] = v; break;
+        case 2u: v2[c] = v; break;
+        default: v3[c] = v; break;
+    }
+}
+
+inline float nf_get_channel(float4 v0, float4 v1, float4 v2, float4 v3, uint channel) {
+    uint c = channel & 3u;
+    switch (channel >> 2) {
+        case 0u: return v0[c];
+        case 1u: return v1[c];
+        case 2u: return v2[c];
+        default: return v3[c];
+    }
+}
+
+kernel void deferred_shadows(depth2d<float, access::read> depth [[texture(0)]],
+                             texture2d<float, access::read> gAlbedo [[texture(1)]],
+                             texture2d<float, access::read> gNormal [[texture(2)]],
+                             texture2d_array<float, access::write> outVis [[texture(3)]],
+                             constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
+                             constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
+                             constant NFLightingResources& lighting [[buffer(NFBufferIndexPass)]],
+                             constant DeferredLightingParams& params [[buffer(NFBufferIndexPass + 1)]],
+                             device const int* slots [[buffer(NFBufferIndexPass + 2)]],
+                             uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= outVis.get_width() || gid.y >= outVis.get_height()) return;
+    uint2 src = min(gid * params.visScale, uint2(frame.renderSize) - 1u);
+    float d = depth.read(src);
+    uint shadingModel = uint(gAlbedo.read(src).a * 255.0f + 0.5f);
+    float4 v0 = 1.0f, v1 = 1.0f, v2 = 1.0f, v3 = 1.0f;
+    if (d > 0.0f && shadingModel != NFShadingModelUnlitEmissive) {
+        float2 uv = nf_pixel_uv(src, frame.invRenderSize);
+        float3 P = nf_world_position(uv, d, frame);
+        float linearDepth = nf_linear_depth(d, frame);
+        float3 N = nf_oct_decode(gNormal.read(src).xy);
+        float noise = nf_shadow_noise(gid, frame.frameIndex);
+        uint terms = params.terms;
+        if ((terms & NF_TERM_MOON) != 0u && (terms & NF_TERM_MOON_SHADOW) != 0u)
+            v0.x = nf_moon_opaque_visibility_at(lighting, P, N, linearDepth, noise);
+
+        // Local lights with a shadow slot. Remember the most important ones
+        // that are still (partly) lit, for contact shadows.
+        uint best0 = 0u, best1 = 0u;            // channel, 0 = none
+        float imp0 = 0.0f, imp1 = 0.0f;
+        float3 dir0 = 0.0f, dir1 = 0.0f;
+        float len0 = 0.0f, len1 = 0.0f, ang0 = 0.0f, ang1 = 0.0f;
+        NFClusterEntry cluster = lighting.clusterGrid[nf_cluster_at_world(frame, P)];
+        if ((terms & NF_TERM_LOCAL) == 0u || (terms & NF_TERM_LOCAL_SHADOW) == 0u) cluster.count = 0u;
+        for (uint i = 0; i < cluster.count; ++i) {
+            uint li = lighting.clusterIndices[cluster.offset + i];
+            int slot = slots[li];
+            if (slot < 0 || uint(slot) >= NF_SHADOW_SLOTS) continue;
+            NFAreaLight light = scene.areaLights[li];
+            // Cheap rejects: out of range, or the whole light below the horizon.
+            float3 c = light.position.xyz - P;
+            float dist = length(c);
+            float bound = light.right.w + abs(light.up.w);
+            if (dist - bound > light.position.w || dot(c, N) < -bound) continue;
+            float v = nf_area_light_opaque_visibility(lighting, light, P, N, noise);
+            uint channel = uint(slot) + 1u;
+            nf_set_channel(v0, v1, v2, v3, channel, v);
+            if (v <= 0.0f) continue;
+            // Importance: brightness times apparent size.
+            float3 lum = light.luminance.rgb;
+            float imp = max3(lum.x, lum.y, lum.z) * bound * bound / max(dist * dist, 1e-4f);
+            float3 dir = c / max(dist, 1e-4f);
+            float len = min(params.contactLength, 0.5f * dist);
+            float ang = bound / max(dist, 1e-4f);
+            if (imp > imp0) {
+                best1 = best0; imp1 = imp0; dir1 = dir0; len1 = len0; ang1 = ang0;
+                best0 = channel; imp0 = imp; dir0 = dir; len0 = len; ang0 = ang;
+            } else if (imp > imp1) {
+                best1 = channel; imp1 = imp; dir1 = dir; len1 = len; ang1 = ang;
+            }
+        }
+        if ((terms & NF_TERM_CONTACT) != 0u && params.contactLength > 0.0f && dot(N, N) > 0.5f) {
+            float cn = fract(noise + 0.618034f);
+            if (best0 != 0u && params.contactBudget > 0u) {
+                float cs = nf_contact_shadow(depth, frame, P, N, dir0, len0, ang0, cn);
+                nf_set_channel(v0, v1, v2, v3, best0, nf_get_channel(v0, v1, v2, v3, best0) * cs);
+            }
+            if (best1 != 0u && params.contactBudget > 1u) {
+                float cs = nf_contact_shadow(depth, frame, P, N, dir1, len1, ang1, cn);
+                nf_set_channel(v0, v1, v2, v3, best1, nf_get_channel(v0, v1, v2, v3, best1) * cs);
+            }
+        }
+    }
+    outVis.write(v0, gid, 0u);
+    if (params.visSlices > 1u) outVis.write(v1, gid, 1u);
+    if (params.visSlices > 2u) outVis.write(v2, gid, 2u);
+    if (params.visSlices > 3u) outVis.write(v3, gid, 3u);
+}
+
+// Visibility of one slice at full-resolution pixel `gid`: read directly, or
+// from a half-resolution array with a depth-aware (bilateral) upsample.
+inline float4 nf_read_visibility(texture2d_array<float, access::read> vis, depth2d<float, access::read> depth,
+                                 constant NFFrameUniforms& frame, uint scale, uint2 gid, float linearDepth, uint slice,
+                                 thread const float4& weights, thread const uint2* taps) {
+    if (scale <= 1u) return vis.read(gid, slice);
+    float4 sum = 0.0f;
+    for (uint k = 0; k < 4u; ++k) sum += weights[k] * vis.read(taps[k], slice);
+    return sum;
 }
 
 kernel void deferred_lighting(depth2d<float, access::read> depth [[texture(0)]],
@@ -41,10 +218,12 @@ kernel void deferred_lighting(depth2d<float, access::read> depth [[texture(0)]],
                               texture2d<float, access::write> outDiffuse [[texture(4)]],
                               texture2d<float, access::write> outSpecular [[texture(5)]],
                               texture2d<float, access::write> outShadowMask [[texture(6)]],
+                              texture2d_array<float, access::read> visibility [[texture(7)]],
                               constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                               constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
                               constant NFLightingResources& lighting [[buffer(NFBufferIndexPass)]],
                               constant DeferredLightingParams& params [[buffer(NFBufferIndexPass + 1)]],
+                              device const int* slots [[buffer(NFBufferIndexPass + 2)]],
                               uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= outDiffuse.get_width() || gid.y >= outDiffuse.get_height()) return;
     float d = depth.read(gid);
@@ -70,26 +249,81 @@ kernel void deferred_lighting(depth2d<float, access::read> depth [[texture(0)]],
     float3 Ns = NdotV < 0.02f ? normalize(N + V * (0.02f - NdotV)) : N;
     float noise = nf_shadow_noise(gid, frame.frameIndex);
     bool shadows = params.shadows != 0u;
+    bool tinted = shadows && (lighting.flags & NFLightingFlagTranslucency) != 0u;
+    uint terms = params.terms;
+
+    // Upsample weights (half-resolution visibility): the 4 visibility texels
+    // around the pixel, bilinear times depth similarity.
+    float4 weights = 0.25f;
+    uint2 taps[4];
+    uint scale = params.visScale;
+    if (shadows && scale > 1u) {
+        uint2 lim = uint2(visibility.get_width(), visibility.get_height()) - 1u;
+        uint2 i0 = gid / scale;
+        float2 f = (float2(gid) - float2(i0 * scale)) / float(scale);
+        taps[0] = min(i0, lim); taps[1] = min(i0 + uint2(1, 0), lim);
+        taps[2] = min(i0 + uint2(0, 1), lim); taps[3] = min(i0 + uint2(1, 1), lim);
+        float4 bil = float4((1.0f - f.x) * (1.0f - f.y), f.x * (1.0f - f.y), (1.0f - f.x) * f.y, f.x * f.y);
+        float tol = 0.02f * linearDepth + 0.02f;
+        float sum = 0.0f;
+        for (uint k = 0; k < 4u; ++k) {
+            uint2 sp = min(taps[k] * scale, uint2(frame.renderSize) - 1u);
+            float z = nf_linear_depth(depth.read(sp), frame);
+            float w = bil[k] * exp2(-abs(z - linearDepth) / tol) + 1e-4f * bil[k];
+            weights[k] = w;
+            sum += w;
+        }
+        weights /= max(sum, 1e-8f);
+    }
+    float4 vis0 = shadows ? nf_read_visibility(visibility, depth, frame, scale, gid, linearDepth, 0u, weights, taps) : float4(1.0f);
 
     constant NFSceneUniforms& su = *scene.uniforms;
     float3 diffuse = 0.0f, specular = 0.0f;
 
-    NFLightSample moon = nf_eval_moon(su, Ns, V, diffuseColor, f0, roughness);
-    float3 moonVis = shadows ? nf_moon_visibility(lighting, P, N, linearDepth, noise) : float3(1.0f);
-    diffuse += moon.diffuse * moonVis;
-    specular += moon.specular * moonVis;
+    float3 moonVis = 1.0f;
+    if ((terms & NF_TERM_MOON) != 0u) {
+        NFLightSample moon = nf_eval_moon(su, Ns, V, diffuseColor, f0, roughness);
+        moonVis = float3(vis0.x);
+        if (tinted && vis0.x > 0.0f) moonVis *= nf_moon_tint(lighting, P, N, linearDepth, noise);
+        diffuse += moon.diffuse * moonVis;
+        specular += moon.specular * moonVis;
+    }
     outShadowMask.write(float4(nf_luminance(moonVis), 1.0f, 1.0f, 1.0f), gid);
 
     NFLTCSurface s = nf_ltc_surface(lighting, P, Ns, V, diffuseColor, f0, roughness);
     NFClusterEntry cluster = lighting.clusterGrid[nf_cluster_at_world(frame, P)];
+    if ((terms & NF_TERM_LOCAL) == 0u) cluster.count = 0u;
+    float4 visSlice = vis0;
+    uint loadedSlice = 0u;
     for (uint i = 0; i < cluster.count; ++i) {
-        NFAreaLight light = scene.areaLights[lighting.clusterIndices[cluster.offset + i]];
-        NFLightSample ls = nf_eval_area_light_ltc(lighting, s, light);
+        uint li = lighting.clusterIndices[cluster.offset + i];
+        NFAreaLight light = scene.areaLights[li];
+        NFLightSample ls;
+        if ((terms & NF_TERM_LOCAL_LTC) != 0u) {
+            ls = nf_eval_area_light_ltc(lighting, s, light);
+        } else {
+            ls.diffuse = float3(0.01f); ls.specular = 0.0f;
+        }
         float3 sum = ls.diffuse + ls.specular;
         if (max3(sum.x, sum.y, sum.z) <= 0.0f) continue;
-        float3 vis = shadows ? nf_area_light_visibility(lighting, light, P, N, noise) : float3(1.0f);
-        diffuse += ls.diffuse * vis;
-        specular += ls.specular * vis;
+        int slot = shadows ? slots[li] : -1;
+        if (slot >= 0 && uint(slot) < NF_SHADOW_SLOTS) {
+            uint channel = uint(slot) + 1u;
+            uint slice = channel / 4u;
+            if (slice != loadedSlice) {
+                visSlice = nf_read_visibility(visibility, depth, frame, scale, gid, linearDepth, slice, weights, taps);
+                loadedSlice = slice;
+            }
+            float v = visSlice[channel % 4u];
+            if (v <= 0.0f) continue;
+            float3 vis = float3(v);
+            if (tinted) vis *= nf_area_light_tint(lighting, light, P, N, noise);
+            diffuse += ls.diffuse * vis;
+            specular += ls.specular * vis;
+        } else {
+            diffuse += ls.diffuse;
+            specular += ls.specular;
+        }
     }
 
     float dn = nf_ign(float2(gid) + 31.0f, frame.frameIndex + 11u);

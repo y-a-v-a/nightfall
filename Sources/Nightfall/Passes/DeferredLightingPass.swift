@@ -44,6 +44,7 @@ public final class DeferredLightingPass: RenderPass {
 
     private let context: RenderContext
     private let kernel: ComputeKernel
+    private let shadowKernel: ComputeKernel
     private let referenceKernel: ComputeKernel
     private let prefilterBase: ComputeKernel
     private let prefilterDown: ComputeKernel
@@ -73,6 +74,7 @@ public final class DeferredLightingPass: RenderPass {
     public init(context: RenderContext) throws {
         self.context = context
         kernel = try ComputeKernel(context, file: "DeferredLighting.metal", function: "deferred_lighting")
+        shadowKernel = try ComputeKernel(context, file: "DeferredLighting.metal", function: "deferred_shadows")
         referenceKernel = try ComputeKernel(context, file: "DeferredLighting.metal", function: "deferred_lighting_reference")
         prefilterBase = try ComputeKernel(context, file: "DeferredLighting.metal", function: "light_texture_prefilter_base")
         prefilterDown = try ComputeKernel(context, file: "DeferredLighting.metal", function: "light_texture_prefilter_down")
@@ -119,15 +121,58 @@ public final class DeferredLightingPass: RenderPass {
         return .normal
     }
 
+    /// Shadow visibility per pixel, written by `deferred_shadows` and read by
+    /// `deferred_lighting`: RGBA8, 4 slices; the moon in slice 0 channel 0,
+    /// shadow slot s in channel s + 1 (DeferredLighting.metal).
+    public static let visibilityKey: TextureKey = "lighting.shadowVisibility"
+    /// Per-frame light index -> shadow slot (-1: none).
+    static let slotsKey: BufferKey = "lighting.shadowSlots"
+    /// Shadowed lights that get their own visibility channel; any beyond this
+    /// in one frame are lit without shadows.
+    public static let maxShadowSlots = 15
+    static let visibilitySlices = 4
+    static let maxSlotLights = 4096
+
     public func resize(context: RenderContext, resources: FrameResources) throws {
         try resources.register(.lightingResources, BufferSpec(length: MemoryLayout<LightingResourcesGPU>.stride, perFrame: true))
+        let scale: Float = resources.settings.shadows.halfResolutionVisibility ? 0.5 : 1
+        try resources.register(Self.visibilityKey, TextureSpec(.rgba8Unorm, .render(scale), kind: .texture2DArray(layers: Self.visibilitySlices),
+                                                               usage: [.shaderRead, .shaderWrite], clear: .one))
+        try resources.register(Self.slotsKey, BufferSpec(length: Self.maxSlotLights * 4, perFrame: true))
     }
 
     private struct Params {
         var shadows: UInt32
         var referenceSamples: UInt32
-        var pad0: UInt32 = 0
-        var pad1: UInt32 = 0
+        var terms: UInt32 = Self.termsFromEnvironment
+        var visScale: UInt32 = 1
+        var visSlices: UInt32 = 1
+        var contactLength: Float = 0
+        var contactBudget: UInt32 = 1
+        var pad: UInt32 = 0
+
+        /// Profiling: `NIGHTFALL_LIGHTING_TERMS=<mask>` turns parts of the
+        /// kernels off (bits in DeferredLighting.metal, NF_TERM_*). All on by default.
+        static let termsFromEnvironment: UInt32 = {
+            guard let s = ProcessInfo.processInfo.environment["NIGHTFALL_LIGHTING_TERMS"] else { return 0xFFFF_FFFF }
+            return s.hasPrefix("0x") ? UInt32(s.dropFirst(2), radix: 16) ?? 0xFFFF_FFFF : UInt32(s) ?? 0xFFFF_FFFF
+        }()
+    }
+
+    /// Gives every light with a shadow map a slot (0, 1, 2...) in the order
+    /// ShadowPass published them. Returns how many slots are in use.
+    private func writeShadowSlots(_ frame: FrameContext) -> Int {
+        let count = min(frame.scene.areaLightCount, Self.maxSlotLights)
+        let out = frame.buffer(Self.slotsKey).contents().bindMemory(to: Int32.self, capacity: Self.maxSlotLights)
+        let lights = frame.scene.areaLightBuffer.contents().bindMemory(to: NFAreaLight.self, capacity: max(1, frame.scene.areaLightCount))
+        var shadowed: [(index: Int32, light: Int)] = []
+        for i in 0..<count {
+            out[i] = -1
+            if lights[i].shadowIndex >= 0 { shadowed.append((lights[i].shadowIndex, i)) }
+        }
+        shadowed.sort { $0.index < $1.index }
+        for (slot, s) in shadowed.prefix(Self.maxShadowSlots).enumerated() { out[s.light] = Int32(slot) }
+        return min(shadowed.count, Self.maxShadowSlots)
     }
 
     public func execute(frame: FrameContext) throws {
@@ -137,18 +182,42 @@ public final class DeferredLightingPass: RenderPass {
         let size = r.renderSize
         let shadows: Bool
         let samples: Int
-        let k: ComputeKernel
         switch mode {
-        case .normal: shadows = true; samples = 0; k = kernel
-        case .unshadowed: shadows = false; samples = 0; k = kernel
-        case .reference(let n): shadows = false; samples = n; k = referenceKernel
+        case .normal: shadows = true; samples = 0
+        case .unshadowed: shadows = false; samples = 0
+        case .reference(let n): shadows = false; samples = n
         }
-        let params = Params(shadows: shadows ? 1 : 0, referenceSamples: UInt32(samples))
-        try k.dispatch(frame, width: size.x, height: size.y) { enc in
+        let s = frame.settings.shadows
+        var params = Params(shadows: shadows ? 1 : 0, referenceSamples: UInt32(samples))
+        if case .reference = mode {
+            try referenceKernel.dispatch(frame, width: size.x, height: size.y) { enc in
+                enc.setTextures([r.texture(.depth), r.texture(.gbufferAlbedo), r.texture(.gbufferNormal), r.texture(.gbufferMaterial),
+                                 r.texture(.directDiffuse), r.texture(.directSpecular), r.texture(.shadowMask)], startingAt: 0)
+                enc.setBuffer(frame.buffer(.lightingResources), offset: 0, index: NFBufferIndex.pass)
+                enc.setValue(params, index: NFBufferIndex.pass + 1)
+            }
+            return
+        }
+        let slotsUsed = writeShadowSlots(frame)
+        let vis = r.texture(Self.visibilityKey)
+        params.visScale = vis.width < size.x ? 2 : 1
+        params.visSlices = UInt32((slotsUsed + 1 + 3) / 4)
+        params.contactLength = s.contactShadows ? s.contactShadowLength : 0
+        let slots = frame.buffer(Self.slotsKey)
+        if shadows {
+            try shadowKernel.dispatch(frame, width: vis.width, height: vis.height) { enc in
+                enc.setTextures([r.texture(.depth), r.texture(.gbufferAlbedo), r.texture(.gbufferNormal), vis], startingAt: 0)
+                enc.setBuffer(frame.buffer(.lightingResources), offset: 0, index: NFBufferIndex.pass)
+                enc.setValue(params, index: NFBufferIndex.pass + 1)
+                enc.setBuffer(slots, offset: 0, index: NFBufferIndex.pass + 2)
+            }
+        }
+        try kernel.dispatch(frame, width: size.x, height: size.y) { enc in
             enc.setTextures([r.texture(.depth), r.texture(.gbufferAlbedo), r.texture(.gbufferNormal), r.texture(.gbufferMaterial),
-                             r.texture(.directDiffuse), r.texture(.directSpecular), r.texture(.shadowMask)], startingAt: 0)
+                             r.texture(.directDiffuse), r.texture(.directSpecular), r.texture(.shadowMask), vis], startingAt: 0)
             enc.setBuffer(frame.buffer(.lightingResources), offset: 0, index: NFBufferIndex.pass)
             enc.setValue(params, index: NFBufferIndex.pass + 1)
+            enc.setBuffer(slots, offset: 0, index: NFBufferIndex.pass + 2)
         }
     }
 

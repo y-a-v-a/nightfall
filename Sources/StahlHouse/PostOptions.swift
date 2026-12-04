@@ -15,7 +15,7 @@ import Nightfall
 // ghosts, halo, anamorphic, ca, distortion, tonemap (agx|aces|clamp), contrast, shoulder, hueRestore,
 // inset, whiteBalance, tint, grade (neutral|nightFilm|none), gradeIntensity, vignette, grain, dither,
 // edr, headroom, passTiming (0 = one command buffer per frame, for honest totals).
-// Feature switches of the other groups (1/0): shadows, pcss, gi, reflections, fog, farFog, fogRTShadows,
+// Feature switches of the other groups (1/0): shadows, pcss, contactShadows, halfResShadows, gi, reflections, fog, farFog, fogRTShadows,
 // clouds, distantLights, dlHalo (distant-light halo strength, a number), panorama, water, glass, skin,
 // waterRT, caustics (1/0) and waterSSR (screen-space reflection steps, a number).
 
@@ -105,6 +105,8 @@ private func applySetting(_ name: String, _ v: String, _ s: inout RenderSettings
     case "passTiming": s.debug.perPassTiming = b()
     case "shadows": s.shadows.enabled = b()
     case "pcss": s.shadows.pcss = b()
+    case "contactShadows": s.shadows.contactShadows = b()
+    case "halfResShadows": s.shadows.halfResolutionVisibility = b()
     case "gi": s.gi.enabled = b()
     case "reflections": s.reflections.enabled = b()
     case "fog": s.volumetrics.enabled = b()
