@@ -71,6 +71,11 @@ public final class SceneGPU {
     public let instanceMaterialOffsets: [UInt32]
     /// TLAS mask of each instance when it is ray traced (`NF_RT_MASK_*`), from its LOD 0 materials.
     public let instanceRayMasks: [UInt32]
+    /// Opacity override of each instance in the TLAS. The BLAS marks a submesh
+    /// opaque or not from the mesh's own material; an instance whose material
+    /// overrides turn glass into opaque (or the reverse) needs `.opaque` or
+    /// `.nonOpaque` so ray queries treat it like its shading does.
+    let instanceOpacityOptions: [MTLAccelerationStructureInstanceOptions]
     public let distantLightTiles: [NFDistantLightTile]
     public let distantLightCount: Int
     public let waterSurfaceCount: Int
@@ -182,6 +187,26 @@ public final class SceneGPU {
             }
             return mask == 0 ? NFConstants.rtMaskOpaque : mask
         }
+        instanceOpacityOptions = scene.instances.indices.map { i in
+            let lod0 = meshes[scene.instances[i].mesh.index].lods[0]
+            var mismatch = false, allOpaque = true, allClear = true
+            for k in 0..<lod0.submeshCount where submeshes[lod0.firstSubmesh + k].indexCount > 0 {
+                let own = Int(submeshes[lod0.firstSubmesh + k].materialIndex)
+                let ownOpaque = own >= gpuMaterials.count || gpuMaterials[own].alphaMode != AlphaMode.blend.rawValue
+                let resolved = gpuMaterials[Int(instanceMaterials[Int(offsets[i]) + k])]
+                let opaque = resolved.alphaMode != AlphaMode.blend.rawValue
+                mismatch = mismatch || opaque != ownOpaque
+                allOpaque = allOpaque && opaque
+                allClear = allClear && !opaque
+            }
+            // A mesh mixing glass and opaque submeshes whose overrides change
+            // only some of them cannot be expressed per instance; it keeps the
+            // mesh's own opacity (rare: overrides usually swap like for like).
+            guard mismatch else { return [] }
+            if allOpaque { return .opaque }
+            if allClear { return .nonOpaque }
+            return []
+        }
         instanceMaterialBuffer = try context.makeBuffer(array: instanceMaterials, label: "Scene.instanceMaterials")
 
         // Textures.
@@ -274,6 +299,7 @@ public final class SceneGPU {
             ptr[i] = g
             if let descriptors {
                 descriptors[i] = Self.instanceDescriptor(inst, blasIndex: mesh.blasIndex, mask: instanceRayMasks[i],
+                                                         options: instanceOpacityOptions[i],
                                                          excludedPrefixes: rayTracingExcludedPrefixes)
             }
         }
@@ -455,6 +481,7 @@ public final class SceneGPU {
     }
 
     static func instanceDescriptor(_ inst: Instance, blasIndex: Int?, mask: UInt32 = NFConstants.rtMaskOpaque,
+                                   options: MTLAccelerationStructureInstanceOptions = [],
                                    excludedPrefixes: [String] = []) -> MTLAccelerationStructureInstanceDescriptor {
         var d = MTLAccelerationStructureInstanceDescriptor()
         let m = inst.transform
@@ -463,11 +490,12 @@ public final class SceneGPU {
             MTLPackedFloat3Make(m.columns.1.x, m.columns.1.y, m.columns.1.z),
             MTLPackedFloat3Make(m.columns.2.x, m.columns.2.y, m.columns.2.z),
             MTLPackedFloat3Make(m.columns.3.x, m.columns.3.y, m.columns.3.z)))
-        // No instance-level opacity override: glass geometry is marked non-opaque
-        // in the BLAS, so ray queries can cull it (opacity_cull_mode::non_opaque).
+        // Glass geometry is marked non-opaque in the BLAS, so ray queries can
+        // cull it (opacity_cull_mode::non_opaque). Only instances whose material
+        // overrides change that get an override (`instanceOpacityOptions`).
         // Queries that use force_opacity(opaque) still see everything as before.
         // The instance mask (NF_RT_MASK_*) selects by kind; see RayTracing.h.
-        d.options = []
+        d.options = options
         let excluded = excludedPrefixes.contains { inst.name.hasPrefix($0) }
         d.mask = (inst.flags.contains(.rayTraced) && blasIndex != nil && !excluded) ? mask : 0
         d.intersectionFunctionTableOffset = 0
@@ -560,6 +588,7 @@ public final class SceneGPU {
             let p = b.contents().bindMemory(to: MTLAccelerationStructureInstanceDescriptor.self, capacity: max(1, instanceCount))
             for (k, inst) in scene.instances.enumerated() {
                 p[k] = Self.instanceDescriptor(inst, blasIndex: mutableMeshes[inst.mesh.index].blasIndex, mask: instanceRayMasks[k],
+                                               options: instanceOpacityOptions[k],
                                                excludedPrefixes: rayTracingExcludedPrefixes)
             }
             instanceDescriptorBuffers.append(b)

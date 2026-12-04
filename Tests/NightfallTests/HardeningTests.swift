@@ -184,6 +184,28 @@ final class SceneIdentityTests: XCTestCase {
     }
 }
 
+/// Ray queries see an instance as opaque or as glass the way its shading
+/// does, also when its material overrides differ from the mesh's materials.
+final class InstanceOpacityTests: XCTestCase {
+    func testMaterialOverridesSetTheInstanceOpacity() throws {
+        let context = try RenderContext()
+        let scene = Scene()
+        let solid = scene.add(Material(name: "solid"))
+        var glassMaterial = Material(name: "glass")
+        glassMaterial.alphaMode = .blend
+        glassMaterial.shadingModel = .glass
+        let glass = scene.add(glassMaterial)
+        let solidBox = scene.add(MeshBuilder.box(size: SIMD3(1, 1, 1)).mesh(name: "solidBox", material: solid))
+        let glassBox = scene.add(MeshBuilder.box(size: SIMD3(1, 1, 1)).mesh(name: "glassBox", material: glass))
+        scene.addInstance(of: solidBox)
+        scene.addInstance(of: solidBox, materials: [glass])
+        scene.addInstance(of: glassBox)
+        scene.addInstance(of: glassBox, materials: [solid])
+        let gpu = try SceneGPU(context: context, scene: scene)
+        XCTAssertEqual(gpu.instanceOpacityOptions, [[], .nonOpaque, [], .opaque])
+    }
+}
+
 /// A mirror shows ray-traced geometry up to `mirrorRayLength`, not a fixed
 /// 80 m that suits only the demo city.
 final class ReflectionRangeTests: XCTestCase {
