@@ -75,6 +75,25 @@ Raw tables: `bench/baseline/`, `bench/final/`, `bench/final-0.67/`,
   scale change.
 - CPU time to encode a frame is about 2–2.7 ms (it was 2.5–2.7 ms).
 
+Dynamic resolution after rendering into part of textures allocated once and
+the new controller (`bench/final2/`, 60 warm-up + 120 frames; still /
+moving, final scale). The worst single frame was 53.3 ms before (the frame
+after a scale change) and is 28.9 ms now:
+
+| Camera | Before: ms / scale | Now: ms / scale | Worst frame before → now |
+|---|---|---|---|
+| shulman | 27.3 / 26.9, 0.42 / 0.40 | 27.6 / 26.4, 0.42 / 0.40 | 53.3 → 28.9 |
+| pool | 27.1 / 27.2, 0.42 / 0.40 | 26.0 / 26.4, 0.40 / 0.40 | 51.7 → 28.5 |
+| interior | 26.1 / 24.4, 0.40 / 0.40 | 26.5 / 25.9, 0.40 / 0.44 | → 28.0 |
+| terrace | 24.8 / 26.7, 0.47 / 0.52 | 26.0 / 25.8, 0.49 / 0.49 | → 27.3 |
+| house | 26.3 / 27.1, 0.52 / 0.52 | 25.4 / 26.1, 0.49 / 0.49 | → 27.2 |
+| aerial, grid, skyline | 21–27, 0.67 | 21–27, 0.67 | → 27.9 |
+
+The scales the heavy views settle at are about the same as before (0.40–0.49):
+they are limited by the fixed part of the frame (see "Where the fixed time
+goes"), which this round did not reduce. In longer runs the new controller
+climbs higher on views that get cheaper as the camera moves.
+
 Per pass, shulman and pool still, before and after at the same scale 0.67
 (per-pass timing, so totals are higher than the real frame):
 
@@ -129,6 +148,8 @@ folder), standing still and moving.
 | G-buffer: meshes over 32 k triangles drawn as 4 k-triangle chunks, culled and sorted near to far | 1.5–2 ms (the hillside is one 2.5 M-triangle mesh) | identical (PSNR 59–79 dB) |
 | Software ray tracing, `high`: render scale 0.5 when dynamic resolution is off | about 14 ms on the heaviest views vs 0.67 | softer; TAA rebuilds most detail (see Visible trade-offs) |
 | Dynamic resolution (real-time tiers) | keeps every camera under 28 ms | render scale drops to 0.40–0.47 on the heaviest views |
+| Render into part of textures allocated once (dynamic resolution) | the 20–60 ms frame after each scale change is gone (worst benchmark frame 53 → 29 ms) | identical in `film` (78–84 dB against the old build, within run-to-run noise) |
+| Controller: fixed-plus-pixels cost model, 95 % aim, step 0.025 | moving views that get cheaper climb higher (400-frame warm-up: shulman 0.47 → 0.52, terrace 0.57 → 0.67) | higher scale where there is room |
 
 **The fire flicker.** The fireplace light changes by ±20 % every frame. The
 irradiance cache took each change as a "lights changed" event and stayed in
@@ -172,37 +193,52 @@ got it there from a first version that cost about 2 ms on interior:
 | TAA loading its 3×3 neighbourhoods through threadgroup memory | 2.7 → 3.8 ms: slower |
 | Shorter GI rays (6 m instead of 12 m) | saves about 0.6 ms but changes the indirect light: not kept |
 | Smaller froxel grid (120×66×48) | about 0.8 ms; small visible change near the pool lamp; kept only as `--set fogGrid=` |
+| Cutting the glass motion-vector pass or the exposure meter (per-encoder timings showed 2.2 ms and 0.6 ms) | no change in whole-frame time: the GPU already runs them alongside other work. Per-encoder times overlap; only whole-frame A/B counts |
+| Controller aiming at 90 % of the target instead of 95 % | settled lower than the old controller on still views (terrace 0.47 against 0.52): 95 % kept |
 | MetalFX temporal upscaling instead of TAA at 0.5 | 0.4 ms slower and further from the 0.67 reference (shulman 32.2 vs 36.1 dB still, terrace 28.2 vs 32.2 dB): TAA stays the default |
 
 ## Dynamic resolution
 
 `RenderSettings.dynamicResolution`: `enabled`, `targetFrameMilliseconds`
-(28), `minScale`, `maxScale`, `step` (0.05). On in `low`, `medium`, `high`
+(28), `minScale`, `maxScale`, `step` (0.025). On in `low`, `medium`, `high`
 and `ultra`, off in `film`. The renderer feeds each finished frame's GPU
-time to `DynamicResolutionController`:
+time to `DynamicResolutionController`, tagged with the scale the
+controller chose for that frame:
 
-- The scale moves on a fixed ladder (0.67, 0.62, 0.57, …), so render-size
-  textures are only rebuilt when it moves to another step.
+- The scale moves on a fixed ladder (0.67, 0.645, 0.62, …).
 - Down fast: when the last 8 frames average over the target, it jumps to the
-  step its cost model (time grows with pixel count) says fits in 90 % of the
-  target.
-- Up slowly: after 45 frames at one scale, if the frames average under 75 %
-  of the target and the next step is predicted to stay under 85 %.
+  largest step its cost model says fits in 95 % of the target.
+- Up slowly: after 45 frames at one scale, one step, if the next step is
+  predicted to fit in 95 % of the target. The 95–100 % gap stops it from
+  going back and forth.
+- Cost model: a fixed part plus a part that grows with the pixel count.
+  About 18 ms of a frame does not shrink with the scale (at 0.25, shulman
+  still takes 18.9 ms). The two parts are fitted from the times at the
+  current step and the last other step; if those disagree (the view got
+  heavier in between), it falls back to "time grows with pixel count",
+  which is the cautious choice.
 - Frames rendered at another scale (still in flight after a change) are
   ignored.
 
-What a scale change does to the frame: render-size textures are recreated,
-so their histories (GI, reflections, fog, depth pyramid) start again, as
-after a window resize. The output-size TAA history is kept, and so are the
-world-space caches (irradiance cache, shadow atlas). Jitter, motion vectors,
-froxel mapping and the half- and quarter-size passes all take their size
-from the frame, so they follow the new scale with no special code. The
-render test `DynamicResolutionRenderTests` changes the scale every few
-frames and checks texture sizes, the kept TAA history and finite output.
+What a scale change does to the frame: nothing is reallocated. Render-size
+textures are allocated once, for the largest scale, and each frame renders
+into their top-left part (docs/ARCHITECTURE.md, "Render-size textures").
+Every history survives a change, render-size and output-size alike; passes
+reproject from last frame's part of the texture.
 
-Known cost: the frame right after a change takes 20–60 ms longer (new
-textures are allocated and cleared). In the window this shows as one late
-frame per change, about every 10 s in the flythrough.
+This removed the hitch: the frame after a change used to take 20–60 ms
+longer (new textures allocated and cleared, the GPU waited for, every pass
+resized). Now the worst frame in the benchmark is 29 ms where it was 53 ms,
+and in the window the scale climbs from 0.40 to 0.64 without one late frame.
+
+Tests: `DynamicResolutionRenderTests` checks that no texture is recreated
+and no history is dropped across a step, and that the controller reacts
+when rounding to whole pixels changes the measured scale. The leak tests
+(`testUnusedRegionDoesNotLeak`, `SubRectangleTests`) fill the unused part
+of every render-size texture with huge values or with zeros
+(`NIGHTFALL_FILL_UNUSED=loud|alternate`) while the scale steps up and down,
+and require the same picture. On stahl pool, shulman and interior and the
+forward test scene the two differ by at most 2/255.
 
 ## Tiers
 
@@ -242,6 +278,7 @@ Measured with `--flythrough --drawable 2560x1440` on the M2, display at
 |---|---|---|---|---|---|
 | 1600×900 window, 50 s | 35 (steady) | 7 of 1684, all at start-up | 15–23 ms | 2.2–2.9 ms | 0.67 |
 | 2560×1440 drawable, 75 s | 35 (steady) | 21 of 2546 (0.8 %): start-up and scale changes | 19–28 ms | 2.2–3.4 ms | 0.40–0.52 |
+| 2560×1440 drawable, 75 s, render into part of textures | 35 (steady) | 22 of 2550 (0.9 %): 14 at start-up, 7 at one moment when the CPU time per frame jumped to 10 ms (probably the path wrapping around); none at scale changes | 18–28 ms | 1.8–3.0 ms | 0.40–0.64 |
 
 Screen captures with the Metal HUD (35 fps, GPU 26.6 ms, frame interval
 28.6 ms at 2560×1440) were checked by eye: the picture is intact along the
@@ -264,13 +301,36 @@ water and glass rays several times cheaper. That lowers the part of the
 frame that does not shrink with the render scale (about 18 ms at scale 0.25
 on the M2), so dynamic resolution would stay at or near its top scale.
 
+## Where the fixed time goes
+
+Whole-frame A/B, shulman still, scale 0.4, dynamic resolution off (26.0 ms;
+18.9 ms at 0.25). Saving when each feature is switched off with `--set`:
+
+| Off | Saves (ms) | Scales with render size? |
+|---|---|---|
+| `gi` | 4.2 | mostly |
+| `distantLights` | 2.5 | no: 445,000 lights drawn at output size |
+| `reflections` | 2.4 | mostly |
+| `fog` | 2.2 | mostly not: the froxel grid has a fixed size |
+| `glass` | 1.8 | partly |
+| `water` | 0.5 | partly |
+| `dlMirrors` | 0.4 | no |
+| `bloom` | 0.3 | no |
+| `farFog`, `grain`, `lens` | 0.2–0.3 each | no |
+| `autoExposure`, `star`, `clouds` (clear night) | none measurable | |
+
+Per-encoder timings (`NIGHTFALL_ENCODER_TIMING=1`) are a poor guide to what
+a pass costs the frame: encoders overlap, so a pass can show 2 ms and save
+nothing when removed. Use them to find candidates, then A/B the whole frame.
+
 ## Next steps
 
-- Keep textures for the largest scale and render into a smaller viewport, so
-  a scale change costs nothing (no new textures, no lost histories).
-- The output-size passes (TAA, distant lights, lens, bloom, output) cost
-  about 9 ms at 2560×1440 whatever the render scale. Running lens and bloom
-  at half size and merging the output passes would help most at low scales.
+- The city lights (2.5 ms) and the froxel fog (about 2 ms of fixed cost) are
+  the largest parts of the frame that do not shrink with the render scale.
+  Neither has a cut found yet that keeps the picture: fewer lights or a
+  smaller froxel grid both change it.
+- The output-size passes (TAA, distant-light composite, output) still cost
+  their full price at every scale.
 - The DeferredLighting kernel is the largest single kernel on interior
   views (6 ms at 0.5).
 - Fixed since: the blocky steps in the pool seen from above. WaterPass read
