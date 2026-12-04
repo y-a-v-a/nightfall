@@ -47,7 +47,8 @@ kernel void lighting_composite(depth2d<float, access::read> depth [[texture(0)]]
     float3 f0 = mix(float3(0.04f), a.rgb, metallic);
     float4 gi = giDiffuse.read(gid);
     float4 refl = reflections.read(gid);
-    float ao = occlusion * gi.a;
+    // giDiffuse.rgb already carries ray-traced occlusion; gi.a is kept for specular occlusion only.
+    float ao = occlusion;
 
     float3 color = directDiffuse.read(gid).rgb + directSpecular.read(gid).rgb;
     color += diffuseColor * gi.rgb * ao;

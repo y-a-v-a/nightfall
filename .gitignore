@@ -2,3 +2,4 @@
 .swiftpm/
 /screenshot-*.png
 /shot*.png
+.claude/
