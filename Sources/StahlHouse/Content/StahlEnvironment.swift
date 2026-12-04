@@ -1,0 +1,84 @@
+import Foundation
+import Nightfall
+import simd
+
+/// Sky, moon, haze, wind and city glow for the two night presets.
+/// World Y is height above sea level, so fog and cloud heights are altitudes.
+enum StahlEnvironment {
+    /// Unit vector towards an object at compass `azimuth` and `altitude` (degrees).
+    static func direction(azimuth: Float, altitude: Float) -> SIMD3<Float> {
+        let a = azimuth * .pi / 180, h = altitude * .pi / 180
+        return SIMD3(sin(a) * cos(h), sin(h), -cos(a) * cos(h))
+    }
+
+    static func make(_ preset: NightPreset, era: LightingEra) -> Environment {
+        var e = Environment()
+        switch preset {
+        case .clear:
+            // The Shulman night, 9 May 1960 around 21:30 PDT (reference 3 and 4.10): Moon ~98 % full,
+            // ~34° high at azimuth ~135° (between the 21:00 and 22:00 positions, 30°/128° and 38°/142°).
+            // Full-moon illuminance at the zenith is ~0.25 lux; at 34° with ~0.3 airmass extinction
+            // at 240 m it is ≈ 0.13 lux.
+            e.moon.direction = direction(azimuth: 135, altitude: 34)
+            e.moon.illuminance = 0.13
+            e.moon.phase = 0.98
+            e.moon.color = SIMD3(0.88, 0.91, 1.0)
+            // Haze: ~20 km visibility at the basin floor (Koschmieder V = 3.912 / β → β ≈ 2e-4 /m),
+            // concentrated in the lowest ~500 m (scale height 400 m above sea level).
+            e.fog.density = 2.0e-4
+            e.fog.heightFalloff = 1.0 / 400
+            e.fog.baseHeight = 0
+            e.fog.anisotropy = 0.7
+            e.fog.albedo = SIMD3(0.92, 0.92, 0.93)
+            // Bortle 8–9: only the brightest stars.
+            e.stars.luminance = 0.25
+            e.stars.density = 0.06
+            e.stars.twinkle = 0.25
+            // Clouds off.
+            e.clouds.coverage = 0
+            e.clouds.baseAltitude = 1800
+            e.clouds.thickness = 400
+            e.clouds.density = 0.3
+            // Light night land breeze from the mountains towards the sea (blowing to the SSW), ~1.5 m/s.
+            e.wind.direction = simd_normalize(SIMD2(-0.35, 1.0))
+            e.wind.speed = 1.5
+            e.wind.gustiness = 0.25
+        case .hazy:
+            // A moonless, hazier night with a thin marine layer lit from below by the city.
+            e.moon.direction = direction(azimuth: 250, altitude: -20)
+            e.moon.illuminance = 0
+            e.moon.phase = 0.1
+            // ~9 km visibility (β ≈ 4.3e-4 /m), deeper haze layer (scale height 600 m).
+            e.fog.density = 4.3e-4
+            e.fog.heightFalloff = 1.0 / 600
+            e.fog.baseHeight = 0
+            e.fog.anisotropy = 0.65
+            e.fog.albedo = SIMD3(0.93, 0.93, 0.94)
+            e.stars.luminance = 0.15
+            e.stars.density = 0.02
+            e.stars.twinkle = 0.2
+            // May-grey stratus a few hundred metres above the house (reference 4.9: base 300–600 m).
+            e.clouds.coverage = 0.75
+            e.clouds.baseAltitude = 650
+            e.clouds.thickness = 250
+            e.clouds.density = 0.45
+            e.wind.direction = simd_normalize(SIMD2(0.6, -0.8))   // weak onshore drift
+            e.wind.speed = 1.0
+            e.wind.gustiness = 0.15
+        }
+        // Urban sky glow at the horizon (nits) by lamp era (reference 4.9): LED neutral grey-white with a
+        // slight warm cast, HPS orange-pink, 1960 a weaker blue-green-white. A Bortle 9 horizon towards the
+        // basin is ~0.1–0.3 cd/m² (sky ~16–17 mag/arcsec² at the zenith is ~0.02 cd/m²).
+        let haze: Float = preset == .hazy ? 1.6 : 1.0
+        switch era {
+        case .led: e.atmosphere.skyGlow = SIMD3(0.15, 0.135, 0.115) * haze
+        case .sodium: e.atmosphere.skyGlow = SIMD3(0.20, 0.12, 0.06) * haze
+        case .shulman1960: e.atmosphere.skyGlow = SIMD3(0.05, 0.06, 0.06) * haze
+        }
+        e.atmosphere.skyGlowFalloff = 5
+        e.atmosphere.mieScale = preset == .hazy ? 2.0 : 1.3
+        // Placeholder ambient (until GI lands): the city's sky glow lighting the house faintly.
+        e.ambient = SIMD3(0.0025, 0.0024, 0.0026)
+        return e
+    }
+}
