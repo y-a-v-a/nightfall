@@ -108,7 +108,7 @@ public final class ForwardReflectionsPass: RenderPass {
         try resources.register(Self.frontDepthKey, TextureSpec(.depth32Float, usage: [.shaderRead], clear: .depth(0)))
         let reduced = TextureSize.render(1 / Float(block))
         try resources.register(Self.rawKey, TextureSpec(.rgba16Float, reduced))
-        try resources.register(Self.guideKey, TextureSpec(.r32Float, reduced))
+        try resources.register(Self.guideKey, TextureSpec(.rg32Float, reduced))   // linear depth, roughness
         try resources.registerHistory(Self.accumKey, history: Self.accumPrevKey, TextureSpec(.rgba16Float, reduced))
         try resources.registerHistory(Self.countKey, history: Self.countPrevKey, TextureSpec(.r16Float, reduced))
         try WaterRipples.register(resources)
