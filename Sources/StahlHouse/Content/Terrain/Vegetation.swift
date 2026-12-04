@@ -71,13 +71,15 @@ enum Vegetation {
         return (p, f)
     }
 
+    private static let ico0 = icosphere(subdivisions: 0)
     private static let ico1 = icosphere(subdivisions: 1)
     private static let ico2 = icosphere(subdivisions: 2)
 
     /// A lumpy foliage blob: icosphere displaced by noise, squashed vertically.
+    /// `coarse` uses the bare icosahedron (20 faces) for small clumps.
     static func blob(center: SIMD3<Float>, radius: Float, squash: Float = 0.75, roughness: Float = 0.35,
-                     seed: UInt32, detail: Bool = false, flatBottom: Float = 0.45) -> MeshGeometry {
-        let ico = detail ? ico2 : ico1
+                     seed: UInt32, detail: Bool = false, coarse: Bool = false, flatBottom: Float = 0.45) -> MeshGeometry {
+        let ico = coarse ? ico0 : (detail ? ico2 : ico1)
         var g = MeshGeometry()
         let freq: Float = 1.6
         for d in ico.positions {
@@ -210,17 +212,19 @@ enum Vegetation {
             let squash = rng.range(0.35, 0.5)
             let seed = rng.next()
             var local = ContentRNG(seed: seed)
-            let dome = s * 1.15
+            // About as wide as the old flat tuft, so the gaps between pads stay open.
+            let dome = s * 0.9
             batch.add(blob(center: c, radius: dome, squash: squash + 0.18, roughness: 0.4,
-                           seed: UInt32(truncatingIfNeeded: seed), detail: true, flatBottom: 0.3), materials.foliage)
-            let rim = 4 + local.int(3)
+                           seed: UInt32(truncatingIfNeeded: seed), detail: false, flatBottom: 0.3), materials.foliage)
+            // About 150 triangles a pad (80 + 3-4 x 20): every pine within 150 m of the house uses these.
+            let rim = 3 + local.int(2)
             let a0 = local.range(0, 2 * .pi)
             for i in 0..<rim {
                 let a = a0 + Float(i) / Float(rim) * 2 * .pi + local.range(-0.35, 0.35)
-                let r = dome * local.range(0.8, 1.1)
+                let r = dome * local.range(0.65, 0.9)
                 let q = c + SIMD3(cos(a) * r, dome * local.range(-0.22, 0.05), sin(a) * r)
-                batch.add(blob(center: q, radius: dome * local.range(0.38, 0.55), squash: local.range(0.55, 0.8), roughness: 0.5,
-                               seed: UInt32(truncatingIfNeeded: local.next()), detail: false, flatBottom: 0.3), materials.foliage)
+                batch.add(blob(center: q, radius: dome * local.range(0.32, 0.45), squash: local.range(0.55, 0.8), roughness: 0.5,
+                               seed: UInt32(truncatingIfNeeded: local.next()), coarse: true, flatBottom: 0.3), materials.foliage)
             }
             tuftCount += 1
         }
