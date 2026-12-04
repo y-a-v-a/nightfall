@@ -196,12 +196,19 @@ final class CityTests: XCTestCase {
     }
 
     /// The emission map holds upward luminance: 5 lm up per cd over a texel's area / π.
+    /// The ground bounce warms the colour but keeps the luminance.
     func testEmissionMapUnits() {
         let p = SIMD3<Float>(1000, 100, 9000)
         let map = CityEmissionMap.render(lights: [DistantLight(position: p, color: SIMD3(1, 1, 1), intensity: 1000, size: 1, flickerSeed: 0)])
         let texel = (CityEmissionMap.boundsMax - CityEmissionMap.boundsMin) / Float(CityEmissionMap.resolution)
-        let sum = map.reduce(Float(0)) { $0 + $1.x }
+        let sum = map.reduce(SIMD3<Float>.zero, +)
         let expected = CityEmissionMap.upwardFluxPerCandela * 1000 / (.pi * texel.x * texel.y)
-        XCTAssertEqual(sum, expected, accuracy: expected * 0.01)
+        XCTAssertEqual(ColorMath.luminance(sum), expected, accuracy: expected * 0.01)
+        let tint = CityEmissionMap.groundTint
+        XCTAssertEqual(ColorMath.luminance(tint), 1, accuracy: 1e-4)
+        XCTAssertEqual(sum.x / sum.y, tint.x / tint.y, accuracy: 1e-3)
+        XCTAssertEqual(sum.z / sum.y, tint.z / tint.y, accuracy: 1e-3)
+        XCTAssertGreaterThan(tint.x, tint.y)
+        XCTAssertLessThan(tint.z, tint.y)
     }
 }
