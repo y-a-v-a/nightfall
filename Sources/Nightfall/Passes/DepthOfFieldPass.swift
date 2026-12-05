@@ -29,15 +29,22 @@ public final class DepthOfFieldPass: RenderPass {
     struct Params {
         var coc: SIMD4<Float>
         var shape: SIMD4<Float>
+        var temporal: SIMD4<Float>
     }
 
     static let halfKey: TextureKey = "dof.half"
     static let tilesKey: TextureKey = "dof.tiles"
     static let farKey: TextureKey = "dof.far"
     static let nearKey: TextureKey = "dof.near"
+    /// The stable circle of confusion (output size, r16Float, half-res px), a history pair.
+    static let cocKey: TextureKey = "dof.coc"
+    static let cocHistoryKey: TextureKey = "dof.cocHistory"
+    /// Weight of this frame's CoC in the history for still pixels (about the jitter cycle).
+    static let cocBlend: Float = 0.08
     static let mipCount = 5
     static let tileSize = 16
 
+    private let stableCoC: ComputeKernel
     private let prefilter: ComputeKernel
     private let tiles: ComputeKernel
     private let gather: ComputeKernel
@@ -47,6 +54,7 @@ public final class DepthOfFieldPass: RenderPass {
 
     public init(context: RenderContext) throws {
         let file = "DepthOfField.metal"
+        stableCoC = try ComputeKernel(context, file: file, function: "dof_stable_coc")
         prefilter = try ComputeKernel(context, file: file, function: "dof_prefilter")
         tiles = try ComputeKernel(context, file: file, function: "dof_tiles")
         gather = try ComputeKernel(context, file: file, function: "dof_gather")
@@ -63,11 +71,12 @@ public final class DepthOfFieldPass: RenderPass {
         try r.register(Self.farKey, TextureSpec(.rgba16Float, .output(0.5)))
         try r.register(Self.nearKey, TextureSpec(.rgba16Float, .output(0.5)))
         try r.register(Self.tilesKey, TextureSpec(.rg16Float, .output(1.0 / Float(2 * Self.tileSize))))
+        try r.registerHistory(Self.cocKey, history: Self.cocHistoryKey, TextureSpec(.r16Float, .output()))
         registered = true
     }
 
     private func release(_ r: FrameResources) {
-        for key in [Self.halfKey, Self.farKey, Self.nearKey, Self.tilesKey] { r.unregister(key) }
+        for key in [Self.halfKey, Self.farKey, Self.nearKey, Self.tilesKey, Self.cocKey] { r.unregister(key) }
         registered = false
     }
 
@@ -138,17 +147,29 @@ public final class DepthOfFieldPass: RenderPass {
         // Rim boost 0.3 (was 0.6). Small blur discs are gathered with only 7 samples (a centre and
         // one ring of 6), so a strong rim turned each small bright point into a ring of dots: the
         // "DOF rings" on the pool water. Real lens bokeh has only a faintly brighter edge.
+        let historyValid = !frame.historyInvalid && r.isHistoryValid(Self.cocKey)
         let params = Params(coc: SIMD4(cocScale, camera.focusDistance, maxRadius, 0),
                             shape: SIMD4(0.3, simd_clamp(post.bokehCatsEye, 0, 1) * 0.6,
-                                         Float(frame.outputSize.x) / outputHeight, reach))
+                                         Float(frame.outputSize.x) / outputHeight, reach),
+                            temporal: SIMD4(historyValid ? 1 : 0, Self.cocBlend, 0, 0))
 
         let halfTex = r.texture(Self.halfKey)
         let depth = try r.mipView(.linearDepthPyramid, level: 0)
         let resolved = r.texture(.resolved)
-        try prefilter.dispatch(frame, width: halfTex.width, height: halfTex.height) { enc in
-            enc.setTextures([resolved, depth, halfTex], startingAt: 0)
-            enc.setValue(params, index: NFBufferIndex.pass)
-        }
+        let coc = r.texture(Self.cocKey)
+        let enc0 = try frame.makeComputeEncoder("dof.coc")
+        frame.bindCommon(enc0)
+        enc0.setTexture(depth, index: 0)
+        enc0.setTexture(r.texture(.velocity), index: 1)
+        enc0.setTexture(r.texture(Self.cocHistoryKey), index: 2)
+        enc0.setTexture(coc, index: 3)
+        enc0.setValue(params, index: NFBufferIndex.pass)
+        stableCoC.encode(enc0, width: coc.width, height: coc.height)
+        enc0.setTexture(resolved, index: 0)
+        enc0.setTexture(coc, index: 1)
+        enc0.setTexture(halfTex, index: 2)
+        prefilter.encode(enc0, width: halfTex.width, height: halfTex.height)
+        enc0.endEncoding()
         if halfTex.mipmapLevelCount > 1 {
             let blit = try frame.makeBlitEncoder("dof.mips")
             blit.generateMipmaps(for: halfTex)
@@ -169,7 +190,11 @@ public final class DepthOfFieldPass: RenderPass {
         // From here on postColor is its own texture (drop TemporalResolvePass's alias to resolved).
         r.setExternal(.postColor, nil)
         let post2 = r.texture(.postColor)
-        enc.setTextures([resolved, depth, farTex, nearTex, post2], startingAt: 0)
+        enc.setTexture(resolved, index: 0)
+        enc.setTexture(coc, index: 1)
+        enc.setTexture(farTex, index: 2)
+        enc.setTexture(nearTex, index: 3)
+        enc.setTexture(post2, index: 4)
         composite.encode(enc, width: post2.width, height: post2.height)
         enc.endEncoding()
     }
