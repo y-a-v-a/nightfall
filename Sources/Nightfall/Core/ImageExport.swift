@@ -36,6 +36,12 @@ public enum ImageExport {
 
     /// Copies an 8-bit RGBA/BGRA texture to the CPU (waits for the GPU).
     public static func read(_ texture: MTLTexture, context: RenderContext) throws -> Image {
+        let isBGRA: Bool
+        switch texture.pixelFormat {
+        case .bgra8Unorm, .bgra8Unorm_srgb: isBGRA = true
+        case .rgba8Unorm, .rgba8Unorm_srgb: isBGRA = false
+        default: throw NightfallError.unsupported("readback of \(texture.pixelFormat)")
+        }
         let w = texture.width, h = texture.height
         let rowBytes = w * 4
         let buffer = try context.makeBuffer(length: rowBytes * h, label: "Readback")
@@ -49,13 +55,8 @@ public enum ImageExport {
         if let error = cb.error { throw NightfallError.io("readback failed: \(error)") }
         var pixels = [UInt8](repeating: 0, count: rowBytes * h)
         pixels.withUnsafeMutableBytes { $0.copyMemory(from: UnsafeRawBufferPointer(start: buffer.contents(), count: rowBytes * h)) }
-        switch texture.pixelFormat {
-        case .bgra8Unorm, .bgra8Unorm_srgb:
+        if isBGRA {
             for i in stride(from: 0, to: pixels.count, by: 4) { pixels.swapAt(i, i + 2) }
-        case .rgba8Unorm, .rgba8Unorm_srgb:
-            break
-        default:
-            throw NightfallError.unsupported("readback of \(texture.pixelFormat)")
         }
         return Image(width: w, height: h, pixels: pixels)
     }
