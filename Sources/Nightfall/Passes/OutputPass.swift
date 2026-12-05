@@ -7,8 +7,11 @@ import simd
 /// final = encode(dither(grain(LUT(display(vignette(WB(exposure ·
 ///         (keep·postColor + bloom + lensFlare))))))))
 ///
-/// bloom is the light the glare moved (BloomPass, already weighted) and
-/// keep = 1 − its share, per channel, so the glare adds no light.
+/// bloom is the light the glare moved (BloomPass, already weighted). The
+/// image gives up exactly what BloomPass reports it took (`BloomPass.Applied`:
+/// its share per channel of the whole pixel, or with a bloom threshold of the
+/// pixel's part over it), so the glare neither adds nor loses light, and takes
+/// nothing when BloomPass is disabled.
 ///
 /// - Display transform (`post.toneMapper`): `agx` (AgX-style log-domain
 ///   sigmoid with `toneContrast` / `toneShoulder`, solved in
@@ -19,11 +22,15 @@ import simd
 /// - 3D grade LUT (32³): `post.colorGrade` (`neutral`, `nightFilm`) blended by
 ///   `gradeIntensity`, or a custom LUT via `setCustomLUT`.
 /// - Output sharpening (RCAS, `upscaling.sharpness`) after the temporal resolve.
-/// - Vignette, film grain (∝ sqrt(ISO/800), zero at black and white),
-///   triangular dither that never lifts black, optional lateral chromatic
-///   aberration and distortion.
+/// - Vignette, film grain (∝ sqrt(ISO/800), zero at black and white; in EDR
+///   on the SDR range), triangular dither of one step of the target's encoding
+///   (8- or 10-bit) that never lifts black, optional lateral chromatic
+///   aberration and distortion (sharpening still applies there).
 /// - EDR: with `post.edr` and an rgba16Float target, writes extended linear
-///   Rec.709 (1.0 = SDR white) up to `post.edrHeadroom`.
+///   Rec.709 (1.0 = SDR white) up to `post.edrHeadroom`. Middle grey stays at
+///   the SDR level for every tone mapper: AgX extends its shoulder into the
+///   headroom, ACES (an SDR curve) stays within SDR white, and the grade LUT
+///   is addressed with SDR white at 1, so mid-tones grade as in SDR.
 ///
 /// Inputs:  postColor, bloomPyramid mip 0, lensFlare, `exposure` buffer, and
 ///          the G-buffer / lighting textures / `debug` for debug views.
@@ -40,7 +47,7 @@ public final class OutputPass: RenderPass {
     /// The display transform baked over log2 scene colour (48³), rebuilt when its inputs change.
     private let bakedSize = 48
     private var bakedTexture: MTLTexture
-    private var bakedKey: [Float]?
+    private var bakedKey: BakeKey?
     private var lutGeneration = 0
     private var lutContents: RenderSettings.Post.ColorGrade?
     private var customLUT: [SIMD4<Float>]?
@@ -58,7 +65,27 @@ public final class OutputPass: RenderPass {
         var sharpen: SIMD4<Float>
         var bloomKeep: SIMD4<Float>
         var flags: UInt32
-        var pad0: UInt32 = 0, pad1: UInt32 = 0, pad2: UInt32 = 0
+        var ditherLSB: Float = 1.0 / 255.0
+        var pad1: UInt32 = 0, pad2: UInt32 = 0
+    }
+
+    /// One step of the target's display encoding: the triangular dither is ±1 of it.
+    static func ditherLSB(for format: MTLPixelFormat) -> Float {
+        switch format {
+        case .bgr10a2Unorm, .rgb10a2Unorm: return 1.0 / 1023.0
+        // Extended range: 1024 steps over −0.752941…1.25098.
+        case .bgra10_xr, .bgra10_xr_srgb, .bgr10_xr, .bgr10_xr_srgb: return 2.003921 / 1023.0
+        case .rgba16Unorm: return 1.0 / 65535.0
+        default: return 1.0 / 255.0
+        }
+    }
+
+    /// What the baked display LUT depends on (rebuilt when it changes).
+    private struct BakeKey: Equatable {
+        var curveA: SIMD4<Float>, curveB: SIMD4<Float>, curveC: SIMD4<Float>
+        var headroom: Float, inset: Float, log2Max: Float
+        var flags: UInt32
+        var lutGeneration: Int
     }
 
     public init(context: RenderContext) throws {
@@ -147,25 +174,28 @@ public final class OutputPass: RenderPass {
         let aureole = frame.resources.textureIfPresent(DistantLightsPass.aureoleForOutput)
         if aureole != nil { flags |= 128 }
         let headroom = edr ? max(post.edrHeadroom, 1) : 1
-        let curve = toneCurve(post, headroom: post.toneMapper == .aces ? 1 : headroom)
+        // AgX extends its shoulder into the headroom (middle grey kept); ACES stays SDR in EDR (Output.metal).
+        let curve = toneCurve(post, headroom: post.toneMapper == .agx ? headroom : 1)
         let wb = ColorGrading.whiteBalanceMatrix(kelvin: post.whiteBalance, tint: post.whiteBalanceTint).transpose
         let iso = max(frame.camera.iso, 25)
+        // Exactly the share BloomPass took (zero when it did not run, is disabled or bloom is off).
+        let glare = BloomPass.consumeApplied(frame)
+        let glareApplied = glare.strength.max() > 0
         let aspect = Float(target.width) / Float(target.height)
         let params = Params(
             wbRow0: SIMD4(wb.columns.0, 0), wbRow1: SIMD4(wb.columns.1, 0), wbRow2: SIMD4(wb.columns.2, 0),
             curveA: SIMD4(curve.pivotX, curve.pivotY, curve.slope, curve.log2Min),
             curveB: SIMD4(curve.log2Max, curve.toePower, curve.shoulderPower, curve.toeScale),
             curveC: SIMD4(curve.shoulderScale, simd_clamp(post.hueRestore, 0, 1), simd_clamp(post.gradeIntensity, 0, 1), Float(lutSize)),
-            film: SIMD4(post.bloom ? 1 : 0, post.vignette, post.grain * sqrt(iso / 800), headroom),
+            film: SIMD4(glareApplied ? 1 : 0, post.vignette, post.grain * sqrt(iso / 800), headroom),
             lens: SIMD4(post.chromaticAberration, post.distortion, aspect, simd_clamp(post.toneInset, 0, 1)),
             sharpen: SIMD4(frame.settings.upscaling.mode == .native ? 0 : simd_clamp(frame.settings.upscaling.sharpness, 0, 1),
                            -15, 5 + log2(headroom), Float(bakedSize)),
-            bloomKeep: SIMD4(SIMD3(repeating: 1) - BloomPass.strength(frame: frame), 0),
-            flags: flags)
+            bloomKeep: SIMD4(SIMD3(repeating: 1) - glare.strength, glare.threshold),
+            flags: flags, ditherLSB: Self.ditherLSB(for: target.pixelFormat))
         // Re-bake the display LUT when anything it depends on changed.
-        let key: [Float] = [params.curveA.x, params.curveA.y, params.curveA.z, params.curveA.w, params.curveB.x, params.curveB.y,
-                            params.curveB.z, params.curveB.w, params.curveC.x, params.curveC.y, params.curveC.z,
-                            params.film.w, params.lens.w, params.sharpen.z, Float(flags & (4 | 8 | 16 | 32)), Float(lutGeneration)]
+        let key = BakeKey(curveA: params.curveA, curveB: params.curveB, curveC: params.curveC, headroom: params.film.w,
+                          inset: params.lens.w, log2Max: params.sharpen.z, flags: flags & (4 | 8 | 16 | 32), lutGeneration: lutGeneration)
         if key != bakedKey {
             try bake.dispatch(frame, width: bakedSize, height: bakedSize, depth: bakedSize) { enc in
                 enc.setTexture(bakedTexture, index: 0)
@@ -177,13 +207,25 @@ public final class OutputPass: RenderPass {
         try fullscreen.draw(frame, to: [target]) { enc in
             enc.setFragmentBuffer(r.buffer(.exposure), offset: 0, index: NFBufferIndex.pass)
             enc.setFragmentValue(params, index: NFBufferIndex.pass + 1)
-            enc.setFragmentTextures([
-                r.texture(.postColor), r.texture(.bloomPyramid), r.textureIfPresent(.lensFlare),
-                r.texture(.gbufferAlbedo), r.texture(.gbufferNormal), r.texture(.gbufferMaterial), r.texture(.gbufferEmissive),
-                r.texture(.velocity), r.texture(.linearDepthPyramid), r.texture(.directDiffuse), r.texture(.directSpecular),
-                r.texture(.giDiffuse), r.texture(.reflections), r.texture(.shadowMask), r.texture(.debug), r.texture(.sceneColor),
-                bakedTexture, aureole ?? r.texture(.debug),
-            ], startingAt: 0)
+            // One call per slot (an array literal here was a heap allocation every frame).
+            enc.setFragmentTexture(r.texture(.postColor), index: 0)
+            enc.setFragmentTexture(r.texture(.bloomPyramid), index: 1)
+            enc.setFragmentTexture(r.textureIfPresent(.lensFlare), index: 2)
+            enc.setFragmentTexture(r.texture(.gbufferAlbedo), index: 3)
+            enc.setFragmentTexture(r.texture(.gbufferNormal), index: 4)
+            enc.setFragmentTexture(r.texture(.gbufferMaterial), index: 5)
+            enc.setFragmentTexture(r.texture(.gbufferEmissive), index: 6)
+            enc.setFragmentTexture(r.texture(.velocity), index: 7)
+            enc.setFragmentTexture(r.texture(.linearDepthPyramid), index: 8)
+            enc.setFragmentTexture(r.texture(.directDiffuse), index: 9)
+            enc.setFragmentTexture(r.texture(.directSpecular), index: 10)
+            enc.setFragmentTexture(r.texture(.giDiffuse), index: 11)
+            enc.setFragmentTexture(r.texture(.reflections), index: 12)
+            enc.setFragmentTexture(r.texture(.shadowMask), index: 13)
+            enc.setFragmentTexture(r.texture(.debug), index: 14)
+            enc.setFragmentTexture(r.texture(.sceneColor), index: 15)
+            enc.setFragmentTexture(bakedTexture, index: 16)
+            enc.setFragmentTexture(aureole ?? r.texture(.debug), index: 17)
         }
     }
 }

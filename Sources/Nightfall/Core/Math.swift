@@ -285,15 +285,21 @@ public extension Float {
 
 /// Small helpers used by content code.
 public enum ColorMath {
-    /// Approximate linear sRGB colour of a black body (Kelvin), normalised so max channel = 1.
+    /// Linear Rec.709 colour of a black body (Kelvin), normalised so max channel = 1.
+    ///
+    /// Colour temperatures follow one convention, the white balance's
+    /// (`ColorGrading.whiteBalanceMatrix`): a 6500 K Planckian radiator is display
+    /// white. So this is the CIE Planckian colour of `kelvin` as seen adapted to
+    /// 6500 K (von Kries in CAT02), which makes a lamp of K kelvin exactly neutral
+    /// under a white balance of K, and 6500 K exactly (1, 1, 1). (The plain
+    /// Planckian chromaticity in Rec.709, whose white is D65 and not the 6500 K
+    /// Planckian point, came out about 5.6 % short of green after the matching
+    /// white balance; the Tanner Helland fit before that, 6–8 %.) Below about
+    /// 2000 K the colour is outside Rec.709 (blue would be negative) and is clipped,
+    /// so it is only nearly neutral there.
     public static func blackbody(kelvin: Float) -> SIMD3<Float> {
-        // The CIE Planckian locus (the same curve white balance uses), turned into
-        // linear Rec.709. A lamp of K kelvin is then exactly neutral under a white
-        // balance of K. (The Tanner Helland fit used before was 6–8 % short of green
-        // at 2700–4000 K, so warm lamps turned magenta after white balance.)
-        let xy = ColorGrading.planckianXY(kelvin: kelvin)
-        let xyz = SIMD3(xy.x / xy.y, 1, (1 - xy.x - xy.y) / xy.y)
-        let lin = simd_max(ColorGrading.xyzToRGB * xyz, SIMD3(repeating: 0))
+        let balance = ColorGrading.whiteBalanceMatrix(kelvin: kelvin, tint: 0)
+        let lin = simd_max(balance.inverse * SIMD3<Float>(repeating: 1), SIMD3(repeating: 0))
         return lin / Swift.max(lin.max(), 1e-6)
     }
 

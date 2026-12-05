@@ -46,21 +46,25 @@ kernel void exposure_clear(device atomic_uint* histogram [[buffer(NFBufferIndexP
     if (gid < EXPOSURE_BINS) atomic_store_explicit(&histogram[gid], 0u, memory_order_relaxed);
 }
 
+// Dispatched as whole EXPOSURE_GROUP × EXPOSURE_GROUP threadgroups (ExposurePass.encodeHistogram,
+// never partial edge groups), so the fixed set of threads that clears and flushes the threadgroup
+// bins always exists. Threads past the image only take part in that.
+#define EXPOSURE_GROUP 8
+
 kernel void exposure_histogram(texture2d<float> resolved [[texture(0)]],
                                device atomic_uint* histogram [[buffer(NFBufferIndexPass)]],
                                constant ExposureParams& p [[buffer(NFBufferIndexPass + 1)]],
                                uint2 gid [[thread_position_in_grid]],
-                               uint lid [[thread_index_in_threadgroup]],
-                               uint2 gridSize [[threads_per_grid]],
-                               uint2 groupSize [[threads_per_threadgroup]]) {
+                               uint2 lid2 [[thread_position_in_threadgroup]]) {
     threadgroup atomic_uint local[EXPOSURE_BINS];
-    uint groupThreads = groupSize.x * groupSize.y;
+    const uint groupThreads = EXPOSURE_GROUP * EXPOSURE_GROUP;
+    uint lid = lid2.y * EXPOSURE_GROUP + lid2.x;
     for (uint i = lid; i < EXPOSURE_BINS; i += groupThreads) atomic_store_explicit(&local[i], 0u, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // One thread per 2×2 block: the bilinear tap at the shared corner averages four pixels.
     float2 size = float2(resolved.get_width(), resolved.get_height());
-    if (gid.x < gridSize.x && gid.y < gridSize.y && float(gid.x * 2 + 1) < size.x && float(gid.y * 2 + 1) < size.y) {
+    if (float(gid.x * 2 + 1) < size.x && float(gid.y * 2 + 1) < size.y) {
         float2 uv = (float2(gid) * 2.0f + 1.0f) / size;
         float lum = nf_luminance(nf_sanitize(resolved.sample(nf_linear_clamp, uv, level(0)).rgb));
         float t = saturate((log2(max(lum, 1e-6f)) - p.minLog2) / p.log2Range);
@@ -108,13 +112,18 @@ kernel void exposure_adapt(device const uint* histogram [[buffer(NFBufferIndexPa
         target = frame.ev100;
     }
     target -= p.compensation;
+    // A broken camera setting (aperture 0, negative shutter) must not give inf/NaN: the TAA
+    // history would keep it. Camera.ev100 is already sanitised; this is the GPU-side guard.
+    bool prevValid = state.valid > 0.5f && nf_is_finite(state.ev100);
+    target = nf_sanitize_range(target, NF_EV100_MIN, NF_EV100_MAX, prevValid ? state.ev100 : 0.0f);
 
     float ev = target;
-    if (p.reset < 0.5f && state.valid > 0.5f && p.autoMode > 0.5f) {
-        float prev = state.ev100;
+    if (p.reset < 0.5f && prevValid && p.autoMode > 0.5f) {
+        float prev = clamp(state.ev100, NF_EV100_MIN, NF_EV100_MAX);
         float speed = target > prev ? p.speedUp : p.speedDown;
         // Exponential approach: frame-rate independent; `speed` is the rate constant (1/s).
         ev = prev + (target - prev) * (1.0f - exp(-speed * max(frame.deltaTime, 0.0f)));
+        ev = nf_sanitize_range(ev, NF_EV100_MIN, NF_EV100_MAX, target);
     }
     state.ev100 = ev;
     state.valid = 1.0f;
