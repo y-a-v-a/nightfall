@@ -55,6 +55,14 @@ inline float cloud_distance_up(float y0, float dy, float H) {
     return 2.0f * c / (dy + sqrt(max(dy * dy + 4.0f * a * c, 0.0f)));
 }
 
+// Distance along a descending ray (dy < 0) to world height H below its start y0: the nearer
+// root of a t^2 + dy t + (y0 - H) = 0, written as 2c / (-dy + sqrt(disc)) (c = y0 - H > 0).
+// The textbook (-dy - sqrt(disc)) / 2a cancels catastrophically when a is tiny (a steep view
+// down: a ~ 1e-8 .. 1e-11, and exactly 0 straight down). `disc` must be >= 0.
+inline float cloud_distance_down(float dy, float c, float disc) {
+    return 2.0f * c / max(-dy + sqrt(disc), 1e-30f);
+}
+
 // Entry and exit distances of the cloud slab. Returns false when missed.
 inline bool cloud_slab(float y0, float dy, float base, float top, thread float& t0, thread float& t1) {
     if (y0 < base) {
@@ -67,16 +75,18 @@ inline bool cloud_slab(float y0, float dy, float base, float top, thread float& 
         } else {
             float a = (1.0f - dy * dy) / (2.0f * CLOUD_PLANET_RADIUS);
             float disc = dy * dy - 4.0f * a * (y0 - base);
-            t1 = disc >= 0.0f ? (-dy - sqrt(disc)) / (2.0f * a) : cloud_distance_up(y0, 0.0f, top) * 2.0f;
+            t1 = disc >= 0.0f ? cloud_distance_down(dy, y0 - base, disc) : cloud_distance_up(y0, 0.0f, top) * 2.0f;
         }
     } else {
         if (dy >= 0.0f) return false;
         float a = (1.0f - dy * dy) / (2.0f * CLOUD_PLANET_RADIUS);
         float discT = dy * dy - 4.0f * a * (y0 - top);
         if (discT < 0.0f) return false;
-        t0 = (-dy - sqrt(discT)) / (2.0f * a);
+        t0 = cloud_distance_down(dy, y0 - top, discT);
         float discB = dy * dy - 4.0f * a * (y0 - base);
-        t1 = discB >= 0.0f ? (-dy - sqrt(discB)) / (2.0f * a) : (-dy + sqrt(discT)) / (2.0f * a);
+        // Missing the base, the ray grazes the layer and leaves through the top again (far root;
+        // a is not small there, so the textbook form is accurate).
+        t1 = discB >= 0.0f ? cloud_distance_down(dy, y0 - base, discB) : (-dy + sqrt(discT)) / (2.0f * a);
     }
     return t1 > t0 && t0 < CLOUD_MAX_DISTANCE;
 }

@@ -57,6 +57,57 @@ final class AtmosphereReviewFixTests: XCTestCase {
         return scene
     }
 
+    // MARK: Finding 5: cloud slab intersection
+
+    /// Entry and exit of the cloud slab in double precision (the same branches as `cloud_slab`).
+    private static func slabReference(y0: Double, dy: Double, base: Double, top: Double, radius: Double) -> (Double, Double)? {
+        let a = (1 - dy * dy) / (2 * radius)
+        func up(_ h: Double) -> Double { let c = h - y0; return 2 * c / (dy + (dy * dy + 4 * a * c).squareRoot()) }
+        func down(_ h: Double) -> Double? {
+            let c = y0 - h, disc = dy * dy - 4 * a * c
+            return disc >= 0 ? 2 * c / (-dy + disc.squareRoot()) : nil
+        }
+        if y0 < base { return (up(base), up(top)) }
+        if y0 < top { return (0, dy >= 0 ? up(top) : (down(base) ?? .nan)) }
+        guard dy < 0, let t0 = down(top) else { return nil }
+        let discT = dy * dy - 4 * a * (y0 - top)
+        return (t0, down(base) ?? (-dy + discT.squareRoot()) / (2 * a))
+    }
+
+    /// Steep views down from inside or above the layer used to cancel catastrophically (a hole at
+    /// dy = -0.9999, NaN straight down, a few percent elsewhere).
+    func testCloudSlabMatchesDoublePrecision() throws {
+        let context = try RenderContext()
+        let base: Float = 1500, top: Float = 2300, radius: Double = 6_360_000
+        var cases: [(Float, Float)] = []
+        for dy: Float in [-1, -0.99999, -0.9999, -0.99, -0.7, -0.3, -0.05] {
+            cases.append((base + 400, dy))      // inside the layer
+            cases.append((top + 1000, dy))      // above it
+            cases.append((top + 20000, dy))     // far above it
+        }
+        for dy: Float in [0.05, 0.5, 0.9999, 1] { cases.append((10, dy)); cases.append((base + 400, dy)) }
+        var inputs: [Float] = []
+        for c in cases { inputs += [c.0, c.1] }
+        let out = try runProbe(context, includes: ["Cloud.metal"], body: """
+            for (uint i = 0; i < \(cases.count)u; ++i) {
+                float t0 = -1.0f, t1 = -1.0f;
+                bool hit = cloud_slab(in[2 * i], in[2 * i + 1], \(base)f, \(top)f, t0, t1);
+                out[3 * i] = hit ? 1.0f : 0.0f; out[3 * i + 1] = t0; out[3 * i + 2] = t1;
+            }
+            """, inputs: inputs, outputs: cases.count * 3)
+        for (i, c) in cases.enumerated() {
+            let gpu = (out[3 * i + 1], out[3 * i + 2])
+            guard let ref = Self.slabReference(y0: Double(c.0), dy: Double(c.1), base: Double(base), top: Double(top), radius: radius)
+            else { XCTAssertEqual(out[3 * i], 0, "y0 \(c.0) dy \(c.1): should miss"); continue }
+            // Beyond the march's 60 km the slab is not used; the hit flag covers it.
+            if ref.0 >= 60_000 { continue }
+            XCTAssertEqual(out[3 * i], 1, "y0 \(c.0) dy \(c.1): should hit")
+            XCTAssertTrue(gpu.0.isFinite && gpu.1.isFinite, "y0 \(c.0) dy \(c.1): \(gpu)")
+            XCTAssertEqual(Double(gpu.0), ref.0, accuracy: max(ref.0 * 2e-4, 0.05), "t0, y0 \(c.0) dy \(c.1)")
+            XCTAssertEqual(Double(gpu.1), ref.1, accuracy: max(ref.1 * 2e-4, 0.05), "t1, y0 \(c.0) dy \(c.1)")
+        }
+    }
+
     // MARK: Finding 11: cloud step count
 
     /// maxSteps below 12 used to hand `clamp(x, 12, maxSteps)` a lower bound above its upper bound.
