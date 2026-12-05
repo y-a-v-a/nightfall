@@ -26,9 +26,9 @@ final class ShadowReviewFixTests: XCTestCase {
 
     /// A ground, a few boxes, and `lights` shadowed sphere lights in a row.
     private func makeRig(lights: Int, mode: AreaLight.ShadowMode = .cached, settings: RenderSettings = .high,
-                         passes: [RenderPass]? = nil) throws -> Rig {
+                         passes: ((RenderContext) throws -> [RenderPass])? = nil) throws -> Rig {
         let context = try RenderContext()
-        let renderer = try Renderer(context: context, settings: settings, passes: passes)
+        let renderer = try Renderer(context: context, settings: settings, passes: passes?(context))
         renderer.fixedTimeStep = 1.0 / 60.0
         guard let shadow = renderer.pass(ShadowPass.self) else { throw XCTSkip("no ShadowPass") }
         let scene = Scene()
@@ -215,6 +215,16 @@ final class ShadowReviewFixTests: XCTestCase {
             try rig.render(3)
             XCTAssertEqual(rig.shadow.lastStats.shadowedLights, 2, "atlas \(atlas)")
         }
+    }
+
+    // MARK: - 5. Stand-ins without LightClusterPass
+
+    /// Without LightClusterPass the lighting reads a stand-in cluster grid;
+    /// it used to be 4 KB against a 27 KB grid (out-of-bounds reads).
+    func testLightingWithoutClusterPassRenders() throws {
+        let rig = try makeRig(lights: 3, passes: { try Renderer.makeDefaultPasses(context: $0).filter { !($0 is LightClusterPass) } })
+        try rig.render(3)
+        XCTAssertEqual(rig.shadow.lastStats.shadowedLights, 3)
     }
 
     // MARK: - castsShadow / visible at runtime

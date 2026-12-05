@@ -60,7 +60,9 @@ public final class DeferredLightingPass: RenderPass {
     private weak var translucentScene: SceneGPU?
     private var hasTranslucentCasters = false
 
-    // Stand-ins when a producer's resources are missing (custom pass lists).
+    // Stand-ins when a producer's resources are missing (custom pass lists):
+    // without LightClusterPass no area light is lit, without ShadowPass
+    // nothing is shadowed.
     private let dummyDepth: MTLTexture
     private let dummyDepthArray: MTLTexture
     private let dummyColor: MTLTexture
@@ -94,7 +96,15 @@ public final class DeferredLightingPass: RenderPass {
         dummyDepthArray = try texture(.depth32Float, .type2DArray, "DeferredLighting.dummyDepthArray")
         dummyColor = try texture(.rgba8Unorm, .type2D, "DeferredLighting.dummyColor")
         dummyColorArray = try texture(.rgba8Unorm, .type2DArray, "DeferredLighting.dummyColorArray")
-        dummyBuffer = try context.makeBuffer(length: 4096, label: "DeferredLighting.dummyBuffer")
+        // Zeros, as large as anything it stands in for: an empty cluster grid
+        // (every count 0, so the index list is never read), no local shadow
+        // entries (atlasRect.z = 0: "not rendered"), shadow data with
+        // params.w = 0 (off).
+        let standInLength = max(NFConstants.clusterCount * MemoryLayout<NFClusterEntry>.stride,
+                                ShadowPass.maxLocalShadows * MemoryLayout<NFLocalShadow>.stride,
+                                MemoryLayout<NFShadowData>.stride, 4096)
+        dummyBuffer = try context.makeBuffer(length: standInLength, label: "DeferredLighting.dummyBuffer")
+        memset(dummyBuffer.contents(), 0, dummyBuffer.length)
         lightTextures = try texture(.rgba16Float, .type2DArray, "DeferredLighting.noLightTextures")
         lightTextureLayers = try context.makeBuffer(length: 16, label: "DeferredLighting.lightTextureLayers")
 
