@@ -535,4 +535,54 @@ final class RayTracingReviewFixTests: XCTestCase {
         let none = try reflectionUpsample(offset: SIMD2(0, 0)) { _, _ in SIMD4(0, 0, 0, 0) }
         XCTAssertEqual(none[7][7], SIMD4<Float>(0, 0, 0, 0))
     }
+
+    // MARK: - Irradiance cache: far probes after a light change
+
+    /// Probes far from surfaces idle on seven turns in eight, but rays leaving
+    /// their cascade read them. After a light change they must not stay stale
+    /// for 8 periods: every far probe is refreshed during the boost (and at
+    /// the latest on its next turn after it).
+    func testFarProbesFollowALightChange() throws {
+        let context = try RenderContext()
+        try XCTSkipUnless(context.capabilities.supportsRayTracing, "needs ray tracing")
+        var settings = RenderSettings.recommended(for: context.capabilities, quality: .film)
+        settings.dynamicResolution.enabled = false
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let scene = IrradianceCacheTests.makeRoom()
+        let camera = Camera.lookingAt(eye: SIMD3(0, 1.5, 2.6), target: SIMD3(0, 1.2, 0))
+        let target = try ImageExport.makeTarget(context: context, width: 32, height: 32)
+        func snapshot() -> [Int: (coord: SIMD4<Int32>, luminance: Float)] {
+            renderer.waitUntilIdle()
+            let buffer = renderer.resources.buffer("rt.cacheProbes")
+            let probes = buffer.contents().bindMemory(to: RTCacheProbe.self, capacity: RTConstants.probesPerCascade)
+            var result: [Int: (SIMD4<Int32>, Float)] = [:]
+            for i in 0..<RTConstants.probesPerCascade {   // cascade 0: the probes inside the room
+                let p = probes[i]
+                let valid = (p.coord.w & 0x0F) == 1, far = (p.coord.w & 0x10) != 0
+                // Inside the room only (outside, the room light does not reach).
+                let pos = SIMD3<Float>(Float(p.coord.x), Float(p.coord.y), Float(p.coord.z)) * IrradianceCache.baseSpacing
+                let inside = abs(pos.x) < 2.9 && abs(pos.z) < 2.9 && pos.y > 0.1 && pos.y < 2.9
+                guard valid && far && inside else { continue }
+                result[i] = (p.coord, 0.2126 * p.shR.x + 0.7152 * p.shG.x + 0.0722 * p.shB.x)
+            }
+            return result
+        }
+        for _ in 0..<40 { try renderer.render(scene: scene, camera: camera, to: target) }
+        let before = snapshot()
+        XCTAssertGreaterThan(before.count, 3, "the premise: the room has probes far from every surface")
+        // The light drops to 1 %; 10 boost frames, then one cascade-0 period (64 frames).
+        scene.areaLights[0].luminance *= 0.01
+        for _ in 0..<(IrradianceCache.boostFrames + 64) { try renderer.render(scene: scene, camera: camera, to: target) }
+        let after = snapshot()
+        var stale: [String] = []
+        var compared = 0
+        for (i, b) in before {
+            guard let a = after[i], a.coord.x == b.coord.x, a.coord.y == b.coord.y, a.coord.z == b.coord.z, b.luminance > 1e-3 else { continue }
+            compared += 1
+            if a.luminance > 0.8 * b.luminance { stale.append("probe \(i): \(b.luminance) -> \(a.luminance)") }
+        }
+        XCTAssertGreaterThan(compared, 3)
+        XCTAssertTrue(stale.isEmpty, "\(stale.count) of \(compared) far probes still hold the old light: \(stale.prefix(5))")
+    }
 }

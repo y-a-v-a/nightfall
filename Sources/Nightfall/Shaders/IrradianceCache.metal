@@ -69,14 +69,22 @@ kernel void rt_cache_update(device const RTCacheProbe* probes [[buffer(NFBufferI
     float3 probePos = float3(coord) * spacing;
     uint index = c * RT_CACHE_PROBES_PER_CASCADE + slot;
 
-    // coord.w: bits 0-3 state, bit 4 "far from surfaces", bits 8+ number of updates (capped).
+    // coord.w: bits 0-3 state, bit 4 "far from surfaces", bits 8-15 number of
+    // updates (capped), bits 16-23 the light epoch of the last update.
     RTCacheProbe old = probes[index];
     int oldState = old.coord.w & 0x0F;
-    int oldCount = old.coord.w >> 8;
+    int oldCount = (old.coord.w >> 8) & 0xFF;
+    uint oldEpoch = uint(old.coord.w >> 16) & RT_CACHE_EPOCH_MASK;
+    uint epoch = up.count.w & RT_CACHE_EPOCH_MASK;
     bool same = all(old.coord.xyz == coord) && oldState != RT_PROBE_EMPTY;
-    // Probes inside geometry or far from any surface are never used by surface
-    // lookups: refresh them only on one turn in eight.
-    bool idle = oldState == RT_PROBE_INSIDE || (old.coord.w & RT_PROBE_FAR_BIT) != 0;
+    // Probes inside geometry are never sampled, and probes far from any surface
+    // are never used by surface lookups: refresh them only on one turn in eight.
+    // Far probes are still read by rays that leave their own cascade
+    // (rt_far_radiance, probe rays continuing into a coarser cascade), so they
+    // do not idle while the lighting settles (cold start, light-change boost)
+    // nor until they have been updated once since the last lighting change.
+    bool farIdle = (old.coord.w & RT_PROBE_FAR_BIT) != 0 && (up.count.w & RT_CACHE_NO_IDLE) == 0u && oldEpoch == epoch;
+    bool idle = oldState == RT_PROBE_INSIDE || farIdle;
     if (same && idle && ((frame.frameIndex / up.period[c] + index) % 8u) != 0u) return;
 
     RTLightingContext ctx;
@@ -168,7 +176,7 @@ kernel void rt_cache_update(device const RTCacheProbe* probes [[buffer(NFBufferI
     p.shB = mix(shB, old.shB, hy);
     int count = same ? min(oldCount + 1, 255) : 1;
     p.coord = int4(coord, (backFraction > 0.25f ? RT_PROBE_INSIDE : RT_PROBE_VALID)
-                          | (farFromSurfaces ? RT_PROBE_FAR_BIT : 0) | (count << 8));
+                          | (farFromSurfaces ? RT_PROBE_FAR_BIT : 0) | (count << 8) | int(epoch << 16));
     stagedProbes[local] = p;
     stagedTarget[local] = index;
 }

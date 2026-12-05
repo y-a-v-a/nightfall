@@ -57,6 +57,9 @@ final class IrradianceCache {
     /// Signature when the last change was detected (`settings.gi.ignoreLightFlicker`).
     private var referenceSignature: [Float] = []
     private var boostLeft = 0
+    /// Counts detected lighting changes (mod 256, `RT_CACHE_EPOCH_MASK`):
+    /// far-from-surfaces probes idle only once updated in the current epoch.
+    private(set) var lightEpoch: UInt32 = 0
     /// True for `boostFrames` frames after a light changed (the GI temporal
     /// filter shortens its history over the same frames).
     var lightsChanging: Bool { boostLeft > 0 }
@@ -149,10 +152,12 @@ final class IrradianceCache {
                 referenceSignature = signature
             } else if Self.differs(signature, referenceSignature, relative: Self.flickerTolerance) {
                 boostLeft = Self.boostFrames
+                lightEpoch = (lightEpoch + 1) & 0xFF
                 referenceSignature = signature
             }
         } else if !coldStart && Self.differs(signature, lightSignature) {
             boostLeft = Self.boostFrames
+            lightEpoch = (lightEpoch + 1) & 0xFF
         }
         lightSignature = signature
         let boost = !coldStart && boostLeft > 0
@@ -172,6 +177,8 @@ final class IrradianceCache {
             u.firstGroup[c] = first
             first += count
         }
+        // Far probes never idle while the light settles (IrradianceCache.metal).
+        u.count.w = lightEpoch | (coldStart || boost ? Self.noIdleFlag : 0)
         p.info.z = first
         paramsBuffer.contents().storeBytes(of: p, as: RTCacheParams.self)
 
@@ -231,6 +238,9 @@ final class IrradianceCache {
         for (x, y) in zip(a, b) where abs(x - y) > max(relative * max(abs(x), abs(y)), 0.01) { return true }
         return false
     }
+
+    /// `RT_CACHE_NO_IDLE` in `RTCacheUpdate.count.w`.
+    static let noIdleFlag: UInt32 = 0x100
 
     /// Relative change of a light value that counts as a lighting change when
     /// `settings.gi.ignoreLightFlicker` is on (positions still move by 1 cm).
