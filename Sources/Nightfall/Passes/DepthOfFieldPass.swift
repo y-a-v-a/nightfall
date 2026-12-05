@@ -11,17 +11,19 @@ import simd
 /// from the camera (focal length, f-number, focus distance, and the height of
 /// the image on the sensor, `Camera.imageHeight`):
 /// radius = f²/(N·(s − f)) · (1 − s/d), far positive, near negative, capped at
-/// `maxBokehRadius` (fraction of the output height). Steps: prefilter (colour +
-/// CoC, then a mip chain), per-tile max CoC, an aperture-shaped gather with
-/// separate near and far fields, and a full-resolution composite into
-/// `postColor`. See DepthOfField.metal for the details.
+/// `maxBokehRadius` (fraction of the output height). Steps: a stable CoC at
+/// output resolution (jitter removed, accumulated in a small history so the
+/// matte does not flicker with the TAA jitter), prefilter (colour + CoC, then a
+/// mip chain), per-tile max CoC, an aperture-shaped gather with separate near
+/// and far fields (each sized by its own radius), and a full-resolution
+/// composite into `postColor`. See DepthOfField.metal for the details.
 ///
 /// Aperture shape: `apertureBlades` (< 3 = circular), `apertureRotation`
 /// (degrees), `apertureRoundness` (0 = straight blades, 1 = circle),
 /// `bokehCatsEye` (clipping towards the frame edges).
 ///
-/// Inputs:  resolved, linearDepthPyramid mip 0, camera.
-/// Outputs: postColor (a real texture while this pass runs).
+/// Inputs:  resolved, linearDepthPyramid mip 0, velocity, camera, `dof.cocHistory`.
+/// Outputs: postColor (a real texture while this pass runs), `dof.coc`.
 public final class DepthOfFieldPass: RenderPass {
     public let name = "DepthOfField"
     public var isEnabled = true
