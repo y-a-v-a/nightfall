@@ -250,4 +250,62 @@ final class RayTracingReviewFixTests: XCTestCase {
         XCTAssertLessThan(r[1].y, 1)
         XCTAssertEqual(r[2].y, 1, accuracy: 1e-6)
     }
+
+    // MARK: - Ray-traced instances that cast no shadow
+
+    /// An instance that is ray traced but not `.castsShadow` (absent from the
+    /// shadow maps) must not block shadow or visibility rays either, while
+    /// closest-hit (radiance) rays still see it. Opaque and cutout kinds.
+    func testTracedNoShadowInstancesDoNotBlockShadowRays() throws {
+        let scene = Scene()
+        let grey = scene.add(Material(name: "grey"))
+        var leaf = Material(name: "leaf")
+        leaf.alphaMode = .mask       // alpha 1 everywhere: solid, but takes the cutout path
+        let leafID = scene.add(leaf)
+        var glassMaterial = Material(name: "glass")
+        glassMaterial.alphaMode = .blend
+        glassMaterial.shadingModel = .glass
+        let glass = scene.add(glassMaterial)
+        scene.addInstance(of: scene.add(MeshBuilder.plane(size: SIMD2(40, 40)).mesh(name: "floor", material: grey)))
+        let quad = MeshBuilder.plane(size: SIMD2(2, 2))
+        let noShadow: InstanceFlags = [.rayTraced, .isStatic, .visible]
+        // x = 0: casts shadows; x = 4: opaque, no shadow; x = 8: cutout, no shadow; x = 12: glass, no shadow.
+        scene.addInstance(of: scene.add(quad.mesh(name: "caster", material: grey)), transform: simd_float4x4(translation: SIMD3(0, 2, 0)))
+        scene.addInstance(of: scene.add(quad.mesh(name: "emitters", material: grey)), transform: simd_float4x4(translation: SIMD3(4, 2, 0)),
+                          flags: noShadow)
+        scene.addInstance(of: scene.add(quad.mesh(name: "leaves", material: leafID)), transform: simd_float4x4(translation: SIMD3(8, 2, 0)),
+                          flags: noShadow)
+        scene.addInstance(of: scene.add(quad.mesh(name: "pane", material: glass)), transform: simd_float4x4(translation: SIMD3(12, 2, 0)),
+                          flags: noShadow)
+        let up = SIMD3<Float>(0, 1, 0)
+        let rays = [0, 4, 8, 12].map { (SIMD3<Float>(Float($0), 0.5, 0), up, Float(10)) }
+        let shadow = try traceProbe(scene, rays: rays, body: """
+            out[i] = float4(rt_occluded(scene, o, d, tMax) ? 1.0f : 0.0f,
+                            nf_trace_occluded(scene, o, d, 0.0f, tMax) ? 1.0f : 0.0f,
+                            rt_visibility(scene, true, o, d, tMax).x,
+                            rt_visibility(scene, false, o, d, tMax).x);
+            """)
+        let radiance = try traceProbe(scene, rays: rays, body: """
+            float3 T;
+            out[i] = float4(nf_trace_closest(scene, o, d, 0.0f, tMax).distance,
+                            rt_trace_opaque(scene, o, d, 0.0f, tMax).distance,
+                            rt_trace_scene(scene, o, d, 0.0f, tMax, T).distance,
+                            nf_trace_closest(scene, o, d, 0.0f, tMax, NF_RT_MASK_OPAQUE).distance);
+            """)
+        // The shadow caster blocks every kind of shadow query.
+        XCTAssertEqual(shadow[0], SIMD4(1, 1, 0, 0), "caster: \(shadow[0])")
+        for k in 1...3 {
+            XCTAssertEqual(shadow[k], SIMD4(0, 0, 1, 1), "no-shadow instance \(k) blocked a shadow ray: \(shadow[k])")
+        }
+        // Radiance rays still hit them (1.5 m up), glass only where glass counts as a hit.
+        for k in 0...2 {
+            XCTAssertEqual(radiance[k].x, 1.5, accuracy: 1e-3, "closest, instance \(k): \(radiance[k])")
+            XCTAssertEqual(radiance[k].y, 1.5, accuracy: 1e-3, "opaque trace, instance \(k): \(radiance[k])")
+            XCTAssertEqual(radiance[k].z, 1.5, accuracy: 1e-3, "scene trace, instance \(k): \(radiance[k])")
+            XCTAssertEqual(radiance[k].w, 1.5, accuracy: 1e-3, "kind mask OPAQUE, instance \(k): \(radiance[k])")
+        }
+        XCTAssertEqual(radiance[3].x, 1.5, accuracy: 1e-3, "closest hit sees the no-shadow pane")
+        XCTAssertEqual(radiance[3].y, 10, accuracy: 1e-3, "the opaque trace skips glass")
+        XCTAssertEqual(radiance[3].w, 10, accuracy: 1e-3, "kind mask OPAQUE leaves glass out")
+    }
 }

@@ -83,8 +83,10 @@ inline bool rt_hit_is_glass(constant NFSceneResources& scene, NFRayHit h, thread
 // acceleration structure and culled here, so this is one traversal no matter
 // how many panes the ray crosses (their tint is not applied). Alpha-tested
 // cutouts are hit where their alpha passes (a second, short query over the
-// cutout instances only, when the scene has any; RayTracing.h).
-inline NFRayHit rt_trace_opaque(constant NFSceneResources& scene, float3 origin, float3 dir, float tMin, float tMax) {
+// cutout instances only, when the scene has any; RayTracing.h). Pass
+// NF_RT_MASK_ALL | NF_RT_MASK_SHADOW_RAY for a shadow query.
+inline NFRayHit rt_trace_opaque(constant NFSceneResources& scene, float3 origin, float3 dir, float tMin, float tMax,
+                                uint mask = NF_RT_MASK_ALL) {
     NFRayHit r;
     r.hit = false;
     r.distance = tMax;
@@ -96,7 +98,7 @@ inline NFRayHit rt_trace_opaque(constant NFSceneResources& scene, float3 origin,
     intersector<triangle_data, instancing> isect;
     isect.assume_geometry_type(geometry_type::triangle);
     isect.set_opacity_cull_mode(opacity_cull_mode::non_opaque);
-    auto result = isect.intersect(ry, scene.accelerationStructure, NF_RT_MASK_ALL & ~NF_RT_MASK_CUTOUT);
+    auto result = isect.intersect(ry, scene.accelerationStructure, nf_rt_fast_mask(mask));
     if (result.type == intersection_type::triangle) {
         r.hit = true;
         r.distance = result.distance;
@@ -106,7 +108,7 @@ inline NFRayHit rt_trace_opaque(constant NFSceneResources& scene, float3 origin,
         r.barycentrics = result.triangle_barycentric_coord;
         r.frontFacing = result.triangle_front_facing;
     }
-    if (nf_rt_trace_cutouts(scene, NF_RT_MASK_ALL)) nf_trace_cutouts_closest(scene, origin, dir, tMin, r.distance, false, r);
+    if (nf_rt_trace_cutouts(scene, mask)) nf_trace_cutouts_closest(scene, origin, dir, tMin, r.distance, false, r, mask);
     return r;
 }
 
@@ -117,41 +119,44 @@ inline NFRayHit rt_trace_opaque(constant NFSceneResources& scene, float3 origin,
 // (further panes are not tinted); the ray is never reported as a miss while
 // opaque geometry lies behind the glass.
 inline NFRayHit rt_trace_scene(constant NFSceneResources& scene, float3 origin, float3 dir, float tMin, float tMax,
-                               thread float3& transmittance) {
+                               thread float3& transmittance, uint mask = NF_RT_MASK_ALL) {
     transmittance = 1.0f;
     float t0 = tMin;
     NFRayHit h;
     for (int i = 0; i <= RT_MAX_GLASS_LAYERS; ++i) {
-        h = nf_trace_closest(scene, origin, dir, t0, tMax);
+        h = nf_trace_closest(scene, origin, dir, t0, tMax, mask);
         float3 tint;
         if (!h.hit || !rt_hit_is_glass(scene, h, tint)) return h;
         transmittance *= tint;
         t0 = h.distance + 1e-3f;
     }
-    return rt_trace_opaque(scene, origin, dir, t0, tMax);
+    return rt_trace_opaque(scene, origin, dir, t0, tMax, mask);
 }
 
 // Any-hit shadow query with the smallest intersector: no triangle data (the
 // hit position and barycentrics are not needed), opaque, triangles only.
 // Glass is culled (non-opaque): light passes through windows untinted.
 // Alpha-tested cutouts block where their alpha passes (second query, as above).
+// Instances that cast no shadow do not block.
 inline bool rt_occluded(constant NFSceneResources& scene, float3 origin, float3 dir, float tMax) {
     if (!nf_scene_has_ray_tracing(scene)) return false;
+    const uint mask = NF_RT_MASK_ALL | NF_RT_MASK_SHADOW_RAY;
     ray ry(origin, dir, 0.0f, tMax);
     intersector<instancing> isect;
     isect.assume_geometry_type(geometry_type::triangle);
     isect.set_opacity_cull_mode(opacity_cull_mode::non_opaque);
     isect.accept_any_intersection(true);
-    if (isect.intersect(ry, scene.accelerationStructure, NF_RT_MASK_ALL & ~NF_RT_MASK_CUTOUT).type != intersection_type::none) return true;
-    return nf_rt_trace_cutouts(scene, NF_RT_MASK_ALL) && nf_trace_cutouts_occluded(scene, origin, dir, 0.0f, tMax, false);
+    if (isect.intersect(ry, scene.accelerationStructure, nf_rt_fast_mask(mask)).type != intersection_type::none) return true;
+    return nf_rt_trace_cutouts(scene, mask) && nf_trace_cutouts_occluded(scene, origin, dir, 0.0f, tMax, false, mask);
 }
 
 // Transmittance along a segment (0 when an opaque surface blocks it).
-// Without glass in the scene this is a single any-hit query.
+// Without glass in the scene this is a single any-hit query. A shadow query:
+// instances that cast no shadow neither block nor tint.
 inline float3 rt_visibility(constant NFSceneResources& scene, bool hasGlass, float3 origin, float3 dir, float tMax) {
     if (!hasGlass) return rt_occluded(scene, origin, dir, tMax) ? float3(0.0f) : float3(1.0f);
     float3 transmittance;
-    NFRayHit h = rt_trace_scene(scene, origin, dir, 0.0f, tMax, transmittance);
+    NFRayHit h = rt_trace_scene(scene, origin, dir, 0.0f, tMax, transmittance, NF_RT_MASK_ALL | NF_RT_MASK_SHADOW_RAY);
     return h.hit ? float3(0.0f) : transmittance;
 }
 

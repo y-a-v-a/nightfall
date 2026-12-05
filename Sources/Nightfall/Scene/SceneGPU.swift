@@ -525,8 +525,11 @@ public final class SceneGPU {
         // Queries that use force_opacity(opaque) still see everything as before.
         // The instance mask (NF_RT_MASK_*) selects by kind; see RayTracing.h.
         d.options = options
-        let excluded = excludedPrefixes.contains { inst.name.hasPrefix($0) }
-        d.mask = (inst.flags.contains(.rayTraced) && blasIndex != nil && !excluded) ? mask : 0
+        let excluded = !excludedPrefixes.isEmpty && excludedPrefixes.contains { inst.name.hasPrefix($0) }
+        // Not in the shadow maps, so not in ray-traced shadows either: the
+        // kind bits move to the no-shadow nibble (ShaderTypes.h).
+        let kinds = inst.flags.contains(.castsShadow) ? mask : mask << NFConstants.rtMaskNoShadowShift
+        d.mask = (inst.flags.contains(.rayTraced) && blasIndex != nil && !excluded) ? kinds : 0
         d.intersectionFunctionTableOffset = 0
         d.accelerationStructureIndex = UInt32(blasIndex ?? 0)
         return d

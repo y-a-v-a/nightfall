@@ -29,6 +29,10 @@ public enum NFConstants {
     /// Instances with alpha-tested submeshes (and no other bit).
     public static let rtMaskCutout: UInt32 = 0x08
     public static let rtMaskAll: UInt32 = 0xFF
+    /// Instances that are ray traced but cast no shadow carry their kind bits
+    /// shifted up by this much (`NF_RT_MASK_NO_SHADOW_SHIFT`): shadow and
+    /// visibility rays leave them out, every other ray still hits them.
+    public static let rtMaskNoShadowShift: UInt32 = 4
 }
 
 public struct NFFrameFlags: OptionSet {
