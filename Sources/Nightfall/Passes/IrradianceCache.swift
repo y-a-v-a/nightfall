@@ -68,8 +68,27 @@ final class IrradianceCache {
 
     init(context: RenderContext) throws {
         let rt = context.capabilities.supportsRayTracing
-        updateKernel = rt ? try ComputeKernel(context, file: "IrradianceCache.metal", function: "rt_cache_update") : nil
-        commitKernel = rt ? try ComputeKernel(context, file: "IrradianceCache.metal", function: "rt_cache_commit") : nil
+        var update = rt ? try ComputeKernel(context, file: "IrradianceCache.metal", function: "rt_cache_update") : nil
+        if let pipeline = update?.pipeline, !Self.fitsSIMDGroups(pipeline) {
+            // The cache would read other probes' rays: run without it (GI
+            // falls back to the ambient for further bounces) rather than wrong.
+            context.log?("Irradiance cache off: rt_cache_update needs SIMD groups of \(RTConstants.cacheRays) threads "
+                         + "(threadExecutionWidth \(pipeline.threadExecutionWidth), "
+                         + "maxTotalThreadsPerThreadgroup \(pipeline.maxTotalThreadsPerThreadgroup))")
+            update = nil
+        }
+        updateKernel = update
+        commitKernel = update != nil ? try ComputeKernel(context, file: "IrradianceCache.metal", function: "rt_cache_commit") : nil
+    }
+
+    /// rt_cache_update gives each probe one SIMD group: thread tid works on
+    /// probe tid / RT_CACHE_RAYS and the group reduces its rays with simd_sum.
+    /// That holds only when a SIMD group is exactly RT_CACHE_RAYS threads and
+    /// the 1D threadgroup (`MTLComputeCommandEncoder.dispatch`: up to 64
+    /// threads) is a whole number of them.
+    static func fitsSIMDGroups(_ pipeline: MTLComputePipelineState) -> Bool {
+        let threadgroup = min(64, pipeline.maxTotalThreadsPerThreadgroup)
+        return pipeline.threadExecutionWidth == RTConstants.cacheRays && threadgroup % RTConstants.cacheRays == 0
     }
 
     static func register(_ resources: FrameResources) throws {

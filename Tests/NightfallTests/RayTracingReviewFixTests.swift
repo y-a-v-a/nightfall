@@ -585,4 +585,14 @@ final class RayTracingReviewFixTests: XCTestCase {
         XCTAssertGreaterThan(compared, 3)
         XCTAssertTrue(stale.isEmpty, "\(stale.count) of \(compared) far probes still hold the old light: \(stale.prefix(5))")
     }
+
+    /// rt_cache_update's SIMD-group assumptions hold for the real pipeline
+    /// (otherwise the cache switches itself off).
+    func testCacheUpdateKernelFitsItsSIMDGroups() throws {
+        let context = try RenderContext()
+        try XCTSkipUnless(context.capabilities.supportsRayTracing, "needs ray tracing")
+        let pipeline = try context.shaders.computePipeline(file: "IrradianceCache.metal", function: "rt_cache_update")
+        XCTAssertTrue(IrradianceCache.fitsSIMDGroups(pipeline),
+                      "width \(pipeline.threadExecutionWidth), max \(pipeline.maxTotalThreadsPerThreadgroup)")
+    }
 }
