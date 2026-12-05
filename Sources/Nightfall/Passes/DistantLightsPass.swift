@@ -663,7 +663,7 @@ public final class DistantLightsPanoramaPass: RenderPass {
 }
 
 /// Parameters of DistantLights.metal (`DLParams`). Every member is a 16-byte vector, so the
-/// layout matches the Metal struct exactly (320 bytes).
+/// layout matches the Metal struct exactly (19 × 16 = 304 bytes).
 struct DLParams {
     var plane0 = SIMD4<Float>(), plane1 = SIMD4<Float>(), plane2 = SIMD4<Float>()
     var plane3 = SIMD4<Float>(), plane4 = SIMD4<Float>(), plane5 = SIMD4<Float>()

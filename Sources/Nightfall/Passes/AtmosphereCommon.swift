@@ -35,7 +35,7 @@ struct AtmosphereParams {
     var misc = SIMD4<Float>.zero
     var citySide = SIMD4<Float>.zero
 
-    static let fieldCount = 26
+    static let fieldCount = 27
 }
 
 /// Builds `AtmosphereParams` for a frame. Pure CPU work, a few microseconds.

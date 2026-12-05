@@ -9,9 +9,13 @@
 // (atmo_city_upwelling). That is what keeps them consistent where they meet.
 //
 // Units: the planet-scale atmosphere (Rayleigh, Mie, ozone, radii) works in
-// kilometres and 1/km, because float32 cannot resolve 240 m on a 6360 km
-// radius in metres. Everything near the ground (fog, clouds, world positions)
-// works in metres and 1/m, matching the rest of the renderer.
+// kilometres and 1/km, the units of the Bruneton model it follows. The unit
+// does not change float32's precision (a 6360 km radius holds to ~0.5 m in
+// metres and in kilometres alike); what costs precision near the ground is
+// differences such as r^2 - R^2, which the LUT parametrisation takes once (rho)
+// and the near-ground code avoids by working with altitudes (atmo_altitude_km,
+// flat-earth segments). Everything near the ground (fog, clouds, world
+// positions) works in metres and 1/m, matching the rest of the renderer.
 
 #ifndef NF_ATMOSPHERE_H
 #define NF_ATMOSPHERE_H
