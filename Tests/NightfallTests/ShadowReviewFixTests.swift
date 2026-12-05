@@ -15,6 +15,8 @@ final class ShadowReviewFixTests: XCTestCase {
         let scene: Scene
         let camera: Camera
         let target: MTLTexture
+        /// A dynamic box under the lights.
+        let mover: InstanceID
 
         func render(_ frames: Int = 1) throws {
             for _ in 0..<frames { try renderer.render(scene: scene, camera: camera, to: target) }
@@ -41,7 +43,8 @@ final class ShadowReviewFixTests: XCTestCase {
         scene.environment.moon.illuminance = 0.25
         let camera = Camera.lookingAt(eye: SIMD3(0, 3, 7), target: SIMD3(0, 0.5, -1))
         let target = try ImageExport.makeTarget(context: context, width: 160, height: 90)
-        return Rig(context: context, renderer: renderer, shadow: shadow, scene: scene, camera: camera, target: target)
+        let mover = scene.addInstance(of: box, transform: simd_float4x4(translation: SIMD3(0, 0.5, 1)), flags: .dynamic)
+        return Rig(context: context, renderer: renderer, shadow: shadow, scene: scene, camera: camera, target: target, mover: mover)
     }
 
     private static func light(_ i: Int, mode: AreaLight.ShadowMode = .cached) -> AreaLight {
@@ -138,5 +141,28 @@ final class ShadowReviewFixTests: XCTestCase {
             try rig.render()
         }
         assertAllPublished(rig, 0..<2, "with a moving light taking the budget")
+    }
+
+    // MARK: - 8. A light switched from .dynamic to .cached
+
+    /// A `.dynamic` light never fills the static cache tile; switched to
+    /// `.cached`, the first moving caster must redraw everything (and fill
+    /// the cache) instead of copying the empty cache tile over the map.
+    func testDynamicToCachedSwitchRedrawsTheStaticCache() throws {
+        let rig = try makeRig(lights: 1, mode: .dynamic)
+        try rig.render(3)
+        rig.scene.areaLights[0].shadowMode = .cached
+        try rig.render()
+        XCTAssertEqual(rig.shadow.lastStats.fullUpdates + rig.shadow.lastStats.dynamicUpdates, 0)
+
+        rig.scene.instances[rig.mover.index].transform = simd_float4x4(translation: SIMD3(0.2, 0.5, 1))
+        try rig.render()
+        XCTAssertEqual(rig.shadow.lastStats.dynamicUpdates, 0, "copied a never-drawn cache tile over the map")
+        XCTAssertEqual(rig.shadow.lastStats.fullUpdates, 1)
+
+        rig.scene.instances[rig.mover.index].transform = simd_float4x4(translation: SIMD3(0.4, 0.5, 1))
+        try rig.render()
+        XCTAssertEqual(rig.shadow.lastStats.dynamicUpdates, 1, "the cache tile should be valid now")
+        XCTAssertEqual(rig.shadow.lastStats.fullUpdates, 0)
     }
 }

@@ -1016,7 +1016,11 @@ public final class ShadowPass: RenderPass {
         for k in stale where updates.count < budget { updates.append((k, .full)) }
         for k in order where updates.count < budget {
             let rec = records[k]!
-            if rec.rendered && lights[k].shadowMode == .cached && rec.dynamicDirty { updates.append((k, .dynamicOnly)) }
+            // Redrawing only the moving casters needs the static tile in the
+            // cache (not there for a light that was `.dynamic` until now).
+            if rec.rendered && lights[k].shadowMode == .cached && rec.dynamicDirty {
+                updates.append((k, rec.cacheValid ? .dynamicOnly : .full))
+            }
         }
         let dynamicLights = order.filter { records[$0]!.rendered && lights[$0].shadowMode == .dynamic }
             .sorted { records[$0]!.lastDrawnFrame < records[$1]!.lastDrawnFrame }
