@@ -7,8 +7,11 @@ import simd
 /// final = encode(dither(grain(LUT(display(vignette(WB(exposure ·
 ///         (keep·postColor + bloom + lensFlare))))))))
 ///
-/// bloom is the light the glare moved (BloomPass, already weighted) and
-/// keep = 1 − its share, per channel, so the glare adds no light.
+/// bloom is the light the glare moved (BloomPass, already weighted). The
+/// image gives up exactly what BloomPass reports it took (`BloomPass.Applied`:
+/// its share per channel of the whole pixel, or with a bloom threshold of the
+/// pixel's part over it), so the glare neither adds nor loses light, and takes
+/// nothing when BloomPass is disabled.
 ///
 /// - Display transform (`post.toneMapper`): `agx` (AgX-style log-domain
 ///   sigmoid with `toneContrast` / `toneShoulder`, solved in
@@ -154,17 +157,20 @@ public final class OutputPass: RenderPass {
         let curve = toneCurve(post, headroom: post.toneMapper == .agx ? headroom : 1)
         let wb = ColorGrading.whiteBalanceMatrix(kelvin: post.whiteBalance, tint: post.whiteBalanceTint).transpose
         let iso = max(frame.camera.iso, 25)
+        // Exactly the share BloomPass took (zero when it did not run, is disabled or bloom is off).
+        let glare = BloomPass.consumeApplied(frame)
+        let glareApplied = glare.strength.max() > 0
         let aspect = Float(target.width) / Float(target.height)
         let params = Params(
             wbRow0: SIMD4(wb.columns.0, 0), wbRow1: SIMD4(wb.columns.1, 0), wbRow2: SIMD4(wb.columns.2, 0),
             curveA: SIMD4(curve.pivotX, curve.pivotY, curve.slope, curve.log2Min),
             curveB: SIMD4(curve.log2Max, curve.toePower, curve.shoulderPower, curve.toeScale),
             curveC: SIMD4(curve.shoulderScale, simd_clamp(post.hueRestore, 0, 1), simd_clamp(post.gradeIntensity, 0, 1), Float(lutSize)),
-            film: SIMD4(post.bloom ? 1 : 0, post.vignette, post.grain * sqrt(iso / 800), headroom),
+            film: SIMD4(glareApplied ? 1 : 0, post.vignette, post.grain * sqrt(iso / 800), headroom),
             lens: SIMD4(post.chromaticAberration, post.distortion, aspect, simd_clamp(post.toneInset, 0, 1)),
             sharpen: SIMD4(frame.settings.upscaling.mode == .native ? 0 : simd_clamp(frame.settings.upscaling.sharpness, 0, 1),
                            -15, 5 + log2(headroom), Float(bakedSize)),
-            bloomKeep: SIMD4(SIMD3(repeating: 1) - BloomPass.strength(frame: frame), 0),
+            bloomKeep: SIMD4(SIMD3(repeating: 1) - glare.strength, glare.threshold),
             flags: flags)
         // Re-bake the display LUT when anything it depends on changed.
         let key: [Float] = [params.curveA.x, params.curveA.y, params.curveA.z, params.curveA.w, params.curveB.x, params.curveB.y,

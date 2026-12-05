@@ -47,6 +47,21 @@ inline float nf_exposure_value(constant NFExposure& e, constant NFFrameUniforms&
     return clamp(x, NF_EXPOSURE_MIN, NF_EXPOSURE_MAX);
 }
 
+// MARK: - Bloom threshold
+
+// The part of `c` the glare takes when `bloomThreshold` > 0: a quadratic soft knee (knee = half the
+// threshold) on exposed luminance `e`·lum(c). BloomPass applies it per source pixel and OutputPass
+// takes the glare's share of exactly this from each pixel, so light under the threshold is neither
+// spread nor lost.
+inline float3 nf_bloom_knee(float3 c, float e, float threshold) {
+    float lum = nf_luminance(c) * e;
+    float knee = 0.5f * threshold;
+    float soft = clamp(lum - threshold + knee, 0.0f, 2.0f * knee);
+    soft = soft * soft / (4.0f * knee + 1e-5f);
+    float contribution = max(soft, lum - threshold) / max(lum, 1e-5f);
+    return c * contribution;
+}
+
 // MARK: - YCoCg (Malvar), used for TAA neighbourhood statistics.
 
 inline float3 nf_rgb_to_ycocg(float3 c) {

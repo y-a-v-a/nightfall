@@ -11,15 +11,21 @@ import Metal
 /// aperture falling like r^−3 (from the camera's f-number, `diffractionGlare`)
 /// and red-orange film halation of a fixed size on the film (`halation`).
 /// bloomPyramid mip 0 holds Σ w_i·level_i, and OutputPass adds it as
-/// (1 − Σ w_i)·image + bloom per channel, so the glare moves light around but
-/// never adds any. No threshold unless `bloomThreshold` > 0 (soft knee). The
-/// Karis average on the first step is available (`bloomFireflyReduction`)
-/// but off by default. Lens dirt: register a texture under
-/// `BloomPass.dirtMaskKey` and set `bloomDirt`.
+/// image − (Σ w_i)·taken + bloom per channel, so the glare moves light around
+/// but never adds or loses any. `taken` is the whole image, or with
+/// `bloomThreshold` > 0 (soft knee on exposed luminance) only the part over the
+/// threshold, applied per pixel on both sides. The Karis average on the first
+/// step is available (`bloomFireflyReduction`) but off by default. Lens dirt:
+/// register a texture under `BloomPass.dirtMaskKey` and set `bloomDirt` (it
+/// adds light where the dirt is).
+///
+/// What was applied is published under `appliedKey` (glare share per channel
+/// and threshold; zero when the pass is disabled, bloom is off or the chain is
+/// too short), and OutputPass takes exactly that share from the image.
 ///
 /// Inputs:  postColor, exposure buffer.
-/// Outputs: bloomPyramid mip 0 (read by OutputPass); `bloom.down` levels are
-///          reused by LensPass.
+/// Outputs: bloomPyramid mip 0 (read by OutputPass), `appliedKey`;
+///          `bloom.down` levels are reused by LensPass.
 public final class BloomPass: RenderPass {
     public let name = "Bloom"
     public var isEnabled = true
@@ -29,7 +35,19 @@ public final class BloomPass: RenderPass {
     static let upKey: TextureKey = "bloom.up"
     /// Optional lens-dirt texture (any size, rgb multiplies the wide glare). Registered by content.
     public static let dirtMaskKey: TextureKey = "bloom.dirtMask"
+    /// What this frame's glare took (CPU only, never read by the GPU): `Applied`, written by this
+    /// pass every frame and consumed (reset to zero) by OutputPass, so a frame without BloomPass
+    /// takes nothing.
+    static let appliedKey: BufferKey = "bloom.applied"
     static let maxLevels = 8
+
+    /// The glare applied this frame.
+    struct Applied: Equatable {
+        /// Share of each channel the glare took (Σ w_i).
+        var strength: SIMD3<Float> = .zero
+        /// Soft-knee threshold (exposed luminance) of what it took; 0 = all of the image.
+        var threshold: Float = 0
+    }
 
     struct DownParams {
         var srcTexel: SIMD2<Float>
@@ -49,6 +67,15 @@ public final class BloomPass: RenderPass {
     private let up: ComputeKernel
     private let clear: ComputeKernel
 
+    /// Inputs of the level weights, and the weights (rebuilt only when an input changes).
+    private struct WeightKey: Equatable {
+        var levels: Int
+        var strength: Float, tail: Float, halation: Float, halationRadius: Float
+        var optics: GlareModel.Optics
+        var diffraction: Bool
+    }
+    private var weightCache: (key: WeightKey, weights: [SIMD3<Float>], total: SIMD3<Float>)?
+
     public init(context: RenderContext) throws {
         down = try ComputeKernel(context, file: "Bloom.metal", function: "bloom_downsample")
         up = try ComputeKernel(context, file: "Bloom.metal", function: "bloom_upsample")
@@ -58,6 +85,7 @@ public final class BloomPass: RenderPass {
     public func resize(context: RenderContext, resources: FrameResources) throws {
         try resources.register(Self.downKey, TextureSpec(.rgba16Float, .output(0.5), mips: .count(Self.maxLevels)))
         try resources.register(Self.upKey, TextureSpec(.rgba16Float, .output(0.5), mips: .count(Self.maxLevels)))
+        try resources.register(Self.appliedKey, BufferSpec(length: MemoryLayout<Applied>.stride))
     }
 
     /// Normalised per-level weights for a kernel falling like r^-tail.
@@ -65,33 +93,52 @@ public final class BloomPass: RenderPass {
         GlareModel.powerLawWeights(levels: count, tail: tail)
     }
 
-    /// RGB weight of each level for this frame; their sum is the share of light the glare takes.
-    static func weights(frame: FrameContext, levels: Int) -> [SIMD3<Float>] {
+    /// RGB weight of each level for this frame, and their sum (the share of light the glare takes).
+    private func weights(frame: FrameContext, levels: Int) -> (weights: [SIMD3<Float>], total: SIMD3<Float>) {
         let post = frame.settings.post
         // The optics are always needed (halation's size is set by the pixel pitch); only the
         // aperture's diffraction follows `diffractionGlare`.
-        return GlareModel.bloomWeights(levels: levels, strength: post.bloomStrength, tail: post.bloomTail,
-                                       halation: post.halation, halationRadius: post.halationRadius,
-                                       optics: GlareModel.optics(frame: frame), diffraction: post.diffractionGlare)
+        let key = WeightKey(levels: levels, strength: post.bloomStrength, tail: post.bloomTail, halation: post.halation,
+                            halationRadius: post.halationRadius, optics: GlareModel.optics(frame: frame),
+                            diffraction: post.diffractionGlare)
+        if let c = weightCache, c.key == key { return (c.weights, c.total) }
+        let w = GlareModel.bloomWeights(levels: levels, strength: key.strength, tail: key.tail, halation: key.halation,
+                                        halationRadius: key.halationRadius, optics: key.optics, diffraction: key.diffraction)
+        let total = w.reduce(SIMD3<Float>.zero, +)
+        weightCache = (key, w, total)
+        return (w, total)
     }
 
-    /// Share of each channel the glare takes from the image (OutputPass keeps 1 minus this).
-    static func strength(frame: FrameContext) -> SIMD3<Float> {
-        guard frame.settings.post.bloom else { return .zero }
-        let levels = frame.resources.texture(downKey).mipmapLevelCount
-        return weights(frame: frame, levels: levels).reduce(SIMD3<Float>.zero, +)
+    /// Writes what the glare took this frame (OutputPass reads it).
+    private static func publish(_ applied: Applied, _ frame: FrameContext) {
+        guard let b = frame.resources.bufferIfPresent(appliedKey) else { return }
+        b.contents().storeBytes(of: applied, as: Applied.self)
+    }
+
+    /// What BloomPass published this frame, reset to nothing afterwards (OutputPass).
+    static func consumeApplied(_ frame: FrameContext) -> Applied {
+        guard let b = frame.resources.bufferIfPresent(appliedKey) else { return Applied() }
+        let applied = b.contents().load(as: Applied.self)
+        b.contents().storeBytes(of: Applied(), as: Applied.self)
+        return applied
     }
 
     public func execute(frame: FrameContext) throws {
-        guard frame.settings.post.bloom else { try writeNeutral(frame: frame); return }
+        // A one-level chain has nothing to spread the light over.
+        guard frame.settings.post.bloom, frame.resources.texture(Self.downKey).mipmapLevelCount > 1 else {
+            try writeNeutral(frame: frame)
+            return
+        }
         let enc = try frame.makeComputeEncoder("bloom")
         frame.bindCommon(enc)
         defer { enc.endEncoding() }
-        try encodeDownsample(frame: frame, enc)
-        try encodeUpsample(frame: frame, enc)
+        let threshold = max(frame.settings.post.bloomThreshold, 0)
+        try encodeDownsample(frame: frame, enc, threshold: threshold)
+        let total = try encodeUpsample(frame: frame, enc)
+        Self.publish(Applied(strength: total, threshold: threshold), frame)
     }
 
-    private func encodeDownsample(frame: FrameContext, _ enc: MTLComputeCommandEncoder) throws {
+    private func encodeDownsample(frame: FrameContext, _ enc: MTLComputeCommandEncoder, threshold: Float) throws {
         let r = frame.resources
         let post = frame.settings.post
         let downTex = r.texture(Self.downKey)
@@ -104,7 +151,7 @@ public final class BloomPass: RenderPass {
             let dst = try r.mipView(downTex, level: level)
             let p = DownParams(srcTexel: SIMD2(1 / Float(src.width), 1 / Float(src.height)),
                                karis: level == 0 ? post.bloomFireflyReduction : 0,
-                               threshold: level == 0 ? post.bloomThreshold : 0)
+                               threshold: level == 0 ? threshold : 0)
             enc.setTexture(src, index: 0)
             enc.setTexture(dst, index: 1)
             enc.setBuffer(exposure, offset: 0, index: NFBufferIndex.pass)
@@ -114,14 +161,15 @@ public final class BloomPass: RenderPass {
         }
     }
 
-    private func encodeUpsample(frame: FrameContext, _ enc: MTLComputeCommandEncoder) throws {
+    /// Returns the share of light the glare took (Σ w_i).
+    private func encodeUpsample(frame: FrameContext, _ enc: MTLComputeCommandEncoder) throws -> SIMD3<Float> {
         let r = frame.resources
         let post = frame.settings.post
         let downTex = r.texture(Self.downKey)
         let upTex = r.texture(Self.upKey)
         let levels = downTex.mipmapLevelCount
         // Up: up_i = w_i · down_i + tent(up_{i+1}); the smallest level enters with its own weight.
-        let weights = Self.weights(frame: frame, levels: levels)
+        let (weights, total) = self.weights(frame: frame, levels: levels)
         let dirt = r.textureIfPresent(Self.dirtMaskKey)
         var lower = try r.mipView(downTex, level: levels - 1)
         // The smallest level enters with its own weight; after that the chain is already weighted.
@@ -140,14 +188,17 @@ public final class BloomPass: RenderPass {
             lower = dst
             lowerWeight = SIMD3(repeating: 1)
         }
+        return total
     }
 
-    /// Disabled: no glare. The downsample chain still runs when LensPass needs it.
+    /// Disabled: no glare (and none taken from the image). The downsample chain still runs when
+    /// LensPass needs it.
     public func writeNeutral(frame: FrameContext) throws {
+        Self.publish(Applied(), frame)
         let enc = try frame.makeComputeEncoder("bloom")
         frame.bindCommon(enc)
         defer { enc.endEncoding() }
-        if frame.settings.post.lens { try encodeDownsample(frame: frame, enc) }
+        if frame.settings.post.lens { try encodeDownsample(frame: frame, enc, threshold: 0) }
         let mip0 = try frame.resources.mipView(.bloomPyramid, level: 0)
         enc.setTexture(mip0, index: 0)
         clear.encode(enc, width: mip0.width, height: mip0.height)

@@ -424,6 +424,69 @@ final class DepthOfFieldStabilityTests: XCTestCase {
     }
 }
 
+// MARK: - Glare: moves light, never adds or loses any
+
+final class GlareEnergyTests: XCTestCase {
+    /// Sum of the display-linear output (clamp tone mapper, everything under SDR white, so the output
+    /// is the exposed scene light) for a known image: a bright square and a dim one on black.
+    private func energy(_ configure: (inout RenderSettings) -> Void, bloomPassEnabled: Bool = true) throws -> Double {
+        let context = try PostHarness.context()
+        var settings = PostHarness.plainSettings()
+        settings.post.toneMapper = .clamp
+        settings.post.bloom = true
+        settings.post.bloomStrength = 0.25
+        configure(&settings)
+        let camera = PostHarness.camera()
+        let scale = 1 / camera.exposure
+        let image = KnownImagePass { x, y, w, h in
+            let dx = x - w / 2, dy = y - h / 2
+            if abs(dx) < 4 && abs(dy) < 4 { return SIMD3(repeating: 0.8 * scale) }       // over the threshold below
+            if abs(dx + 20) < 8 && abs(dy) < 8 { return SIMD3(repeating: 0.1 * scale) }  // under it
+            return .zero
+        }
+        let renderer = try PostHarness.renderer(context: context, settings: settings, inject: image, before: BloomPass.self)
+        renderer.pass(BloomPass.self)?.isEnabled = bloomPassEnabled
+        let target = try ImageExport.makeTarget(context: context, width: 128, height: 72, format: .rgba16Float)
+        for _ in 0..<2 { try renderer.render(scene: PostHarness.emptyScene(), camera: camera, to: target) }
+        renderer.waitUntilIdle()
+        let v = try PostHarness.readFloats(target, context: context)
+        var sum = 0.0
+        for i in stride(from: 0, to: v.count, by: 4) {
+            for c in 0..<3 { sum += Double(PostHarness.srgbToLinear(v[i + c])) }
+        }
+        return sum
+    }
+
+    /// The glare takes a share of the image and puts it back spread out: the total light stays the
+    /// same with bloom on, with BloomPass disabled while `post.bloom` is on (the image used to be
+    /// darkened by the glare's share with nothing added back), and with a bloom threshold (light under
+    /// the threshold used to be taken away without being spread).
+    func testGlareKeepsTheTotalLight() throws {
+        let off = try energy { $0.post.bloom = false }
+        XCTAssertGreaterThan(off, 10)
+        let on = try energy { _ in }
+        let disabled = try energy({ _ in }, bloomPassEnabled: false)
+        let threshold = try energy { $0.post.bloomThreshold = 0.5 }
+        let noDiffraction = try energy { $0.post.diffractionGlare = false }
+        print("glare energy: off \(off), on \(on), pass disabled \(disabled), threshold \(threshold), no diffraction \(noDiffraction)")
+        XCTAssertEqual(on / off, 1, accuracy: 0.03, "bloom on")
+        XCTAssertEqual(disabled / off, 1, accuracy: 0.01, "BloomPass disabled")
+        XCTAssertEqual(threshold / off, 1, accuracy: 0.03, "bloom threshold")
+        XCTAssertEqual(noDiffraction / off, 1, accuracy: 0.03, "no diffraction glare")
+    }
+
+    /// Halation is film's, not the aperture's: turning the diffraction glare off must not turn it off.
+    func testHalationDoesNotDependOnDiffractionGlare() {
+        let o = GlareModel.Optics(pixelAngle: 0.0005, focalLength: 35, fNumber: 4, blades: 6, roundness: 0.25, rotationDegrees: 0)
+        let with = GlareModel.bloomWeights(levels: 8, strength: 0, tail: 2.6, halation: 0.05, halationRadius: 0.12, optics: o)
+        let without = GlareModel.bloomWeights(levels: 8, strength: 0, tail: 2.6, halation: 0.05, halationRadius: 0.12, optics: o,
+                                              diffraction: false)
+        let total = without.reduce(SIMD3<Float>.zero, +)
+        XCTAssertEqual(total.x, 0.05 * GlareModel.halationTint.x, accuracy: 1e-5, "halation stays")
+        XCTAssertGreaterThan(with.reduce(SIMD3<Float>.zero, +).x, total.x, "diffraction adds its own share")
+    }
+}
+
 // MARK: - White balance: a K-kelvin lamp is neutral under a white balance of K
 
 final class WhiteBalanceTests: XCTestCase {

@@ -2,7 +2,8 @@
 //
 // final = encode(dither(grain(LUT(display(vignette(WB(exposure ·
 //                (keep·postColor + bloom + lensFlare))))))))
-// where bloom is the light the glare moved (BloomPass) and keep = 1 - its share, per channel.
+// where bloom is the light the glare moved (BloomPass) and keep·postColor stands for
+// postColor − share·taken (taken = postColor, or its part over the bloom threshold), per channel.
 //
 // Display transforms (scene-linear Rec.709 in, display-linear out):
 //   agx   — AgX-style: inset matrix (pulls saturated colours slightly towards
@@ -43,7 +44,7 @@ struct OutputParams {
     float4 film;       // x 1 = add the glare (bloom), y vignette, z grain amplitude, w EDR headroom (0 = SDR)
     float4 lens;       // x chromatic aberration (output px at the corner), y distortion, z aspect, w AgX inset strength
     float4 sharpen;    // x RCAS sharpness (0 = off), y/z log2 range of the baked LUT, w its size
-    float4 bloomKeep;  // rgb = share of the image the glare leaves in place (1 - its strength per channel)
+    float4 bloomKeep;  // rgb = 1 - the share the glare took per channel, w = its threshold (0 = it took from all of the image)
     uint flags;        // see OutputFlag
     uint _pad0, _pad1, _pad2;
 };
@@ -283,9 +284,12 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
             c = rcas(postColor, uint2(in.position.xy), exposureValue, params.sharpen.x);
         }
         c = nf_sanitize(c);
-        // Glare: bloom holds the light the glare moved (already weighted); the image keeps the rest.
+        // Glare: bloom holds the light the glare moved (already weighted); the image gives up the same
+        // share of what BloomPass took from it: all of it, or with a threshold the part over it (the
+        // same per-pixel soft knee), so light under the threshold stays where it is.
         if (params.film.x > 0.0f) {
-            c = c * params.bloomKeep.rgb + nf_sanitize(bloom.sample(nf_linear_clamp, suv, level(0)).rgb);
+            float3 taken = params.bloomKeep.w > 0.0f ? nf_bloom_knee(c, exposureValue, params.bloomKeep.w) : c;
+            c = c - (1.0f - params.bloomKeep.rgb) * taken + nf_sanitize(bloom.sample(nf_linear_clamp, suv, level(0)).rgb);
         }
         c += nf_sanitize(lensFlare.sample(nf_linear_clamp, suv).rgb);
         // The haze aureole around the city lights (a smooth glow, quarter size). Added here rather than
