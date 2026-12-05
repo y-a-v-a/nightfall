@@ -13,6 +13,17 @@
 // R2 sequence constants (Roberts 2018): 1/phi2, 1/phi2^2.
 #define RT_R2_A 0.7548776662466927f
 #define RT_R2_B 0.5698402909980532f
+// The same in 0.32 fixed point (round(a * 2^32)). The frame's R2 point is
+// computed in integers: frame * a wraps modulo 1 exactly, where float(frame) * a
+// in float32 kept no fractional bits once frame * a passed 2^24 / 2^23.
+#define RT_R2_A_FIXED 3242174889u
+#define RT_R2_B_FIXED 2447445414u
+
+// The frame's point of the R2 sequence, in [0, 1)^2, exact for every frame.
+inline float2 rt_r2(uint frame) {
+    uint2 x = uint2(frame * RT_R2_A_FIXED, frame * RT_R2_B_FIXED);
+    return float2(x >> 8u) * (1.0f / 16777216.0f);
+}
 
 // Two blue-noise numbers in [0, 1) for `pixel` at `frame`. `stream` decorrelates
 // independent users (GI rays, reflection rays, light selection, ...).
@@ -23,8 +34,7 @@ inline float2 rt_blue_noise(texture2d<float> blueNoise, uint2 pixel, uint frame,
     uint2 p = (pixel + offset) % size;
     float2 bn = blueNoise.read(p).rg + (0.5f / 256.0f);
     // Animate: add the frame's R2 point (wraps around the unit square).
-    uint f = frame & 0xFFFFu;
-    return fract(bn + float2(float(f) * RT_R2_A, float(f) * RT_R2_B));
+    return fract(bn + rt_r2(frame));
 }
 
 // Plain white-noise pair, for cases where blue noise is not needed.
