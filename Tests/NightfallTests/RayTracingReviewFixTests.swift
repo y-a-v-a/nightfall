@@ -432,4 +432,89 @@ final class RayTracingReviewFixTests: XCTestCase {
         let mirrored = try render(mirrored: true)
         XCTAssertLessThan(simd_distance(plain, mirrored), 3, "plain \(plain), mirrored \(mirrored)")
     }
+
+    // MARK: - Reflection upsample alignment
+
+    /// Runs refl_upsample on a 16 x 16 render with 2 x 2 trace blocks
+    /// (offset `offset`) over a flat, uniform surface, with `filtered` set to
+    /// `value(q)` at each trace pixel q. Returns the render-size output.
+    private func reflectionUpsample(offset: SIMD2<UInt32>, value: (Int, Int) -> SIMD4<Float>) throws -> [[SIMD4<Float>]] {
+        let context = try RenderContext()
+        let device = context.device
+        let pipeline = try context.shaders.computePipeline(file: "Reflection.metal", function: "refl_upsample")
+        let w = 16, h = 16, tw = 8, th = 8
+        func texture(_ format: MTLPixelFormat, _ width: Int, _ height: Int, storage: MTLStorageMode = .shared,
+                     usage: MTLTextureUsage = [.shaderRead]) throws -> MTLTexture {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
+            d.storageMode = storage
+            d.usage = usage
+            return try XCTUnwrap(device.makeTexture(descriptor: d))
+        }
+        func fill(_ t: MTLTexture, _ f: (Int, Int) -> SIMD4<Float>) {
+            var values: [SIMD4<Float>] = []
+            for y in 0..<t.height { for x in 0..<t.width { values.append(f(x, y)) } }
+            t.replace(region: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0, withBytes: values, bytesPerRow: t.width * 16)
+        }
+        let deviceDepth: Float = 0.5, near: Float = 0.1
+        let filtered = try texture(.rgba32Float, tw, th)
+        let guide = try texture(.rgba32Float, tw, th)
+        let normal = try texture(.rgba32Float, w, h)
+        let material = try texture(.rgba32Float, w, h)
+        let out = try texture(.rgba32Float, w, h, usage: [.shaderRead, .shaderWrite])
+        let depth = try texture(.depth32Float, w, h, storage: .private, usage: [.shaderRead, .renderTarget])
+        fill(filtered, value)
+        // Same depth, normal (oct (0, 0) in both) and roughness everywhere: only the tent weights differ.
+        fill(guide) { _, _ in SIMD4(near / deviceDepth, 0, 0, 0.5) }
+        fill(normal) { _, _ in SIMD4(0, 0, 0, 0) }
+        fill(material) { _, _ in SIMD4(0.5, 0, 1, 0) }
+        var params = RTPassParams()
+        params.traceSize = SIMD2(UInt32(tw), UInt32(th))
+        params.scale = SIMD2(2, 2)
+        params.pixelOffset = offset
+        var frame = NFFrameUniforms()
+        frame.renderSize = SIMD2(Float(w), Float(h))
+        frame.invRenderSize = 1 / frame.renderSize
+        frame.nearPlane = near
+        let cb = try context.makeCommandBuffer(label: "upsample test")
+        FrameResources.encodeClear(depth, .depth(Double(deviceDepth)), cb)
+        let enc = try XCTUnwrap(cb.makeComputeCommandEncoder())
+        enc.setTextures([filtered, guide, depth, normal, material, out], range: 0..<6)
+        enc.setBytes(&params, length: MemoryLayout<RTPassParams>.stride, index: NFBufferIndex.pass)
+        enc.setBytes(&frame, length: MemoryLayout<NFFrameUniforms>.stride, index: NFBufferIndex.frame)
+        enc.dispatch(pipeline, width: w, height: h)
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        if let error = cb.error { throw error }
+        var values = [SIMD4<Float>](repeating: .zero, count: w * h)
+        out.getBytes(&values, bytesPerRow: w * 16, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        return (0..<h).map { y in Array(values[(y * w)..<(y * w + w)]) }
+    }
+
+    /// One bright trace pixel: its reconstruction peaks at the trace pixel's
+    /// own render pixel and falls off symmetrically on both sides (it used to
+    /// be shifted half a trace pixel towards +x / +y).
+    func testReflectionUpsampleIsCentredOnTheTracePixel() throws {
+        for offset in [SIMD2<UInt32>(0, 0), SIMD2(1, 1), SIMD2(1, 0)] {
+            let q = SIMD2(3, 4)
+            let img = try reflectionUpsample(offset: offset) { x, y in
+                SIMD4(x == q.x && y == q.y ? 1 : 0, 0, 0, 1)
+            }
+            let own = SIMD2(q.x * 2 + Int(offset.x), q.y * 2 + Int(offset.y))
+            let peak = img[own.y][own.x].x
+            for d in 1...2 {
+                let left = img[own.y][own.x - d].x, right = img[own.y][own.x + d].x
+                let up = img[own.y - d][own.x].x, down = img[own.y + d][own.x].x
+                XCTAssertEqual(left, right, accuracy: 1e-4, "offset \(offset), x +-\(d): \(left) vs \(right)")
+                XCTAssertEqual(up, down, accuracy: 1e-4, "offset \(offset), y +-\(d): \(up) vs \(down)")
+                XCTAssertLessThan(right, peak, "offset \(offset): the peak is at the trace pixel's own pixel")
+                XCTAssertLessThan(down, peak, "offset \(offset): the peak is at the trace pixel's own pixel")
+            }
+        }
+        // A linear ramp over the trace grid is reproduced at the trace pixels' own pixels.
+        let img = try reflectionUpsample(offset: SIMD2(1, 0)) { x, _ in SIMD4(Float(x), 0, 0, 1) }
+        for qx in 2...5 {
+            XCTAssertEqual(img[8][qx * 2 + 1].x, Float(qx), accuracy: 1e-3, "trace pixel \(qx)")
+        }
+    }
 }

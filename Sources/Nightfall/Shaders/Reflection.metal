@@ -450,19 +450,21 @@ kernel void refl_upsample(texture2d<float> filtered [[texture(0)]],
     float lin = nf_linear_depth(d, frame);
     float3 N = nf_oct_decode(gNormal.read(gid).xy);
     float roughness = gMaterial.read(gid).r;
+    // Position in trace pixels: integer exactly at a trace pixel's own render
+    // pixel (gid = q * scale + pixelOffset gives pos = q), the convention of
+    // rt_reproject and gi_upsample.
     float2 pos = (float2(gid) - float2(params.pixelOffset)) / float2(params.scale);
-    float2 b = floor(pos);
-    float2 f = pos - b;
     int2 size = int2(params.traceSize);
     float4 sum = 0.0f;
     float wsum = 0.0f;
     float bestScore = -1.0f;
     float4 best = float4(0.0f);
-    // 3x3 trace pixels around the nearest one, tent weight 1.5 trace pixels wide:
-    // the old 2x2 bilinear showed the trace grid as blocks at quarter resolution.
-    float2 centre = pos - 0.5f;
-    int2 c0 = int2(floor(pos));
-    (void)b; (void)f;
+    // 3x3 trace pixels around the nearest one, tent weight 1.5 trace pixels wide
+    // centred on pos: the old 2x2 bilinear showed the trace grid as blocks at
+    // quarter resolution. (Centring the tent on pos - 0.5 shifted the image half
+    // a trace pixel towards +x/+y: at q's own pixel, q and q - 1 weighed the same.)
+    float2 centre = pos;
+    int2 c0 = int2(floor(pos + 0.5f));
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
             int2 q = clamp(c0 + int2(x, y), int2(0), size - 1);
