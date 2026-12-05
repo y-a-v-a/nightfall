@@ -34,7 +34,7 @@ final class RayTracingReviewFixTests: XCTestCase {
     /// Runs `body` (a kernel body with `o`, `d`, `tMax`, `scene`, writing
     /// `out[i]`) once per ray against `scene`'s acceleration structure.
     private func traceProbe(_ scene: Scene, rays: [(SIMD3<Float>, SIMD3<Float>, Float)], include: String = "HitLighting.h",
-                            body: String) throws -> [SIMD4<Float>] {
+                            body: String, prepare: ((RenderContext, SceneGPU) throws -> Void)? = nil) throws -> [SIMD4<Float>] {
         let context = try RenderContext()
         try XCTSkipUnless(context.capabilities.supportsRayTracing, "needs ray tracing")
         let library = try probeLibrary(context.device, """
@@ -52,6 +52,7 @@ final class RayTracingReviewFixTests: XCTestCase {
         """)
         let pipeline = try library.computePipeline(file: "Probe.metal", function: "probe")
         let gpu = try SceneGPU(context: context, scene: scene)
+        try prepare?(context, gpu)
         let origins = try context.makeBuffer(array: rays.map { SIMD4($0.0, $0.2) }, label: "probe.origins")
         let dirs = try context.makeBuffer(array: rays.map { SIMD4(simd_normalize($0.1), 0) }, label: "probe.dirs")
         let results = try context.makeBuffer(length: rays.count * 16, label: "probe.results")
@@ -762,5 +763,48 @@ final class RayTracingReviewFixTests: XCTestCase {
         let instances = gpu.instanceBuffer.contents().bindMemory(to: NFInstance.self, capacity: 3)
         XCTAssertEqual(instances[mover.index].modelMatrix.columns.3.z, 10)
         XCTAssertEqual(instances[mover.index].prevModelMatrix.columns.3.z, -10)
+    }
+
+    // MARK: - TLAS rebuild
+
+    /// A dynamic instance that travels far from where the TLAS was built
+    /// triggers a rebuild (in place); small moves only refit. Rays find the
+    /// instance where it is either way.
+    func testFarMovesRebuildTheTLAS() throws {
+        let scene = Scene()
+        let grey = scene.add(Material(name: "grey"))
+        let box = scene.add(MeshBuilder.box(size: SIMD3(1, 1, 1)).mesh(name: "box", material: grey))
+        for k in 0..<8 { scene.addInstance(of: box, transform: simd_float4x4(translation: SIMD3(Float(k) * 3, 0, 0))) }
+        let mover = scene.addInstance(of: box, transform: simd_float4x4(translation: SIMD3(0, 0, -5)), flags: .dynamic)
+        var rebuilds: [Int] = []
+        let down = SIMD3<Float>(0, -1, 0)
+        let r = try traceProbe(scene, rays: [(SIMD3(0, 10, -5), down, 20),       // where the mover started
+                                             (SIMD3(200, 10, 40), down, 20)],    // where it ends up
+                               body: "out[i] = float4(nf_trace_closest(scene, o, d, 0.0f, tMax).distance, 0.0f, 0.0f, 0.0f);",
+                               prepare: { context, gpu in
+            func frame(_ slot: Int) throws {
+                let cb = try context.makeCommandBuffer(label: "frame")
+                try gpu.update(scene: scene, slot: slot, time: 0, commandBuffer: cb)
+                cb.commit()
+                cb.waitUntilCompleted()
+                if let error = cb.error { throw error }
+            }
+            try frame(0)
+            rebuilds.append(gpu.tlasRebuildCount)
+            // A small move (well under its own size): refit only.
+            scene.instances[mover.index].transform = simd_float4x4(translation: SIMD3(0.3, 0, -5))
+            try frame(1)
+            rebuilds.append(gpu.tlasRebuildCount)
+            // Far away: rebuilt.
+            scene.instances[mover.index].transform = simd_float4x4(translation: SIMD3(200, 0, 40))
+            try frame(2)
+            rebuilds.append(gpu.tlasRebuildCount)
+            // Back to refits from the new build positions.
+            try frame(0)
+            rebuilds.append(gpu.tlasRebuildCount)
+        })
+        XCTAssertEqual(rebuilds, [0, 0, 1, 1])
+        XCTAssertEqual(r[0].x, 20, accuracy: 1e-3, "nothing left at the start: \(r[0])")
+        XCTAssertEqual(r[1].x, 9.5, accuracy: 1e-3, "the mover's top at its new place: \(r[1])")
     }
 }

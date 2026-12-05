@@ -96,6 +96,16 @@ public final class SceneGPU {
     private let resourceBuffers: [MTLBuffer]
     private var slotNeedsFullWrite: [Bool]
     private var refitScratch: MTLBuffer?
+    /// Scratch for rebuilding the TLAS in place (scenes with dynamic instances).
+    private var rebuildScratch: MTLBuffer?
+    /// Where each instance's bounds were centred, and their size, when the
+    /// TLAS was last built (refits keep the tree built for those positions).
+    private var buildCentres: [SIMD3<Float>] = []
+    private var buildSizes: [Float] = []
+    /// Refits since the TLAS was last built.
+    private var refitsSinceBuild = 0
+    /// How many times the TLAS was rebuilt after the first build (tests, diagnostics).
+    public private(set) var tlasRebuildCount = 0
     private let logRayTracingStats: Bool
     private var tlasDescriptor: MTLInstanceAccelerationStructureDescriptor?
     private var residency: MTLResidencySet?
@@ -295,6 +305,10 @@ public final class SceneGPU {
         let descriptors = instanceDescriptorBuffers.isEmpty ? nil :
             instanceDescriptorBuffers[slot].contents().bindMemory(to: MTLAccelerationStructureInstanceDescriptor.self, capacity: max(1, instanceCount))
         var anyDynamicMoved = false
+        // How far a dynamic instance has moved from where the TLAS was built,
+        // in units of its own size (see the rebuild below).
+        var maxDrift: Float = 0
+        let trackDrift = !buildCentres.isEmpty
         // Borrowed access: copying an Instance (name, material overrides)
         // retains and releases its storage, for every instance every frame.
         // Static instances are skipped on their flags alone once written.
@@ -314,6 +328,9 @@ public final class SceneGPU {
                     worldBounds[i] = meshes[meshIndex].bounds.transformed(by: transform)
                     if prev != transform { anyDynamicMoved = true }
                     lastTransforms[i] = transform
+                    if trackDrift {
+                        maxDrift = max(maxDrift, simd_length(worldBounds[i].center - buildCentres[i]) / buildSizes[i])
+                    }
                 }
                 var g = NFInstance()
                 g.modelMatrix = transform
@@ -343,8 +360,26 @@ public final class SceneGPU {
             guard let encoder = commandBuffer.makeAccelerationStructureCommandEncoder() else {
                 throw NightfallError.resourceCreationFailed("acceleration structure encoder for the TLAS refit")
             }
-            encoder.label = "SceneUpdate.refitTLAS"
-            encoder.refit(sourceAccelerationStructure: tlas, descriptor: desc, destinationAccelerationStructure: nil, scratchBuffer: scratch, scratchBufferOffset: 0)
+            // A refit keeps the tree that was built for the old positions and
+            // only grows its boxes: once instances have travelled far from
+            // there (or after many refits) the boxes overlap and traversal
+            // slows down. Then rebuild instead, in place: same descriptor and
+            // instance count, so the same allocation and resource ID (the
+            // argument buffers and the residency set stay valid). Like the
+            // refit, the build is ordered after earlier frames' reads of the
+            // TLAS by Metal's hazard tracking, so frames in flight are safe.
+            let rebuild = (maxDrift > Self.tlasRebuildDrift || refitsSinceBuild >= Self.tlasRebuildInterval) && rebuildScratch != nil
+            if rebuild, let buildScratch = rebuildScratch {
+                encoder.label = "SceneUpdate.rebuildTLAS"
+                encoder.build(accelerationStructure: tlas, descriptor: desc, scratchBuffer: buildScratch, scratchBufferOffset: 0)
+                refitsSinceBuild = 0
+                tlasRebuildCount += 1
+                recordBuildPositions(scene)
+            } else {
+                encoder.label = "SceneUpdate.refitTLAS"
+                encoder.refit(sourceAccelerationStructure: tlas, descriptor: desc, destinationAccelerationStructure: nil, scratchBuffer: scratch, scratchBufferOffset: 0)
+                refitsSinceBuild += 1
+            }
             encoder.endEncoding()
         }
 
@@ -387,6 +422,27 @@ public final class SceneGPU {
         }
         resourceBuffers[slot].contents().storeBytes(of: r, as: NFSceneResources.self)
         firstFrame = false
+    }
+
+    /// Rebuild the TLAS when a dynamic instance's bounds centre has moved more
+    /// than this many times its own size (at least 0.5 m) from where it was
+    /// at the last build.
+    static let tlasRebuildDrift: Float = 4
+    /// ... or after this many refits (slow drift of many instances).
+    static let tlasRebuildInterval = 600
+
+    /// Remembers the dynamic instances' bounds as of a TLAS build.
+    private func recordBuildPositions(_ scene: Scene) {
+        if buildCentres.count != instanceCount {
+            buildCentres = Array(repeating: .zero, count: instanceCount)
+            buildSizes = Array(repeating: 1, count: instanceCount)
+        }
+        scene.instances.withUnsafeBufferPointer { instances in
+            for i in 0..<instanceCount where !instances[i].flags.contains(.isStatic) {
+                buildCentres[i] = worldBounds[i].center
+                buildSizes[i] = max(simd_length(worldBounds[i].extent) * 2, 0.5)
+            }
+        }
     }
 
     /// Makes acceleration-structure reads in `encoder` wait for this frame's
@@ -667,6 +723,8 @@ public final class SceneGPU {
         tlasDescriptor = tdesc
         if hasDynamicInstances {
             refitScratch = try context.makeBuffer(length: max(tsizes.refitScratchBufferSize, 16), label: "TLAS refit scratch", options: .storageModePrivate)
+            rebuildScratch = tscratch
+            recordBuildPositions(scene)
         }
         meshes = mutableMeshes
     }
