@@ -125,8 +125,9 @@ public final class DeferredLightingPass: RenderPass {
     public static let visibilityKey: TextureKey = "lighting.shadowVisibility"
     /// Per-frame light index -> shadow slot (-1: none).
     static let slotsKey: BufferKey = "lighting.shadowSlots"
-    /// Shadowed lights that get their own visibility channel; any beyond this
-    /// in one frame are lit without shadows.
+    /// Shadowed lights that get their own visibility channel (and contact
+    /// shadows); the lighting kernel samples the shadow maps of any beyond
+    /// this itself.
     public static let maxShadowSlots = 15
     static let visibilitySlices = 4
     /// Lights with an entry in the slot buffer; the kernels treat lights past
@@ -153,20 +154,50 @@ public final class DeferredLightingPass: RenderPass {
         var slotCount: UInt32 = 0
     }
 
-    /// Gives every light with a shadow map a slot (0, 1, 2...) in the order
-    /// ShadowPass published them. Returns how many slots are in use.
+    /// Statistics of the last frame (tests, tuning).
+    public struct Stats: Equatable {
+        /// Lights with a shadow map (published by ShadowPass).
+        public var shadowedLights = 0
+        /// Of those, lights with a visibility slot (at most `maxShadowSlots`).
+        public var slottedLights = 0
+        /// Shadowed lights without a slot: the lighting kernel samples their
+        /// shadow maps itself (no contact shadows).
+        public var unslottedLights = 0
+    }
+    public private(set) var lastStats = Stats()
+
+    /// Gives the `maxShadowSlots` shadowed lights that matter most on screen
+    /// a slot (0, 1, 2...): brightness times emitting area over the squared
+    /// distance to the camera, halved for lights outside the view. Returns
+    /// how many slots are in use.
     private func writeShadowSlots(_ frame: FrameContext) -> Int {
         let count = min(frame.scene.areaLightCount, Self.maxSlotLights)
         let out = frame.buffer(Self.slotsKey).contents().bindMemory(to: Int32.self, capacity: Self.maxSlotLights)
         let lights = frame.scene.areaLightBuffer.contents().bindMemory(to: NFAreaLight.self, capacity: max(1, frame.scene.areaLightCount))
-        var shadowed: [(index: Int32, light: Int)] = []
-        for i in 0..<count {
-            out[i] = -1
-            if lights[i].shadowIndex >= 0 { shadowed.append((lights[i].shadowIndex, i)) }
+        let model = frame.sceneModel.areaLights
+        let camera = frame.camera.position
+        let frustum = frame.visibility.frustum
+        var shadowed: [(importance: Float, light: Int)] = []
+        var total = 0
+        for i in 0..<frame.scene.areaLightCount where lights[i].shadowIndex >= 0 {
+            total += 1
+            guard i < count else { continue }
+            var importance: Float = 0
+            if i < model.count {
+                let l = model[i]
+                let p = l.transform.translation
+                let d2 = max(simd_length_squared(p - camera), 0.25)
+                importance = l.luminance * max(l.color.max(), 1e-3) * l.area / d2
+                if !frustum.intersects(sphereCenter: p, radius: ShadowPass.penumbraSize(l)) { importance *= 0.5 }
+            }
+            shadowed.append((importance, i))
         }
-        shadowed.sort { $0.index < $1.index }
-        for (slot, s) in shadowed.prefix(Self.maxShadowSlots).enumerated() { out[s.light] = Int32(slot) }
-        return min(shadowed.count, Self.maxShadowSlots)
+        for i in 0..<count { out[i] = -1 }
+        shadowed.sort { $0.importance > $1.importance || ($0.importance == $1.importance && $0.light < $1.light) }
+        let used = min(shadowed.count, Self.maxShadowSlots)
+        for (slot, s) in shadowed.prefix(used).enumerated() { out[s.light] = Int32(slot) }
+        lastStats = Stats(shadowedLights: total, slottedLights: used, unslottedLights: total - used)
+        return used
     }
 
     public func execute(frame: FrameContext) throws {
@@ -186,6 +217,7 @@ public final class DeferredLightingPass: RenderPass {
         // Profiling: RenderDiagnostics.lightingTerms turns parts of the kernels off.
         var params = Params(shadows: shadows ? 1 : 0, referenceSamples: UInt32(samples), terms: frame.diagnostics.lightingTerms)
         if case .reference = mode {
+            lastStats = Stats()
             try referenceKernel.dispatch(frame, width: size.x, height: size.y) { enc in
                 enc.setTextures([r.texture(.depth), r.texture(.gbufferAlbedo), r.texture(.gbufferNormal), r.texture(.gbufferMaterial),
                                  r.texture(.directDiffuse), r.texture(.directSpecular), r.texture(.shadowMask)], startingAt: 0)

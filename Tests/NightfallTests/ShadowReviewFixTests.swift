@@ -217,6 +217,77 @@ final class ShadowReviewFixTests: XCTestCase {
         }
     }
 
+    // MARK: - 4/6. Shadowed lights without a visibility slot
+
+    /// Mean luminance (0...1) of the lower half of the image: the floor in
+    /// front of a wall, with every light behind the wall.
+    private func floorBrightnessBehindWall(placeholders: Int, lights: Int, mode: AreaLight.ShadowMode,
+                                           deferredStats: inout DeferredLightingPass.Stats) throws -> Double {
+        let context = try RenderContext()
+        var settings = RenderSettings.high
+        settings.gi.enabled = false
+        // Every map in the first frame: a light lit before its map is drawn
+        // leaks through the wall into the temporal history for a while.
+        settings.shadows.localUpdatesPerFrame = 32
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let scene = Scene()
+        let grey = scene.add(Material(name: "grey", baseColor: SIMD3(0.6, 0.6, 0.6), roughness: 0.8))
+        scene.addInstance(of: scene.add(MeshBuilder.plane(size: SIMD2(60, 60)).mesh(name: "ground", material: grey)))
+        let wall = scene.add(MeshBuilder.box(size: SIMD3(40, 4, 0.3)).mesh(name: "wall", material: grey))
+        scene.addInstance(of: wall, transform: simd_float4x4(translation: SIMD3(0, 2, 0)))
+        scene.environment.moon.illuminance = 0
+        for _ in 0..<placeholders {
+            scene.add(AreaLight(shape: .sphere(radius: 0.05), transform: simd_float4x4(translation: SIMD3(0, 50, -50)), luminance: 0, range: 1))
+        }
+        for i in 0..<lights {
+            let x = Float(i) / Float(max(lights - 1, 1)) * 8 - 4
+            scene.add(AreaLight(shape: .sphere(radius: 0.1), transform: simd_float4x4(translation: SIMD3(x, 1.5, -1.2)),
+                                luminance: 200_000, range: 10, shadowMode: mode))
+        }
+        let camera = Camera.lookingAt(eye: SIMD3(0, 2.5, 7), target: SIMD3(0, 0, 2.5))
+        let target = try ImageExport.makeTarget(context: context, width: 160, height: 90)
+        for _ in 0..<8 { try renderer.render(scene: scene, camera: camera, to: target) }
+        renderer.waitUntilIdle()
+        deferredStats = try XCTUnwrap(renderer.pass(DeferredLightingPass.self)).lastStats
+        let image = try ImageExport.read(target, context: context)
+        var sum = 0.0, n = 0
+        for y in (image.height / 2)..<image.height {
+            for x in 0..<image.width {
+                let i = (y * image.width + x) * 4
+                sum += (0.2126 * Double(image.pixels[i]) + 0.7152 * Double(image.pixels[i + 1]) + 0.0722 * Double(image.pixels[i + 2])) / 255
+                n += 1
+            }
+        }
+        return sum / Double(n)
+    }
+
+    /// 20 shadowed lights behind a wall: only 15 get a visibility slot; the
+    /// other 5 used to shine through the wall.
+    func testShadowedLightsBeyondTheSlotsAreStillShadowed() throws {
+        var stats = DeferredLightingPass.Stats()
+        let open = try floorBrightnessBehindWall(placeholders: 0, lights: 20, mode: .none, deferredStats: &stats)
+        XCTAssertEqual(stats.shadowedLights, 0)
+        let shadowed = try floorBrightnessBehindWall(placeholders: 0, lights: 20, mode: .cached, deferredStats: &stats)
+        XCTAssertEqual(stats.shadowedLights, 20)
+        XCTAssertEqual(stats.slottedLights, DeferredLightingPass.maxShadowSlots)
+        XCTAssertEqual(stats.unslottedLights, 20 - DeferredLightingPass.maxShadowSlots)
+        XCTAssertGreaterThan(open, 0.2, "the unshadowed lights should light the floor")
+        XCTAssertLessThan(shadowed, open * 0.05, "light leaks through the wall: \(shadowed) vs \(open) unshadowed")
+    }
+
+    /// Shadowed lights at index 4096 and up (past the slot buffer) are
+    /// shadowed too, and nothing reads past the slot buffer.
+    func testShadowedLightsPastTheSlotBufferAreShadowed() throws {
+        var stats = DeferredLightingPass.Stats()
+        let shadowed = try floorBrightnessBehindWall(placeholders: 4096, lights: 4, mode: .cached, deferredStats: &stats)
+        XCTAssertEqual(stats.shadowedLights, 4)
+        XCTAssertEqual(stats.slottedLights, 0)
+        let open = try floorBrightnessBehindWall(placeholders: 4096, lights: 4, mode: .none, deferredStats: &stats)
+        XCTAssertGreaterThan(open, 0.1)
+        XCTAssertLessThan(shadowed, open * 0.05, "light leaks through the wall: \(shadowed) vs \(open) unshadowed")
+    }
+
     // MARK: - 5. Stand-ins without LightClusterPass
 
     /// Without LightClusterPass the lighting reads a stand-in cluster grid;

@@ -36,7 +36,8 @@
 // the moon, shadow slot s (see DeferredLightingPass) is channel s + 1.
 // `deferred_lighting` (the heavy LTC kernel) only reads it. Splitting them
 // keeps each kernel's register use low; one kernel doing both was the
-// main cost.
+// main cost. Shadowed lights beyond the slots (DeferredLightingPass gives
+// slots to the most important ones) are sampled in `deferred_lighting`.
 #define NF_SHADOW_SLOTS 15u
 #define NF_SHADOW_SLICES 4u
 
@@ -325,6 +326,12 @@ kernel void deferred_lighting(depth2d<float, access::read> depth [[texture(0)]],
             if (v <= 0.0f) continue;
             float3 vis = float3(v);
             if (tinted) vis *= nf_area_light_tint(lighting, light, P, N, noise);
+            diffuse += ls.diffuse * vis;
+            specular += ls.specular * vis;
+        } else if (shadows && light.shadowIndex >= 0 && (terms & NF_TERM_LOCAL_SHADOW) != 0u) {
+            // A shadow map but no visibility slot (more shadowed lights in
+            // the frame than slots): sample it here.
+            float3 vis = nf_area_light_visibility(lighting, light, P, N, noise);
             diffuse += ls.diffuse * vis;
             specular += ls.specular * vis;
         } else {
