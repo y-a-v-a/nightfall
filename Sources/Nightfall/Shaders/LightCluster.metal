@@ -179,6 +179,8 @@ inline uint nf_importance_bin(float importance) {
     return uint(clamp(log2(max(importance, 1e-30f)) * 2.0f + 48.0f, 0.0f, 63.0f));
 }
 
+// LightClusterPass checks at init that the pipeline's SIMD group width is 32
+// (the lane strides below) and dispatches NF_CLUSTERS_PER_GROUP x 32 threads.
 #define NF_CLUSTERS_PER_GROUP 4u
 
 kernel void light_cluster_assign(constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],

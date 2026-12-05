@@ -356,6 +356,16 @@ final class ShadowReviewFixTests: XCTestCase {
         XCTAssertGreaterThan(checked, 20)
     }
 
+    // MARK: - SIMD width of the cluster assignment
+
+    func testClusterAssignRequiresSIMDWidth32() throws {
+        XCTAssertNoThrow(try LightClusterPass(context: RenderContext()))
+        XCTAssertNoThrow(try LightClusterPass.checkAssignPipeline(threadExecutionWidth: 32, maxThreads: 1024))
+        XCTAssertThrowsError(try LightClusterPass.checkAssignPipeline(threadExecutionWidth: 16, maxThreads: 1024))
+        XCTAssertThrowsError(try LightClusterPass.checkAssignPipeline(threadExecutionWidth: 64, maxThreads: 1024))
+        XCTAssertThrowsError(try LightClusterPass.checkAssignPipeline(threadExecutionWidth: 32, maxThreads: 64))
+    }
+
     // MARK: - castsShadow / visible at runtime
 
     /// Hiding an instance (`.visible`) keeps its shadow; toggling
