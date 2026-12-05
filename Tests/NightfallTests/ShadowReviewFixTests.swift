@@ -85,6 +85,33 @@ final class ShadowReviewFixTests: XCTestCase {
         XCTAssertEqual(rig.shadow.lastStats.atlasUsage, 0, "the removed lights' tiles were not freed")
     }
 
+    // MARK: - 2. Far cascades take turns
+
+    /// With the light direction moving every frame every cascade wants a
+    /// redraw every frame. Cascade 2 used to take the far-cascade budget
+    /// every time and cascade 3 was never redrawn.
+    func testFarCascadesTakeTurnsWhenTheLightMoves() throws {
+        var settings = RenderSettings.high
+        settings.shadows.cascadeCount = 4
+        let rig = try makeRig(lights: 0, settings: settings)
+        XCTAssertEqual(rig.shadow.farCascadeUpdatesPerFrame, 1)
+        try rig.render(2)
+        var redraws = [Int](repeating: 0, count: 4)
+        let base = rig.scene.environment.moon.direction
+        for frame in 0..<8 {
+            let a = Float(frame + 1) * 0.01
+            rig.scene.environment.moon.direction = simd_normalize(base + SIMD3(a, 0, -a))
+            try rig.render()
+            let mask = rig.shadow.lastStats.cascadeStaticRedrawMask
+            for c in 0..<4 where mask & (1 << UInt32(c)) != 0 { redraws[c] += 1 }
+            XCTAssertLessThanOrEqual((mask >> 2).nonzeroBitCount, 1, "more far cascades than the budget in one frame")
+        }
+        XCTAssertEqual(redraws[0], 8)
+        XCTAssertEqual(redraws[1], 8)
+        XCTAssertEqual(redraws[2], 4, "far cascades should alternate")
+        XCTAssertEqual(redraws[3], 4, "cascade 3 starved by cascade 2")
+    }
+
     // MARK: - 3. No unshadowed frames while a map is redrawn
 
     private func assertAllPublished(_ rig: Rig, _ lights: Range<Int>, _ message: String, line: UInt = #line) {

@@ -77,8 +77,10 @@ public final class ShadowPass: RenderPass {
         /// Cascades redrawn this frame: all casters / only the moving ones.
         public var cascadeStaticRedraws = 0
         public var cascadeDynamicRedraws = 0
+        /// Bit i set: cascade i's static casters were redrawn this frame.
+        public var cascadeStaticRedrawMask: UInt32 = 0
     }
-    private struct CascadeStats { var staticRedraws = 0; var dynamicRedraws = 0 }
+    private struct CascadeStats { var staticRedraws = 0; var dynamicRedraws = 0; var staticMask: UInt32 = 0 }
     private var lastCascadeStats = CascadeStats()
     private var cascadeRecords: [CascadeRecord?] = []
 
@@ -557,15 +559,19 @@ public final class ShadowPass: RenderPass {
         /// Moving casters were drawn on top last time.
         var hadDynamic = false
         var tintValid = false
+        /// A static caster changed inside the cascade since it was drawn.
+        var staticPending = false
+        /// Frame the static casters were last drawn (far cascades take turns by it).
+        var lastStaticFrame = -1
     }
 
     /// Cascade centres snap to a grid of this fraction of their radius (see
     /// `CascadeFitting.fit`). Larger: fewer redraws, slightly coarser texels.
     public var cascadeSnapFraction: Float = 0.125
-    /// At most this many of the far cascades (index 2 and up) are redrawn in
-    /// one frame when they already hold a usable map. The others keep their
-    /// old matrix; points they no longer cover fall through to the next
-    /// cascade in the shader.
+    /// At most this many (at least 1) of the far cascades (index 2 and up)
+    /// are redrawn in one frame when they already hold a usable map, the one
+    /// that waited longest first. The others keep their old matrix; points
+    /// they no longer cover fall through to the next cascade in the shader.
     public var farCascadeUpdatesPerFrame = 1
 
     private func renderCascades(_ frame: FrameContext, casters: [Caster], changes: Changes) throws {
@@ -590,7 +596,6 @@ public final class ShadowPass: RenderPass {
         let tint = frame.texture(Self.cascadeTintKey)
         let tintDepth = frame.texture(Self.cascadeTintDepthKey)
         let translucent = casters.contains { !$0.translucent.isEmpty }
-        var farUpdates = 0
         var stats = CascadeStats()
 
         func depthPass(_ target: MTLTexture, slice: Int, clear: Bool, _ label: String, _ body: (MTLRenderCommandEncoder) -> Void) throws {
@@ -612,17 +617,31 @@ public final class ShadowPass: RenderPass {
             blit.endEncoding()
         }
 
+        // Which cascades need their static casters redrawn. A static caster
+        // that changed inside a cascade marks it until it is redrawn, so a
+        // far cascade that has to wait its turn does not lose the change.
+        var wantsStatic = [Bool](repeating: false, count: count)
+        for i in 0..<count {
+            var rec = cascadeRecords[i] ?? CascadeRecord(cascade: fitted[i])
+            let oldFrustum = Frustum(viewProjection: rec.cascade.viewProj)
+            if changes.staticGeometry.contains(where: { oldFrustum.intersects($0) }) { rec.staticPending = true }
+            wantsStatic[i] = !rec.valid || rec.cascade.viewProj != fitted[i].viewProj || rec.staticPending
+            cascadeRecords[i] = rec
+        }
+        // Far cascades that hold a usable map take turns, longest waiting first.
+        let waiting = (min(2, count)..<count).filter { wantsStatic[$0] && cascadeRecords[$0]!.valid }
+            .sorted { (cascadeRecords[$0]!.lastStaticFrame, $0) < (cascadeRecords[$1]!.lastStaticFrame, $1) }
+        for i in waiting.dropFirst(max(farCascadeUpdatesPerFrame, 1)) { wantsStatic[i] = false }
+
         for i in 0..<count {
             let new = fitted[i]
-            var rec = cascadeRecords[i] ?? CascadeRecord(cascade: new)
-            let oldFrustum = Frustum(viewProjection: rec.cascade.viewProj)
-            var staticDirty = !rec.valid || rec.cascade.viewProj != new.viewProj
-                || changes.staticGeometry.contains { oldFrustum.intersects($0) }
-            // Far cascades take turns, unless they hold nothing usable.
-            if staticDirty && rec.valid && i >= 2 {
-                if farUpdates >= farCascadeUpdatesPerFrame { staticDirty = false } else { farUpdates += 1 }
+            var rec = cascadeRecords[i]!
+            let staticDirty = wantsStatic[i]
+            if staticDirty {
+                rec.cascade = new
+                rec.staticPending = false
+                rec.lastStaticFrame = frame.frameIndex
             }
-            if staticDirty { rec.cascade = new }
             let frustum = Frustum(viewProjection: rec.cascade.viewProj)
             let hasDynamic = anyCaster(casters, frustum: frustum, sphere: nil, layer: .dynamicOnly)
             let dynamicDirty = (hasDynamic || rec.hadDynamic) && changes.dynamic.contains { frustum.intersects($0) }
@@ -632,6 +651,7 @@ public final class ShadowPass: RenderPass {
 
             if staticDirty {
                 stats.staticRedraws += 1
+                stats.staticMask |= 1 << UInt32(i)
                 if hasDynamic {
                     // Static casters into the cache, copy, moving casters on top.
                     try depthPass(cache, slice: i, clear: true, "cascadeStatic\(i)") { enc in
@@ -852,6 +872,7 @@ public final class ShadowPass: RenderPass {
         var stats = Stats()
         stats.cascadeStaticRedraws = lastCascadeStats.staticRedraws
         stats.cascadeDynamicRedraws = lastCascadeStats.dynamicRedraws
+        stats.cascadeStaticRedrawMask = lastCascadeStats.staticMask
         // Old and new boxes of moving casters: a caster that leaves a light's
         // range must clear its old shadow too.
         let moved = changes.dynamic
