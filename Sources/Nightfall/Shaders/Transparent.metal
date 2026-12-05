@@ -194,8 +194,8 @@ fragment GlassOut transparent_fragment(GlassVaryings in [[stage_in]],
     // blend multiplies the scene behind, which already holds the fog in front
     // of the pane, by the transmittance per channel; give that fog back per
     // channel too, so coloured glass does not tint the fog in front of it.
-    float4 fog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uv, nf_render_valid(0.5f, frame), paneDepth, su);
-    color = color * fog.a + fog.rgb * (1.0f - saturate(transmittance));
+    FWFog fog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uv, nf_render_valid(0.5f, frame), paneDepth, su);
+    color = color * fog.transmittance + fog.scatter * (1.0f - saturate(transmittance));
 
     GlassOut o;
     o.added = float4(min(color, float3(60000.0f)), 0.0f);

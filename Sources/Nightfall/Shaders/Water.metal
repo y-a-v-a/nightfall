@@ -525,8 +525,8 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
         float floorDepth = linearDepth.sample(nf_point_clamp, nf_render_uv(uvR, frame), level(0)).r;
         float3 floorColor = sceneCopy.sample(nf_linear_clamp, nf_render_uv(uvR, frame), level(0)).rgb;
         // Undo the fog the fog pass put on the floor; the water's own fog is applied below.
-        float4 floorFog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uvR, nf_render_valid(0.5f, frame), floorDepth, su);
-        floorColor = max((floorColor - floorFog.rgb) / max(floorFog.a, 1e-3f), 0.0f);
+        FWFog floorFog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uvR, nf_render_valid(0.5f, frame), floorDepth, su);
+        floorColor = max((floorColor - floorFog.scatter) / max(floorFog.transmittance, float3(1e-3f)), 0.0f);
 
         // The opaque pass lit the floor as if the pool were dry. Light reaching it
         // crosses the water too (straight down for light from above, about as far
@@ -574,8 +574,8 @@ fragment WaterOut water_fragment(WaterVaryings in [[stage_in]],
 
         // Shoreline: fade the surface in over the first few cm of depth.
         float shore = saturate(verticalDepth / max(p.settings.w, 1e-3f));
-        float4 fog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uv, nf_render_valid(0.5f, frame), waterDepth, su);
-        color = nf_apply_fog(color, fog);
+        FWFog fog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uv, nf_render_valid(0.5f, frame), waterDepth, su);
+        color = fw_apply_fog(color, fog);
         color = mix(background, color, shore);
 
         WaterOut o;

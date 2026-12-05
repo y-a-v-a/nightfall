@@ -11,8 +11,10 @@ final class AtmosphereReviewFixTests: XCTestCase {
     /// Compiles `body` as the body of a one-thread kernel (with `in` = the float inputs, `out` = the float
     /// outputs, and `a` = an AtmosphereParams block) against the renderer's own shader sources, with the
     /// runtime compile options (fast math), runs it and returns `outputs` floats.
-    private func runProbe(_ context: RenderContext, includes: [String], prelude: String = "", body: String,
-                          inputs: [Float], outputs: Int, atmosphere: AtmosphereParams = AtmosphereParams()) throws -> [Float] {
+    /// `extraParams` are added to the kernel's parameters (e.g. textures bound from `textures`, index 0 up).
+    private func runProbe(_ context: RenderContext, includes: [String], prelude: String = "", extraParams: String = "",
+                          body: String, inputs: [Float], outputs: Int, atmosphere: AtmosphereParams = AtmosphereParams(),
+                          textures: [MTLTexture] = [], sceneUniforms: NFSceneUniforms = NFSceneUniforms()) throws -> [Float] {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nf-atmoprobe-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -23,7 +25,7 @@ final class AtmosphereReviewFixTests: XCTestCase {
         for i in includes { s += "#include \"\(i)\"\n" }
         s += prelude + "\n"
         s += "kernel void probe_main(device const float* in [[buffer(20)]], device float* out [[buffer(21)]],\n"
-        s += "                       constant AtmosphereParams& a [[buffer(22)]], uint tid [[thread_position_in_grid]]) {\n"
+        s += "                       constant AtmosphereParams& a [[buffer(22)]], constant NFSceneUniforms& su [[buffer(23)]], \(extraParams)uint tid [[thread_position_in_grid]]) {\n"
         s += "  if (tid != 0) return;\n" + body + "\n}\n"
         try s.write(to: dir.appendingPathComponent("probe_main.metal"), atomically: true, encoding: .utf8)
         let lib = try ShaderLibrary(device: context.device, directory: dir)
@@ -37,6 +39,9 @@ final class AtmosphereReviewFixTests: XCTestCase {
         enc.setBuffer(inBuffer, offset: 0, index: 20)
         enc.setBuffer(outBuffer, offset: 0, index: 21)
         enc.setBytes(&atmo, length: MemoryLayout<AtmosphereParams>.stride, index: 22)
+        for (i, t) in textures.enumerated() { enc.setTexture(t, index: i) }
+        var su = sceneUniforms
+        enc.setBytes(&su, length: MemoryLayout<NFSceneUniforms>.stride, index: 23)
         enc.dispatch(pipeline, width: 1)
         enc.endEncoding()
         cb.commit()
@@ -199,6 +204,60 @@ final class AtmosphereReviewFixTests: XCTestCase {
             let reference = exp(-tau)
             print("fog segment \(i): closed form \(out[i]), brute force \(reference) (tau \(tau))")
             XCTAssertEqual(Double(out[i]), reference, accuracy: max(reference * 0.01, 1e-6), "segment \(i)")
+        }
+    }
+
+    // MARK: Finding 9: far fog end depth and chromatic transmittance for water and glass
+
+    private func texture(_ context: RenderContext, _ pixels: [SIMD4<Float>], width: Int, height: Int, depth: Int = 1) throws -> MTLTexture {
+        let d = MTLTextureDescriptor()
+        d.textureType = depth > 1 ? .type3D : .type2D
+        d.pixelFormat = .rgba32Float
+        d.width = width; d.height = height; d.depth = depth
+        d.usage = [.shaderRead]
+        d.storageMode = .shared
+        let t = try XCTUnwrap(context.device.makeTexture(descriptor: d))
+        pixels.withUnsafeBytes {
+            t.replace(region: MTLRegionMake3D(0, 0, 0, width, height, depth), mipmapLevel: 0, slice: 0, withBytes: $0.baseAddress!,
+                      bytesPerRow: width * 16, bytesPerImage: width * height * 16)
+        }
+        return t
+    }
+
+    /// Across a sky/geometry edge the far scatter's end depth (negated for sky) used to be filtered: a mix of
+    /// -40 km and +1 km. And fw_fog_sample returned grey transmittance where the opaque composite uses the
+    /// chromatic far transmittance.
+    func testForwardFogSelectsTheEndDepthAndKeepsColour() throws {
+        let context = try RenderContext()
+        // 2x2 far textures: sky texels (0,0) and (1,1) end at -40 km, geometry texels at +1 km.
+        let scatter = try texture(context, [SIMD4(1, 1, 1, -40_000), SIMD4(1, 1, 1, 1000),
+                                            SIMD4(1, 1, 1, 1000), SIMD4(1, 1, 1, -40_000)], width: 2, height: 2)
+        let tr = try texture(context, Array(repeating: SIMD4(0.5, 0.6, 0.7, 0.58), count: 4), width: 2, height: 2)
+        let volume = try texture(context, Array(repeating: SIMD4(0, 0, 0, 1), count: 8), width: 2, height: 2, depth: 2)
+        var su = NFSceneUniforms()
+        su.fogAlbedo.w = 160
+        // (uv, linear depth) per case.
+        let cases: [(SIMD2<Float>, Float)] = [(SIMD2(0.5, 0.5), 500), (SIMD2(0.4, 0.4), 500), (SIMD2(0.62, 0.55), 900)]
+        var inputs: [Float] = []
+        for c in cases { inputs += [c.0.x, c.0.y, c.1] }
+        let out = try runProbe(context, includes: ["Atmosphere.h", "ForwardFog.h"],
+                               extraParams: "texture2d<float> farS [[texture(0)]], texture2d<float> farT [[texture(1)]], texture3d<float> vol [[texture(2)]], ",
+                               body: """
+            for (uint i = 0; i < \(cases.count)u; ++i) {
+                FWFog f = fw_fog_sample(vol, farS, farT, float2(in[3 * i], in[3 * i + 1]), float2(2.0f), in[3 * i + 2], su);
+                out[6 * i] = f.scatter.r; out[6 * i + 1] = f.scatter.g; out[6 * i + 2] = f.scatter.b;
+                out[6 * i + 3] = f.transmittance.r; out[6 * i + 4] = f.transmittance.g; out[6 * i + 5] = f.transmittance.b;
+            }
+            """, inputs: inputs, outputs: cases.count * 6, textures: [scatter, tr, volume], sceneUniforms: su)
+        for (i, c) in cases.enumerated() {
+            // The geometry texels' segment (160 m .. 1 km) reaches the surface: scale it to the surface.
+            let f = (c.1 - 160) / (1000 - 160)
+            let expected = SIMD3<Float>(powf(0.5, f), powf(0.6, f), powf(0.7, f))
+            let got = SIMD3(out[6 * i + 3], out[6 * i + 4], out[6 * i + 5])
+            XCTAssertEqual(got.x, expected.x, accuracy: 2e-3, "case \(i): red transmittance")
+            XCTAssertEqual(got.y, expected.y, accuracy: 2e-3, "case \(i): green transmittance")
+            XCTAssertEqual(got.z, expected.z, accuracy: 2e-3, "case \(i): blue transmittance")
+            XCTAssertTrue(out[6 * i] > 0.1 && out[6 * i].isFinite, "case \(i): scatter \(out[6 * i])")
         }
     }
 
