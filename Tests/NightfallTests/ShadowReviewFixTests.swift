@@ -143,6 +143,53 @@ final class ShadowReviewFixTests: XCTestCase {
         assertAllPublished(rig, 0..<2, "with a moving light taking the budget")
     }
 
+    // MARK: - 7. Odd shadow settings
+
+    func testAtlasAllocatorRoundsToPowersOfTwoAndTerminates() {
+        let odd = ShadowAtlasAllocator(size: 3000, minTile: 64)
+        XCTAssertEqual(odd.size, 2048)
+        XCTAssertNotNil(odd.allocate(512))
+        XCTAssertNotNil(odd.allocate(64))
+        let zero = ShadowAtlasAllocator(size: 0, minTile: 64)   // used to loop forever
+        XCTAssertNil(zero.allocate(64))
+        XCTAssertNil(zero.allocate(0))
+        XCTAssertNil(zero.allocate(-4))
+        let tiny = ShadowAtlasAllocator(size: 100, minTile: 48)
+        XCTAssertEqual(tiny.size, 64)
+        XCTAssertEqual(tiny.minTile, 32)
+        XCTAssertNotNil(tiny.allocate(32))
+    }
+
+    func testSanitizedShadowSettings() {
+        var s = RenderSettings.Shadows()
+        s.localAtlasResolution = 3000; s.cascadeCount = 0; s.cascadeResolution = 0; s.localUpdatesPerFrame = 0
+        var t = ShadowPass.sanitized(s)
+        XCTAssertEqual(t.localAtlasResolution, 2048)
+        XCTAssertEqual(t.cascadeCount, 1)
+        XCTAssertEqual(t.cascadeResolution, 256)
+        XCTAssertEqual(t.localUpdatesPerFrame, 1)
+        s.localAtlasResolution = 0; s.cascadeCount = 9; s.cascadeResolution = 100_000
+        t = ShadowPass.sanitized(s)
+        XCTAssertEqual(t.localAtlasResolution, 256)
+        XCTAssertEqual(t.cascadeCount, NFConstants.maxShadowCascades)
+        XCTAssertEqual(t.cascadeResolution, 16384)
+        XCTAssertEqual(ShadowPass.sanitized(RenderSettings.high.shadows), RenderSettings.high.shadows, "defaults must not change")
+    }
+
+    /// A non-power-of-two atlas used to place no tile at all (every local
+    /// shadow vanished); 0 hung the allocator. Odd cascade settings render too.
+    func testOddShadowSettingsStillShadowLocalLights() throws {
+        for (atlas, cascades, resolution) in [(3000, 0, 0), (0, 9, 1000)] {
+            var settings = RenderSettings.high
+            settings.shadows.localAtlasResolution = atlas
+            settings.shadows.cascadeCount = cascades
+            settings.shadows.cascadeResolution = resolution
+            let rig = try makeRig(lights: 2, settings: settings)
+            try rig.render(3)
+            XCTAssertEqual(rig.shadow.lastStats.shadowedLights, 2, "atlas \(atlas)")
+        }
+    }
+
     // MARK: - 8. A light switched from .dynamic to .cached
 
     /// A `.dynamic` light never fills the static cache tile; switched to

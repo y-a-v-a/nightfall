@@ -203,9 +203,24 @@ public final class ShadowPass: RenderPass {
         depthNone = try depthState(.always, write: false, "Shadow.noWrite")
     }
 
+    /// The shadow settings this pass uses: `cascadeCount` in 1...4,
+    /// `cascadeResolution` in 256...16384, `localAtlasResolution` rounded down
+    /// to a power of two in 256...16384 (the atlas is a quadtree of
+    /// power-of-two tiles; any other size could place no tile at all).
+    public static func sanitized(_ settings: RenderSettings.Shadows) -> RenderSettings.Shadows {
+        var s = settings
+        s.cascadeCount = min(max(s.cascadeCount, 1), NFConstants.maxShadowCascades)
+        s.cascadeResolution = min(max(s.cascadeResolution, 256), 16384)
+        var atlas = 256
+        while atlas * 2 <= min(s.localAtlasResolution, 16384) { atlas *= 2 }
+        s.localAtlasResolution = atlas
+        s.localUpdatesPerFrame = max(s.localUpdatesPerFrame, 1)
+        return s
+    }
+
     public func resize(context: RenderContext, resources: FrameResources) throws {
-        let s = resources.settings.shadows
-        let layers = max(1, s.cascadeCount)
+        let s = Self.sanitized(resources.settings.shadows)
+        let layers = s.cascadeCount
         let half = max(1, s.cascadeResolution / 2)
         try resources.register(.shadowCascades, TextureSpec(.depth32Float, .fixed(width: s.cascadeResolution, height: s.cascadeResolution),
                                                             kind: .texture2DArray(layers: layers),
@@ -554,9 +569,9 @@ public final class ShadowPass: RenderPass {
     public var farCascadeUpdatesPerFrame = 1
 
     private func renderCascades(_ frame: FrameContext, casters: [Caster], changes: Changes) throws {
-        let s = frame.settings.shadows
+        let s = Self.sanitized(frame.settings.shadows)
         let light = frame.sceneModel.environment.directionalLight(cameraPosition: frame.uniforms.cameraPosition.xyz)
-        let count = min(max(s.cascadeCount, 1), NFConstants.maxShadowCascades)
+        let count = s.cascadeCount
         var data = NFShadowData()
         guard light.illuminance > 0 else {
             frame.buffer(.shadowData).contents().storeBytes(of: data, as: NFShadowData.self)
@@ -813,7 +828,7 @@ public final class ShadowPass: RenderPass {
 
     private func renderLocalLights(_ frame: FrameContext, casters: [Caster], changes: Changes) throws {
         guard let allocator else { return }
-        let s = frame.settings.shadows
+        let s = Self.sanitized(frame.settings.shadows)
         let lights = frame.sceneModel.areaLights
         followLights(lights, allocator)
         let atlas = frame.texture(.shadowAtlas)
