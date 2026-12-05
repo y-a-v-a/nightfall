@@ -19,7 +19,8 @@
 //                light frame as a (larger) box, so the test stays conservative.
 //   one-sided    rect/disk/spot: the cluster must reach the lit side
 //   spot         the cluster's bounding sphere must touch the cone, whose apex
-//                sits behind the disk so the whole disk is inside it
+//                sits behind the disk so the whole disk is inside it (spots
+//                wider than about 88.85 degrees: one-sided test only)
 //
 // Inputs:  scene area lights, frame matrices
 // Outputs: lightClusterGrid, lightClusterIndices (layout in Clusters.h)
@@ -83,7 +84,11 @@ kernel void light_cluster_prepare(constant NFFrameUniforms& frame [[buffer(NFBuf
         case NFLightShapeSpot:
             h = float3(light.right.w, light.right.w, 0.0f);
             area = NF_PI * light.right.w * light.right.w;
-            flags |= NFClusterLightOneSided | NFClusterLightSpot;
+            flags |= NFClusterLightOneSided;
+            // The cone test needs cos(outer) in [0.02, 0.9999]; a spot wider
+            // than about 88.85 degrees is culled as a one-sided disk (the
+            // clamped cone would be narrower than the light).
+            if (light.forward.w >= 0.02f) flags |= NFClusterLightSpot;
             break;
         case NFLightShapeTube:
             h = float3(light.right.w + light.up.w, light.up.w, light.up.w);

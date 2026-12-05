@@ -298,6 +298,64 @@ final class ShadowReviewFixTests: XCTestCase {
         XCTAssertEqual(rig.shadow.lastStats.shadowedLights, 3)
     }
 
+    // MARK: - 9. Very wide spots in the cluster lists
+
+    /// Spots wider than about 88.85 degrees were culled against a cone clamped
+    /// to that angle, so clusters near the disk's plane missed them.
+    func testVeryWideSpotsReachGrazingClusters() throws {
+        let context = try RenderContext()
+        let renderer = try Renderer(context: context, settings: .high)
+        let scene = Scene()
+        let grey = scene.add(Material(name: "grey", baseColor: SIMD3(0.5, 0.5, 0.5), roughness: 0.6))
+        scene.addInstance(of: scene.add(MeshBuilder.plane(size: SIMD2(40, 40)).mesh(name: "ground", material: grey)))
+        // Far from the camera, lighting the small clusters near it at a
+        // grazing angle (the cluster test is conservative by the cluster's
+        // size; the clamped cone fell 1.1 degrees, about 0.8 m there, short).
+        let spot = AreaLight(shape: .spot(radius: 0.05, innerAngle: 1.4, outerAngle: 1.5695),
+                             transform: AreaLight.transform(at: SIMD3(0, 1.2, -40), facing: SIMD3(0, -1, 0)),
+                             luminance: 1000, range: 45)
+        scene.add(spot)
+        let camera = Camera.lookingAt(eye: SIMD3(0, 1.2, 2), target: SIMD3(0, 1.0, -6))
+        let width = 320, height = 180
+        let target = try ImageExport.makeTarget(context: context, width: width, height: height)
+        for _ in 0..<2 { try renderer.render(scene: scene, camera: camera, to: target) }
+        renderer.waitUntilIdle()
+
+        func readBack(_ buffer: MTLBuffer?) throws -> MTLBuffer {
+            let source = try XCTUnwrap(buffer)
+            let copy = try context.makeBuffer(length: source.length, label: "readBack")
+            let cb = try context.makeCommandBuffer(label: "readBack")
+            let blit = try XCTUnwrap(cb.makeBlitCommandEncoder())
+            blit.copy(from: source, sourceOffset: 0, to: copy, destinationOffset: 0, size: source.length)
+            blit.endEncoding()
+            cb.commit()
+            cb.waitUntilCompleted()
+            return copy
+        }
+        let grid = try readBack(renderer.resources.bufferIfPresent(.lightClusterGrid))
+        let indices = try readBack(renderer.resources.bufferIfPresent(.lightClusterIndices))
+        let entries = grid.contents().bindMemory(to: NFClusterEntry.self, capacity: NFConstants.clusterCount)
+        let aspect = Float(width) / Float(height)
+        let tanHalfFovY = tan(camera.verticalFOV(aspect: aspect) * 0.5)
+        var checked = 0
+        // Points just below the disk's plane, 1.5 to 3 m in front of the
+        // camera: between 88.85 degrees and the outer angle from the axis.
+        for x in stride(from: Float(-0.4), through: 0.4, by: 0.1) {
+            for z in stride(from: Float(-1), through: 0.5, by: 0.1) {
+                let p = SIMD3<Float>(x, 1.2 - 0.004 * simd_length(SIMD2(x, z + 40)), z)   // 89.77 degrees
+                guard ClusterGrid.lightReaches(spot, point: p) else { continue }
+                let v = camera.viewMatrix.transformPoint(p)
+                let cluster = ClusterGrid.cluster(viewPoint: v, tanHalfFovY: tanHalfFovY, aspect: aspect)
+                let e = entries[cluster]
+                let list = indices.contents().bindMemory(to: UInt32.self, capacity: indices.length / 4)
+                let members = (0..<Int(e.count)).map { list[Int(e.offset) + $0] }
+                XCTAssertTrue(members.contains(0), "wide spot missing from the cluster of \(p)")
+                checked += 1
+            }
+        }
+        XCTAssertGreaterThan(checked, 20)
+    }
+
     // MARK: - castsShadow / visible at runtime
 
     /// Hiding an instance (`.visible`) keeps its shadow; toggling
