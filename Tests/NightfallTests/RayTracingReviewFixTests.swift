@@ -722,4 +722,45 @@ final class RayTracingReviewFixTests: XCTestCase {
         resources.swapHistory()
         XCTAssertFalse(resources.isHistoryValid("t.explicit"), "still explicit after a resize")
     }
+
+    // MARK: - Per-frame CPU work
+
+    /// cull reuses its lists' storage between calls: a result the caller still
+    /// holds must not change when cull runs again, and a moved dynamic
+    /// instance is still uploaded and culled where it now is.
+    func testCullStorageReuseKeepsEarlierResultsAndDynamicUpdates() throws {
+        let context = try RenderContext()
+        let scene = Scene()
+        let mat = scene.add(Material(name: "m"))
+        let mesh = scene.add(MeshBuilder.box(size: SIMD3(1, 1, 1)).mesh(name: "box", material: mat))
+        scene.addInstance(of: mesh, transform: simd_float4x4(translation: SIMD3(0, 0, -20)))
+        scene.addInstance(of: mesh, transform: simd_float4x4(translation: SIMD3(0, 0, -5)))
+        let mover = scene.addInstance(of: mesh, transform: simd_float4x4(translation: SIMD3(0, 0, -10)), flags: .dynamic)
+        let gpu = try SceneGPU(context: context, scene: scene)
+        let camera = Camera.lookingAt(eye: .zero, target: SIMD3(0, 0, -1))
+        let frustum = Frustum(viewProjection: camera.projectionMatrix(aspect: 1) * camera.viewMatrix)
+        let scaleY = camera.projectionMatrix(aspect: 1).columns.1.y
+        func update(_ slot: Int) throws {
+            let cb = try context.makeCommandBuffer(label: "test")
+            try gpu.update(scene: scene, slot: slot, time: 0, commandBuffer: cb)
+            cb.commit()
+            cb.waitUntilCompleted()
+        }
+        try update(0)
+        let first = gpu.cull(scene: scene, frustum: frustum, viewMatrix: camera.viewMatrix, projectionScaleY: scaleY)
+        XCTAssertEqual(first.opaque.map(\.instanceIndex), [1, 2, 0])
+        // The mover goes behind the camera; the next frame culls it.
+        scene.instances[mover.index].transform = simd_float4x4(translation: SIMD3(0, 0, 10))
+        try update(1)
+        let second = gpu.cull(scene: scene, frustum: frustum, viewMatrix: camera.viewMatrix, projectionScaleY: scaleY)
+        XCTAssertEqual(second.opaque.map(\.instanceIndex), [1, 0])
+        XCTAssertEqual(first.opaque.map(\.instanceIndex), [1, 2, 0], "the earlier result changed under its holder")
+        XCTAssertEqual(gpu.worldBounds(ofInstance: mover.index).center.z, 10, accuracy: 1e-4)
+        let third = gpu.cull(scene: scene, frustum: frustum, viewMatrix: camera.viewMatrix, projectionScaleY: scaleY)
+        XCTAssertEqual(third.opaque.map(\.instanceIndex), second.opaque.map(\.instanceIndex))
+        // The instance buffer of the new slot holds the moved transform and the old one as previous.
+        let instances = gpu.instanceBuffer.contents().bindMemory(to: NFInstance.self, capacity: 3)
+        XCTAssertEqual(instances[mover.index].modelMatrix.columns.3.z, 10)
+        XCTAssertEqual(instances[mover.index].prevModelMatrix.columns.3.z, -10)
+    }
 }

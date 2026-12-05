@@ -106,6 +106,9 @@ public final class SceneGPU {
     private var worldBounds: [AABB]
     private var hasDynamicInstances = false
     private var firstFrame = true
+    /// `cull`'s lists from its last call, kept for their storage.
+    private var cullOpaque: [DrawItem] = []
+    private var cullTransparent: [DrawItem] = []
 
     public private(set) var frameSlot = 0
     public private(set) var areaLightCount = 0
@@ -292,38 +295,43 @@ public final class SceneGPU {
         let descriptors = instanceDescriptorBuffers.isEmpty ? nil :
             instanceDescriptorBuffers[slot].contents().bindMemory(to: MTLAccelerationStructureInstanceDescriptor.self, capacity: max(1, instanceCount))
         var anyDynamicMoved = false
-        for i in 0..<instanceCount {
-            let inst = scene.instances[i]
-            let isStatic = inst.flags.contains(.isStatic)
-            if isStatic && !full { continue }
-            guard meshes.indices.contains(inst.mesh.index) else {
-                throw NightfallError.invalidScene("instance \(i) now uses mesh \(inst.mesh.index); call markStructureChanged() after changing an instance's mesh")
+        // Borrowed access: copying an Instance (name, material overrides)
+        // retains and releases its storage, for every instance every frame.
+        // Static instances are skipped on their flags alone once written.
+        try scene.instances.withUnsafeBufferPointer { instances in
+            for i in 0..<instanceCount {
+                let flags = instances[i].flags
+                let isStatic = flags.contains(.isStatic)
+                if isStatic && !full { continue }
+                let meshIndex = instances[i].mesh.index
+                guard meshes.indices.contains(meshIndex) else {
+                    throw NightfallError.invalidScene("instance \(i) now uses mesh \(meshIndex); call markStructureChanged() after changing an instance's mesh")
+                }
+                let transform = instances[i].transform
+                let lod0 = meshes[meshIndex].lods[0]
+                let prev = firstFrame ? transform : lastTransforms[i]
+                if !isStatic {
+                    worldBounds[i] = meshes[meshIndex].bounds.transformed(by: transform)
+                    if prev != transform { anyDynamicMoved = true }
+                    lastTransforms[i] = transform
+                }
+                var g = NFInstance()
+                g.modelMatrix = transform
+                g.prevModelMatrix = isStatic ? transform : prev
+                g.normalMatrix = transform.normalMatrix
+                g.boundsMin = SIMD4(worldBounds[i].min, 0)
+                g.boundsMax = SIMD4(worldBounds[i].max, 0)
+                g.firstSubmesh = UInt32(lod0.firstSubmesh)
+                g.submeshCount = UInt32(lod0.submeshCount)
+                g.materialOffset = instanceMaterialOffsets[i]
+                g.flags = flags.rawValue
+                ptr[i] = g
+                if let descriptors {
+                    descriptors[i] = Self.instanceDescriptor(instances[i], blasIndex: meshes[meshIndex].blasIndex, mask: instanceRayMasks[i],
+                                                             options: instanceOpacityOptions[i],
+                                                             excludedPrefixes: rayTracingExcludedPrefixes)
+                }
             }
-            let mesh = meshes[inst.mesh.index]
-            let prev = firstFrame ? inst.transform : lastTransforms[i]
-            if !isStatic {
-                worldBounds[i] = mesh.bounds.transformed(by: inst.transform)
-                if prev != inst.transform { anyDynamicMoved = true }
-            }
-            var g = NFInstance()
-            g.modelMatrix = inst.transform
-            g.prevModelMatrix = isStatic ? inst.transform : prev
-            g.normalMatrix = inst.transform.normalMatrix
-            g.boundsMin = SIMD4(worldBounds[i].min, 0)
-            g.boundsMax = SIMD4(worldBounds[i].max, 0)
-            g.firstSubmesh = UInt32(mesh.lods[0].firstSubmesh)
-            g.submeshCount = UInt32(mesh.lods[0].submeshCount)
-            g.materialOffset = instanceMaterialOffsets[i]
-            g.flags = inst.flags.rawValue
-            ptr[i] = g
-            if let descriptors {
-                descriptors[i] = Self.instanceDescriptor(inst, blasIndex: mesh.blasIndex, mask: instanceRayMasks[i],
-                                                         options: instanceOpacityOptions[i],
-                                                         excludedPrefixes: rayTracingExcludedPrefixes)
-            }
-        }
-        for i in 0..<instanceCount where !scene.instances[i].flags.contains(.isStatic) {
-            lastTransforms[i] = scene.instances[i].transform
         }
         slotNeedsFullWrite[slot] = false
 
@@ -400,41 +408,51 @@ public final class SceneGPU {
     /// chosen by projected size. `projectionScaleY` is `proj[1][1]` (cot(fovY/2)).
     public func cull(scene: Scene, frustum: Frustum, viewMatrix: simd_float4x4, projectionScaleY: Float,
                      requireFlags: InstanceFlags = .visible) -> (opaque: [DrawItem], transparent: [DrawItem], visibleInstances: Int) {
-        var opaque: [DrawItem] = []
-        var transparent: [DrawItem] = []
+        // Reuse last call's storage: once the caller has dropped last frame's
+        // lists they are uniquely referenced again, so nothing is allocated.
+        var opaque = cullOpaque, transparent = cullTransparent
+        cullOpaque = []; cullTransparent = []
+        opaque.removeAll(keepingCapacity: true)
+        transparent.removeAll(keepingCapacity: true)
         opaque.reserveCapacity(instanceCount)
         var visible = 0
-        for i in 0..<instanceCount {
-            let inst = scene.instances[i]
-            guard inst.flags.isSuperset(of: requireFlags) else { continue }
-            let box = worldBounds[i]
-            guard frustum.intersects(box) else { continue }
-            visible += 1
-            let mesh = meshes[inst.mesh.index]
-            let centerView = viewMatrix.transformPoint(box.center)
-            let depth = -centerView.z
-            var lod = mesh.lods[0]
-            if mesh.lods.count > 1 {
-                let radius = simd_length(box.extent)
-                let fraction = depth > radius ? radius * projectionScaleY / depth : .infinity
-                for candidate in mesh.lods.dropFirst() where fraction < candidate.screenFraction { lod = candidate }
-            }
-            let mirrored = simd_determinant(inst.transform.upperLeft3x3) < 0
-            let isDynamic = !inst.flags.contains(.isStatic)
-            for k in 0..<lod.submeshCount {
-                let sub = lod.firstSubmesh + k
-                let materialIndex: Int
-                if let o = inst.materials, k < o.count { materialIndex = o[k].index } else { materialIndex = Int(submeshes[sub].materialIndex) }
-                let m = materials[materialIndex]
-                let item = DrawItem(instanceIndex: UInt32(i), submeshIndex: UInt32(sub), materialIndex: UInt32(materialIndex),
-                                    alphaMode: AlphaMode(rawValue: m.alphaMode) ?? .opaque,
-                                    shadingModel: ShadingModel(rawValue: m.shadingModel) ?? .defaultLit,
-                                    doubleSided: (m.flags & 1) != 0, mirrored: mirrored, isDynamic: isDynamic, viewDepth: depth)
-                if item.alphaMode == .blend { transparent.append(item) } else { opaque.append(item) }
+        scene.instances.withUnsafeBufferPointer { instances in
+            for i in 0..<instanceCount {
+                let flags = instances[i].flags
+                guard flags.isSuperset(of: requireFlags) else { continue }
+                let box = worldBounds[i]
+                guard frustum.intersects(box) else { continue }
+                visible += 1
+                let meshIndex = instances[i].mesh.index
+                let centerView = viewMatrix.transformPoint(box.center)
+                let depth = -centerView.z
+                var lod = meshes[meshIndex].lods[0]
+                let lodCount = meshes[meshIndex].lods.count
+                if lodCount > 1 {
+                    let radius = simd_length(box.extent)
+                    let fraction = depth > radius ? radius * projectionScaleY / depth : .infinity
+                    for l in 1..<lodCount where fraction < meshes[meshIndex].lods[l].screenFraction { lod = meshes[meshIndex].lods[l] }
+                }
+                let mirrored = simd_determinant(instances[i].transform.upperLeft3x3) < 0
+                let isDynamic = !flags.contains(.isStatic)
+                let overrides = instances[i].materials
+                for k in 0..<lod.submeshCount {
+                    let sub = lod.firstSubmesh + k
+                    let materialIndex: Int
+                    if let o = overrides, k < o.count { materialIndex = o[k].index } else { materialIndex = Int(submeshes[sub].materialIndex) }
+                    let m = materials[materialIndex]
+                    let item = DrawItem(instanceIndex: UInt32(i), submeshIndex: UInt32(sub), materialIndex: UInt32(materialIndex),
+                                        alphaMode: AlphaMode(rawValue: m.alphaMode) ?? .opaque,
+                                        shadingModel: ShadingModel(rawValue: m.shadingModel) ?? .defaultLit,
+                                        doubleSided: (m.flags & 1) != 0, mirrored: mirrored, isDynamic: isDynamic, viewDepth: depth)
+                    if item.alphaMode == .blend { transparent.append(item) } else { opaque.append(item) }
+                }
             }
         }
         opaque.sort { $0.viewDepth < $1.viewDepth }
         transparent.sort { $0.viewDepth > $1.viewDepth }
+        cullOpaque = opaque
+        cullTransparent = transparent
         return (opaque, transparent, visible)
     }
 
