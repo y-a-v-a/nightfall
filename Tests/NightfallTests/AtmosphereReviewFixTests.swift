@@ -371,6 +371,79 @@ final class AtmosphereReviewFixTests: XCTestCase {
         XCTAssertNotNil(renderer.resources.textureIfPresent(ForwardReflectionsPass.ranMarker))
     }
 
+    // MARK: Finding 1: the panorama pass disabled
+
+    /// A ground and a grid of bright street lamps 0.4-3 km away.
+    private func cityScene() -> Scene {
+        let scene = Scene()
+        let ground = scene.add(Material(name: "ground", baseColor: SIMD3(0.2, 0.2, 0.2), roughness: 0.9))
+        scene.addInstance(of: scene.add(MeshBuilder.plane(size: SIMD2(20_000, 20_000)).mesh(name: "ground", material: ground)))
+        var lights: [DistantLight] = []
+        for row in 0..<30 {
+            for col in -20...20 {
+                lights.append(DistantLight(position: SIMD3(Float(col) * 40, 6, -400 - Float(row) * 90), color: SIMD3(1, 0.8, 0.6),
+                                           intensity: 200_000, size: 0.3, flickerSeed: Float(row * 41 + col + 20) / 2000))
+            }
+        }
+        scene.distantLights = lights
+        return scene
+    }
+
+    /// Total luminance and luminance-weighted centroid (x) of the lights' own image after `frames` frames per camera.
+    private func lightsImage(panoramaPassFrames: Int, cameras: [Camera], frames: Int,
+                             starsSeen: ((Int) -> Void)? = nil) throws -> (total: Double, centroidX: Double) {
+        let context = try RenderContext()
+        var settings = RenderSettings.high
+        settings.dynamicResolution.enabled = false
+        settings.distantLights.twinkle = 0
+        settings.distantLights.flickerFraction = 0
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        var frameCount = 0
+        let scene = cityScene()
+        let target = try ImageExport.makeTarget(context: context, width: 320, height: 180)
+        for camera in cameras {
+            for _ in 0..<frames {
+                // The panorama pass runs for the first `panoramaPassFrames` frames only.
+                renderer.pass(DistantLightsPanoramaPass.self)?.isEnabled = frameCount < panoramaPassFrames
+                frameCount += 1
+                try renderer.render(scene: scene, camera: camera, to: target)
+                renderer.waitUntilIdle()
+                starsSeen?(renderer.pass(DistantLightsPass.self)?.statistics.stars ?? 0)
+            }
+        }
+        let image = try distantLightsImage(renderer, context: context)
+        var total = 0.0, cx = 0.0
+        for (i, p) in image.pixels.enumerated() {
+            let l = Double(max(0.2126 * p.x + 0.7152 * p.y + 0.0722 * p.z, 0))
+            total += l
+            cx += l * Double(i % image.width)
+        }
+        return (total, cx / max(total, 1e-12))
+    }
+
+    /// With only DistantLightsPanoramaPass disabled the lights must still be culled every frame: they follow the
+    /// camera, and the diffraction-star count (reset by the cull) does not grow from frame to frame.
+    func testPanoramaPassDisabledStillCullsTheLights() throws {
+        let left = Camera.lookingAt(eye: SIMD3(0, 30, 0), target: SIMD3(-300, 0, -1500))
+        let right = Camera.lookingAt(eye: SIMD3(0, 30, 0), target: SIMD3(300, 0, -1500))
+        let on = try lightsImage(panoramaPassFrames: .max, cameras: [left, right], frames: 8)
+        XCTAssertGreaterThan(on.total, 0)
+        // Off from the start, and switched off after 4 frames (before the camera turns).
+        for onFrames in [0, 4] {
+            var stars: [Int] = []
+            let off = try lightsImage(panoramaPassFrames: onFrames, cameras: [left, right], frames: 8) { stars.append($0) }
+            print("panorama pass off after \(onFrames): total \(off.total), centroid \(off.centroidX); on: total \(on.total), "
+                  + "centroid \(on.centroidX); stars \(stars)")
+            XCTAssertEqual(off.total, on.total, accuracy: on.total * 0.05, "off after \(onFrames): the lights are drawn as with the pass on")
+            XCTAssertEqual(off.centroidX, on.centroidX, accuracy: 3, "off after \(onFrames): the lights follow the camera")
+            // A still camera: the star count settles and does not grow.
+            let lastFrames = stars.suffix(4)
+            XCTAssertEqual(lastFrames.max() ?? 0, lastFrames.min() ?? 0, "off after \(onFrames): the star count grows")
+            XCTAssertLessThanOrEqual(stars.max() ?? 0, 30 * 41, "off after \(onFrames): more stars than lights")
+        }
+    }
+
     // MARK: Finding 11: cloud step count
 
     /// maxSteps below 12 used to hand `clamp(x, 12, maxSteps)` a lower bound above its upper bound.
