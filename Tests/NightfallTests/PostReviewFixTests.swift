@@ -483,6 +483,77 @@ final class TemporalResolvePathTests: XCTestCase {
     }
 }
 
+// MARK: - Temporal resolve: jitter sign (the test TemporalResolvePass's documentation refers to)
+
+/// A still, sharp vertical edge at a known sub-pixel position, upscaled 2× by the temporal resolve.
+/// With the jitter sign right, the accumulated image converges to the ideal box-filtered
+/// (supersampled) edge: same position, a narrow transition. With it wrong, every frame's samples land
+/// mirrored about their pixel centres: the edge smears over several pixels and shifts by twice the
+/// sequence's mean jitter.
+final class TemporalResolveTests: XCTestCase {
+    /// Measured edge position (output pixels, from the bright left side) and transition width (pixels
+    /// with 10–90 % coverage), averaged over the middle rows.
+    private func measureEdge(mode: RenderSettings.Upscaling.Mode, edge: Float) throws -> (position: Double, width: Double) {
+        let context = try PostHarness.context()
+        var settings = PostHarness.plainSettings()
+        settings.upscaling.mode = mode
+        settings.upscaling.renderScale = 0.5
+        settings.post.toneMapper = .clamp
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let w = 160, h = 90
+        let camera = PostHarness.camera()
+        let aspect = Float(w) / Float(h)
+        let tanHalf = tan(camera.verticalFOV(aspect: aspect) / 2)
+        let depth: Float = 10
+        // World x at `depth` that projects to output pixel x = edge.
+        let xe = (edge / Float(w) * 2 - 1) * tanHalf * aspect * depth
+        let scene = Scene()
+        let black = scene.add(Material(name: "black", baseColor: SIMD3(0, 0, 0), roughness: 1))
+        scene.addInstance(of: scene.add(MeshBuilder.box(size: SIMD3(400, 400, 1), center: SIMD3(0, 1, -30)).mesh(name: "back", material: black)))
+        let glow = scene.add(Material.emissive(name: "glow", color: SIMD3(1, 1, 1), nits: 0.5 / camera.exposure))
+        scene.addInstance(of: scene.add(MeshBuilder.box(size: SIMD3(100, 100, 0.1), center: SIMD3(xe - 50, 1, -depth))
+            .mesh(name: "wall", material: glow)))
+        scene.environment.fog.density = 0
+        let target = try ImageExport.makeTarget(context: context, width: w, height: h, format: .rgba16Float)
+        for _ in 0..<32 { try renderer.render(scene: scene, camera: camera, to: target) }
+        renderer.waitUntilIdle()
+        let v = try PostHarness.readFloats(target, context: context)
+        func lum(_ x: Int, _ y: Int) -> Double { Double(PostHarness.srgbToLinear(v[(y * w + x) * 4 + 1])) }
+        var position = 0.0, width = 0.0, rows = 0
+        for y in 30..<60 {
+            let bright = (10..<40).map { lum($0, y) }.reduce(0, +) / 30
+            let dark = (120..<150).map { lum($0, y) }.reduce(0, +) / 30
+            guard bright > dark + 0.05 else { continue }
+            var covered = 0.0
+            for x in 0..<w {
+                let c = (lum(x, y) - dark) / (bright - dark)
+                covered += c
+                if c > 0.1 && c < 0.9 { width += 1 }
+            }
+            position += covered
+            rows += 1
+        }
+        XCTAssertGreaterThan(rows, 20, "\(mode): the edge is not in the picture")
+        return (position / Double(max(rows, 1)), width / Double(max(rows, 1)))
+    }
+
+    func testStaticEdgeConvergesWithoutAShift() throws {
+        let edge: Float = 80.3
+        var modes: [RenderSettings.Upscaling.Mode] = [.taa]
+        if try PostHarness.context().capabilities.supportsMetalFXTemporal { modes.append(.metalFX) }
+        for mode in modes {
+            let m = try measureEdge(mode: mode, edge: edge)
+            print("\(mode): edge at \(m.position) (true \(edge)), transition \(m.width) px")
+            // MetalFX's own reconstruction sits about 0.17 px off here; with the opposite jitter sign it
+            // is 0.9 px off. The in-house TAA is within 0.07 px; with the opposite sign the edge smears
+            // over 3 px.
+            XCTAssertEqual(m.position, Double(edge), accuracy: mode == .metalFX ? 0.3 : 0.12, "\(mode): the converged edge is shifted")
+            XCTAssertLessThanOrEqual(m.width, 2.5, "\(mode): the edge is smeared (jitter applied with the wrong sign?)")
+        }
+    }
+}
+
 // MARK: - Exposure histogram against a CPU reference
 
 final class ExposureHistogramTests: XCTestCase {

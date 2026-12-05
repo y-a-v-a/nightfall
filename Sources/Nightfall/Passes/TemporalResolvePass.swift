@@ -14,7 +14,8 @@ import MetalFX
 ///   has none). Our motion vectors are UV units, current − previous; MetalFX
 ///   wants render pixels pointing to the previous position, so the scale is
 ///   −renderSize. Jitter is passed in render pixels as the renderer applies it
-///   (+x right, +y down; the sign is checked by `TemporalResolveTests`). Depth
+///   (+x right, +y down; the sign is checked by `TemporalResolveTests` in
+///   PostReviewFixTests.swift: a still edge converges in place). Depth
 ///   is reverse-Z. Exposure is last frame's value from ExposurePass, in a 1×1
 ///   texture. History resets with `frame.historyInvalid`.
 /// - `.native`: no jitter, render = output; a plain copy.
