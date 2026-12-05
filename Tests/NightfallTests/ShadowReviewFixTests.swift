@@ -1,7 +1,7 @@
 import XCTest
 import Metal
 import simd
-import Nightfall
+@testable import Nightfall
 
 /// Regression tests for the shadow and direct lighting review fixes.
 final class ShadowReviewFixTests: XCTestCase {
@@ -80,5 +80,63 @@ final class ShadowReviewFixTests: XCTestCase {
         try rig.render(2)
         XCTAssertEqual(rig.shadow.lastStats.shadowedLights, 0)
         XCTAssertEqual(rig.shadow.lastStats.atlasUsage, 0, "the removed lights' tiles were not freed")
+    }
+
+    // MARK: - 3. No unshadowed frames while a map is redrawn
+
+    private func assertAllPublished(_ rig: Rig, _ lights: Range<Int>, _ message: String, line: UInt = #line) {
+        for i in lights {
+            XCTAssertNotNil(rig.shadow.publishedShadowIndex(light: i), "light \(i) published unshadowed: \(message)", line: line)
+        }
+    }
+
+    /// Every tile is reallocated at once (much smaller) with one update per
+    /// frame: each light keeps showing its old tile until its new one is drawn.
+    func testLightsStayShadowedWhileTheirTilesAreReallocated() throws {
+        var settings = RenderSettings.high
+        settings.shadows.localUpdatesPerFrame = 1
+        let rig = try makeRig(lights: 6, settings: settings)
+        try rig.render(8)
+        assertAllPublished(rig, 0..<6, "after start-up")
+
+        rig.shadow.maxTileForTesting = 64
+        var redraws = 0
+        for frame in 0..<10 {
+            try rig.render()
+            redraws += rig.shadow.lastStats.fullUpdates
+            assertAllPublished(rig, 0..<6, "frame \(frame) after the reallocation")
+        }
+        XCTAssertGreaterThanOrEqual(redraws, 6, "the reallocated tiles were not redrawn")
+        XCTAssertEqual(rig.shadow.lastStats.fullUpdates, 0, "still redrawing after 10 frames")
+    }
+
+    /// A settings change calls resize on every pass; the atlas keeps its size,
+    /// so the maps stay valid and nothing is redrawn or unpublished.
+    func testResizeKeepsLocalShadowMaps() throws {
+        let rig = try makeRig(lights: 4)
+        try rig.render(4)
+        assertAllPublished(rig, 0..<4, "before the resize")
+        rig.renderer.settings.shadows.contactShadows.toggle()
+        try rig.render()
+        assertAllPublished(rig, 0..<4, "after the resize")
+        XCTAssertEqual(rig.shadow.lastStats.fullUpdates, 0, "a resize with the same atlas redrew local maps")
+    }
+
+    /// A light that moves every frame (so always needs a redraw) must not
+    /// starve a new light of its first map when the budget is one update.
+    func testFirstMapsAreNotStarvedByMovingLights() throws {
+        var settings = RenderSettings.high
+        settings.shadows.localUpdatesPerFrame = 1
+        let rig = try makeRig(lights: 0, settings: settings)
+        rig.scene.add(AreaLight(shape: .sphere(radius: 0.05), transform: simd_float4x4(translation: SIMD3(0, 2, 4)),
+                                luminance: 20000, range: 8, shadowMode: .cached))
+        try rig.render(3)
+        rig.scene.add(AreaLight(shape: .sphere(radius: 0.05), transform: simd_float4x4(translation: SIMD3(3, 2, -3)),
+                                luminance: 20000, range: 8, shadowMode: .cached))
+        for frame in 0..<3 {
+            rig.scene.areaLights[0].transform = simd_float4x4(translation: SIMD3(0.01 * Float(frame + 1), 2, 4))
+            try rig.render()
+        }
+        assertAllPublished(rig, 0..<2, "with a moving light taking the budget")
     }
 }
