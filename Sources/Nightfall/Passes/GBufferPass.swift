@@ -85,14 +85,14 @@ public final class GBufferPass: RenderPass {
         rp.depthAttachment.storeAction = .store
         rp.depthAttachment.clearDepth = 0          // reverse-Z: 0 is infinitely far
 
+        let scene = frame.scene
+        let chunks = try chunkSet(for: scene)
         let enc = try frame.makeRenderEncoder(rp)
         enc.setRenderPipelineState(pipeline)
         enc.setDepthStencilState(depthWrite)
         frame.bindCommon(enc)
 
-        let scene = frame.scene
         let indexBuffer = scene.indexBuffer
-        let chunks = try chunkSet(for: scene)
         let frustum = frame.visibility.frustum
         let view = frame.uniforms.view
         var currentCull: MTLCullMode?

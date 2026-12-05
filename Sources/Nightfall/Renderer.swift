@@ -39,6 +39,7 @@ public final class Renderer {
     private let inFlight = DispatchSemaphore(value: NFConstants.framesInFlight)
     private var sceneGPU: SceneGPU?
     private weak var uploadedScene: Scene?
+    private var frameSettings: RenderSettings
     private var appliedSettings: RenderSettings?
     private var appliedDiagnostics: RenderDiagnostics?
     private var historyResetRequested = true
@@ -100,8 +101,10 @@ public final class Renderer {
                 passes: [RenderPass]? = nil) throws {
         self.context = context
         self.settings = settings
+        let sanitized = settings.sanitized()
+        self.frameSettings = sanitized
         self.diagnostics = diagnostics
-        resources = FrameResources(context: context, settings: settings)
+        resources = FrameResources(context: context, settings: sanitized)
         allocator = try FrameAllocator(device: context.device)
         self.passes = try passes ?? Self.makeDefaultPasses(context: context)
         try resources.registerStandardBuffers()
@@ -135,11 +138,11 @@ public final class Renderer {
     /// The render scale for the next frame: dynamic resolution's choice when
     /// it is on (and the mode upscales), otherwise `upscaling.effectiveRenderScale`.
     private func updateRenderScale() -> Float {
-        let dyn = settings.dynamicResolution
-        guard dyn.enabled, settings.upscaling.mode != .native else {
+        let dyn = frameSettings.dynamicResolution
+        guard dyn.enabled, frameSettings.upscaling.mode != .native else {
             dynamicResolution = nil
             frameTimeInbox.drain()
-            return settings.upscaling.effectiveRenderScale
+            return frameSettings.upscaling.effectiveRenderScale
         }
         if let controller = dynamicResolution {
             if controller.settings != dyn { controller.configure(dyn) }
@@ -149,6 +152,15 @@ public final class Renderer {
         let controller = dynamicResolution!
         for (ms, scale) in frameTimeInbox.drain() { controller.addSample(gpuMilliseconds: ms, scale: scale) }
         return controller.scale
+    }
+
+    /// Expands the sequence to maintain sub-pixel coverage when upscaling.
+    static func jitterLength(base: Int, renderScale: Float) -> Int {
+        let base = max(1, base)
+        guard renderScale.isFinite, renderScale > 0 else { return min(64, base) }
+        if renderScale >= 1 { return base }
+        let length = (Float(base) / (renderScale * renderScale)).rounded(.up)
+        return Int(min(64, max(1, length)))
     }
 
     static func renderSize(output: SIMD2<Int>, scale s: Float) -> SIMD2<Int> {
@@ -222,7 +234,7 @@ public final class Renderer {
         let renderChanged = render != resources.renderSize
         let capacityChanged = capacity != resources.renderCapacity
         let outputChanged = output != resources.outputSize
-        let settingsChanged = appliedSettings != settings || appliedDiagnostics != diagnostics
+        let settingsChanged = appliedSettings != frameSettings || appliedDiagnostics != diagnostics
         guard capacityChanged || outputChanged || settingsChanged else {
             if renderChanged { try resources.setSizes(render: render, capacity: capacity, output: output) }
             return false
@@ -231,18 +243,19 @@ public final class Renderer {
         // the GPU may read (some only through argument buffers, which do not
         // keep them alive). Let those frames finish first.
         waitUntilIdle()
-        resources.settings = settings
+        resources.settings = frameSettings
         resources.diagnostics = diagnostics
         try resources.setSizes(render: render, capacity: capacity, output: output)
         try resources.registerStandardTextures()
         for pass in passes { try pass.resize(context: context, resources: resources) }
-        appliedSettings = settings
+        appliedSettings = frameSettings
         appliedDiagnostics = diagnostics
         return outputChanged || capacityChanged || (renderChanged && dynamicResolution == nil)
     }
 
     private func encodeFrame(scene: Scene, camera: Camera, target: MTLTexture, drawable: MTLDrawable?,
                              completion: (@Sendable (MTLCommandBuffer) -> Void)?) throws {
+        frameSettings = settings.sanitized()
         let cpuStart = CACurrentMediaTime()
         let gpu = try prepare(scene: scene)
         let output = SIMD2(target.width, target.height)
@@ -278,7 +291,7 @@ public final class Renderer {
         let dt = frameIndex == 0 ? (fixedTimeStep ?? 1.0 / 60.0) : max(0, now - lastTime)
         lastTime = now
 
-        let usePerPassBuffers = settings.debug.perPassTiming
+        let usePerPassBuffers = frameSettings.debug.perPassTiming
         let bufferCount = usePerPassBuffers ? passes.count : 1
         let inbox = frameTimeInbox
         let reportsTime = dynamicResolution != nil
@@ -304,7 +317,7 @@ public final class Renderer {
                 resources.encodeUnusedRegionFill(commandBuffer, fill: fill, historyInvalid: historyInvalid)
             }
             let frame = FrameContext(context: context, commandBuffer: commandBuffer, resources: resources, scene: gpu,
-                                     sceneModel: scene, camera: camera, settings: settings, diagnostics: diagnostics, uniforms: uniforms,
+                                     sceneModel: scene, camera: camera, settings: frameSettings, diagnostics: diagnostics, uniforms: uniforms,
                                      uniformsSlice: uniformsSlice, allocator: allocator, visibility: Visibility(),
                                      debugView: debugView, frameIndex: frameIndex, frameSlot: slot, historyInvalid: historyInvalid)
             frame.profiler = profiler
@@ -399,8 +412,9 @@ public final class Renderer {
         let aspect = Float(render.x) / Float(render.y)
         let fovY = camera.verticalFOV(aspect: aspect)
         let proj = Projection.reverseZInfinite(fovY: fovY, aspect: aspect, near: camera.nearPlane)
-        let jitterPixels = settings.upscaling.jitterEnabled
-            ? LowDiscrepancy.jitter(frame: frameIndex, length: settings.upscaling.jitterSequenceLength) : .zero
+        let jitterPixels = frameSettings.upscaling.jitterEnabled
+            ? LowDiscrepancy.jitter(frame: frameIndex, length: Self.jitterLength(base: frameSettings.upscaling.jitterSequenceLength,
+                                     renderScale: Float(render.x) / Float(output.x))) : .zero
         let jitter = Projection.ndcJitter(pixels: jitterPixels, size: render)
         let projJ = Projection.jittered(proj, ndcOffset: jitter)
         let view = camera.viewMatrix
@@ -431,7 +445,7 @@ public final class Renderer {
         u.invRenderCapacity = 1 / u.renderCapacity
         let prevRender = historyInvalid ? render : resources.previousRenderSize
         u.prevRenderSize = SIMD2(Float(prevRender.x), Float(prevRender.y))
-        let post = settings.post
+        let post = frameSettings.post
         u.farExposure = SIMD4(post.farExposureOffset, max(post.farExposureStart, 0),
                               max(post.farExposureEnd, post.farExposureStart + 1), 0)
         u.outputSize = SIMD2(Float(output.x), Float(output.y))
