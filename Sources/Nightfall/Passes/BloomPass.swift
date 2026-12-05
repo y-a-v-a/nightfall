@@ -68,9 +68,11 @@ public final class BloomPass: RenderPass {
     /// RGB weight of each level for this frame; their sum is the share of light the glare takes.
     static func weights(frame: FrameContext, levels: Int) -> [SIMD3<Float>] {
         let post = frame.settings.post
+        // The optics are always needed (halation's size is set by the pixel pitch); only the
+        // aperture's diffraction follows `diffractionGlare`.
         return GlareModel.bloomWeights(levels: levels, strength: post.bloomStrength, tail: post.bloomTail,
                                        halation: post.halation, halationRadius: post.halationRadius,
-                                       optics: post.diffractionGlare ? GlareModel.optics(frame: frame) : nil)
+                                       optics: GlareModel.optics(frame: frame), diffraction: post.diffractionGlare)
     }
 
     /// Share of each channel the glare takes from the image (OutputPass keeps 1 minus this).
