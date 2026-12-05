@@ -308,4 +308,128 @@ final class RayTracingReviewFixTests: XCTestCase {
         XCTAssertEqual(radiance[3].y, 10, accuracy: 1e-3, "the opaque trace skips glass")
         XCTAssertEqual(radiance[3].w, 10, accuracy: 1e-3, "kind mask OPAQUE leaves glass out")
     }
+
+    // MARK: - Mirrored instances
+
+    /// A ray hit on a mirrored instance (negative determinant) sees the same
+    /// front face, geometric normal and normal-mapped normal as on the plain
+    /// instance. The winding-derived normal used to point inward (every hit
+    /// on a single-sided mirrored surface counted as a back face) and the
+    /// bitangent flipped. A tangent parallel to the normal gives a finite
+    /// normal.
+    func testMirroredInstancesShadeLikeTheirOriginal() throws {
+        let scene = Scene()
+        // Tangent-space normal (0, 0.6, 0.8): tilted along the bitangent only.
+        let bump = scene.add(TextureAsset(name: "bump", width: 1, height: 1, format: .rgba8Unorm,
+                                          pixels: [128, 204, 255, 255], generateMipmaps: false))
+        var m = Material(name: "bumpy")
+        m.normalTexture = bump
+        let material = scene.add(m)
+        let plane = scene.add(MeshBuilder.plane(size: SIMD2(2, 2)).mesh(name: "plane", material: material))
+        scene.addInstance(of: plane)
+        scene.addInstance(of: plane, transform: simd_float4x4(translation: SIMD3(5, 0, 0)) * simd_float4x4(scale: SIMD3(-1, 1, 1)))
+        scene.addInstance(of: plane, transform: simd_float4x4(translation: SIMD3(10, 0, 0)) * simd_float4x4(scale: SIMD3(1, 1, -1)))
+        var degenerate = MeshBuilder.plane(size: SIMD2(2, 2))
+        for k in degenerate.vertices.indices { degenerate.vertices[k].tangent = SIMD4(0, 1, 0, 1) }
+        scene.addInstance(of: scene.add(degenerate.mesh(name: "degenerate", material: material)),
+                          transform: simd_float4x4(translation: SIMD3(15, 0, 0)))
+        let down = SIMD3<Float>(0, -1, 0)
+        let r = try traceProbe(scene, rays: [0, 5, 10, 15].map { (SIMD3<Float>(Float($0) + 0.3, 2, 0.2), down, Float(5)) }, body: """
+            NFRayHit h = nf_trace_closest(scene, o, d, 0.0f, tMax);
+            if (!h.hit) { out[i] = float4(-9.0f); return; }
+            NFShadedHit s = nf_shade_hit(scene, h, d, 0.0f);
+            out[i] = float4(s.normal, dot(s.geometry.geometricNormal, d));
+            """)
+        let expected = SIMD3<Float>(0, 0.8, -0.6)
+        for k in 0..<3 {
+            XCTAssertEqual(r[k].w, -1, accuracy: 1e-3, "instance \(k): the geometric normal must face the ray (front face): \(r[k])")
+        }
+        // The x mirror leaves this normal alone; the z mirror reflects its z.
+        XCTAssertLessThan(simd_distance(SIMD3(r[0].x, r[0].y, r[0].z), expected), 0.02, "plain: \(r[0])")
+        XCTAssertLessThan(simd_distance(SIMD3(r[1].x, r[1].y, r[1].z), expected), 0.02, "mirrored in x: \(r[1])")
+        XCTAssertLessThan(simd_distance(SIMD3(r[2].x, r[2].y, r[2].z), expected * SIMD3(1, 1, -1)), 0.02, "mirrored in z: \(r[2])")
+        let n3 = SIMD3(r[3].x, r[3].y, r[3].z)
+        XCTAssertTrue(n3.x.isFinite && n3.y.isFinite && n3.z.isFinite, "tangent along the normal: \(r[3])")
+        XCTAssertEqual(simd_length(n3), 1, accuracy: 1e-3, "tangent along the normal: \(r[3])")
+        XCTAssertEqual(n3.y, 0.8, accuracy: 0.02, "tangent along the normal: \(r[3])")
+    }
+
+    /// The same box, plain or mirrored (it is symmetric, so the geometry is
+    /// identical), must give the same picture: its red bounce light on the
+    /// floor included. GI rays used to see every face of a mirrored
+    /// single-sided box as a back face (black).
+    func testMirroredTwinGivesTheSameGI() throws {
+        func render(mirrored: Bool) throws -> (red: Double, green: Double) {
+            let context = try RenderContext()
+            try XCTSkipUnless(context.capabilities.supportsRayTracing)
+            let scene = Scene()
+            let white = scene.add(Material(name: "white", baseColor: SIMD3(repeating: 0.8), roughness: 0.9))
+            let red = scene.add(Material(name: "red", baseColor: SIMD3(0.9, 0.05, 0.05), roughness: 0.9))
+            scene.addInstance(of: scene.add(MeshBuilder.plane(size: SIMD2(20, 20)).mesh(name: "floor", material: white)))
+            let box = scene.add(MeshBuilder.box(size: SIMD3(1.5, 2, 1.5), center: SIMD3(0, 1, 0)).mesh(name: "box", material: red))
+            let scale = mirrored ? SIMD3<Float>(-1, 1, 1) : SIMD3<Float>(1, 1, 1)
+            scene.addInstance(of: box, transform: simd_float4x4(translation: SIMD3(-1.5, 0, 0)) * simd_float4x4(scale: scale))
+            scene.add(AreaLight(shape: .disk(radius: 0.2),
+                                transform: AreaLight.transform(at: SIMD3(0.5, 4, 0.5), facing: SIMD3(0, -1, 0)),
+                                luminance: 8_000, range: 15, shadowMode: .cached))
+            var settings = RenderSettings.high
+            settings.upscaling.mode = .native
+            settings.reflections.enabled = false
+            settings.volumetrics.enabled = false
+            let renderer = try Renderer(context: context, settings: settings)
+            renderer.fixedTimeStep = 1.0 / 60.0
+            // The GI term alone (giDiffuse), so the red bounce is not drowned by direct light.
+            renderer.debugView = .gi
+            let camera = Camera.lookingAt(eye: SIMD3(1.5, 2.5, 4), target: SIMD3(0, 0.3, 0))
+            let target = try ImageExport.makeTarget(context: context, width: 96, height: 64)
+            for _ in 0..<24 { try renderer.render(scene: scene, camera: camera, to: target) }
+            renderer.waitUntilIdle()
+            let image = try ImageExport.read(target, context: context)
+            // The lower right of the image: floor beside the box, lit partly by its bounce.
+            var r = 0.0, g = 0.0
+            for y in (image.height / 2)..<image.height {
+                for x in (image.width / 2)..<image.width {
+                    let p = image.pixel(x: x, y: y); r += Double(p.x); g += Double(p.y)
+                }
+            }
+            return (r, g)
+        }
+        let plain = try render(mirrored: false)
+        let mirrored = try render(mirrored: true)
+        XCTAssertGreaterThan(plain.red, plain.green * 1.02, "the premise: the box tints the floor red (\(plain))")
+        XCTAssertEqual(mirrored.red / mirrored.green, plain.red / plain.green, accuracy: 0.01 * plain.red / plain.green,
+                       "plain \(plain), mirrored \(mirrored)")
+        XCTAssertEqual(mirrored.green, plain.green, accuracy: 0.03 * plain.green, "plain \(plain), mirrored \(mirrored)")
+    }
+
+    /// The G-buffer normal of a normal-mapped plane is the same whether the
+    /// instance is plain or mirrored in x (the plane is symmetric, and the
+    /// tangent-space normal tilts along the bitangent only).
+    func testMirroredInstancesKeepTheirNormalMapInTheGBuffer() throws {
+        func render(mirrored: Bool) throws -> SIMD3<Double> {
+            let context = try RenderContext()
+            let scene = Scene()
+            let bump = scene.add(TextureAsset(name: "bump", width: 1, height: 1, format: .rgba8Unorm,
+                                              pixels: [128, 204, 255, 255], generateMipmaps: false))
+            var m = Material(name: "bumpy")
+            m.normalTexture = bump
+            let plane = scene.add(MeshBuilder.plane(size: SIMD2(6, 6)).mesh(name: "plane", material: scene.add(m)))
+            scene.addInstance(of: plane, transform: simd_float4x4(scale: mirrored ? SIMD3(-1, 1, 1) : SIMD3(1, 1, 1)))
+            var settings = RenderSettings.high
+            settings.upscaling.mode = .native
+            let renderer = try Renderer(context: context, settings: settings)
+            renderer.debugView = .normal
+            let camera = Camera.lookingAt(eye: SIMD3(0, 3, 0.5), target: SIMD3(0, 0, 0))
+            let target = try ImageExport.makeTarget(context: context, width: 32, height: 32)
+            for _ in 0..<2 { try renderer.render(scene: scene, camera: camera, to: target) }
+            renderer.waitUntilIdle()
+            let image = try ImageExport.read(target, context: context)
+            var sum = SIMD3<Double>(repeating: 0)
+            for y in 12..<20 { for x in 12..<20 { let p = image.pixel(x: x, y: y); sum += SIMD3(Double(p.x), Double(p.y), Double(p.z)) } }
+            return sum / 64
+        }
+        let plain = try render(mirrored: false)
+        let mirrored = try render(mirrored: true)
+        XCTAssertLessThan(simd_distance(plain, mirrored), 3, "plain \(plain), mirrored \(mirrored)")
+    }
 }

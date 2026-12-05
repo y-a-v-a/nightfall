@@ -36,7 +36,9 @@ vertex GBufferVaryings gbuffer_vertex(uint vid [[vertex_id]],
     out.clipCurrent = frame.viewProjNoJitter * world;
     out.clipPrevious = frame.prevViewProjNoJitter * prevWorld;
     out.normal = nm * v.normal;
-    out.tangent = float4(m3 * v.tangent.xyz, v.tangent.w);
+    // A mirrored instance flips the bitangent (cross(n, t) changes sign under
+    // a negative-determinant transform; the tangent-space normal must not).
+    out.tangent = float4(m3 * v.tangent.xyz, v.tangent.w * nf_handedness(m3));
     out.uv = v.uv0;
     out.color = nf_unpack_rgba8(v.color);
     return out;
