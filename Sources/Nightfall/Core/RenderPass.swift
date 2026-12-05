@@ -43,7 +43,8 @@ func withStrideBytes<T>(_ value: T, _ body: (UnsafeRawPointer, Int) -> Void) {
 public extension MTLComputeCommandEncoder {
     /// Dispatches exactly `width × height × depth` threads (Apple GPUs support
     /// non-uniform threadgroups). Threadgroup is 8×8 for 2D, 4×4×4 for 3D,
-    /// 64 for 1D.
+    /// 64 for 1D. Edge threadgroups are partial with `dispatchThreads`, so kernels
+    /// must not rely on every thread index of a group existing.
     func dispatch(_ pipeline: MTLComputePipelineState, width: Int, height: Int = 1, depth: Int = 1) {
         setComputePipelineState(pipeline)
         let tg: MTLSize

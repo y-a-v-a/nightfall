@@ -23,18 +23,19 @@ public final class DepthPyramidPass: RenderPass {
     public func execute(frame: FrameContext) throws {
         let r = frame.resources
         let pyramid = r.texture(.linearDepthPyramid)
+        let mips = try (0..<pyramid.mipmapLevelCount).map { try r.mipView(pyramid, level: $0) }
         let enc = try frame.makeComputeEncoder()
         frame.bindCommon(enc)
         enc.setTexture(r.texture(.depth), index: 0)
-        let mip0 = try r.mipView(pyramid, level: 0)
+        let mip0 = mips[0]
         enc.setTexture(mip0, index: 1)
         // Only the valid region (this frame's render size); each level halves it, rounding down.
         let valid = r.validSize(.linearDepthPyramid)
         linearize.encode(enc, width: valid.x, height: valid.y)
         for level in 1..<pyramid.mipmapLevelCount {
             enc.memoryBarrier(scope: .textures)
-            let src = try r.mipView(pyramid, level: level - 1)
-            let dst = try r.mipView(pyramid, level: level)
+            let src = mips[level - 1]
+            let dst = mips[level]
             let srcValid = SIMD2(max(1, valid.x >> (level - 1)), max(1, valid.y >> (level - 1)))
             let dstValid = SIMD2(max(1, valid.x >> level), max(1, valid.y >> level))
             enc.setTexture(src, index: 0)

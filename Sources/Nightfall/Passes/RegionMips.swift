@@ -14,10 +14,11 @@ final class RegionMips {
 
     func encode(frame: FrameContext, texture: MTLTexture, valid: SIMD2<Int>, label: String = "mips") throws {
         guard texture.mipmapLevelCount > 1 else { return }
+        let mips = try (0..<texture.mipmapLevelCount).map { try frame.resources.mipView(texture, level: $0) }
         let enc = try frame.makeComputeEncoder(label)
         for level in 1..<texture.mipmapLevelCount {
-            let src = try frame.resources.mipView(texture, level: level - 1)
-            let dst = try frame.resources.mipView(texture, level: level)
+            let src = mips[level - 1]
+            let dst = mips[level]
             let s = SIMD2(max(1, valid.x >> (level - 1)), max(1, valid.y >> (level - 1)))
             let d = SIMD2(max(1, valid.x >> level), max(1, valid.y >> level))
             enc.setTexture(src, index: 0)
