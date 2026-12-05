@@ -8,7 +8,8 @@ import simd
 /// alias), and its textures are freed.
 ///
 /// When on, it blurs at half resolution with a physical circle of confusion
-/// from the camera (focal length, f-number, focus distance, sensor height):
+/// from the camera (focal length, f-number, focus distance, and the height of
+/// the image on the sensor, `Camera.imageHeight`):
 /// radius = f²/(N·(s − f)) · (1 − s/d), far positive, near negative, capped at
 /// `maxBokehRadius` (fraction of the output height). Steps: prefilter (colour +
 /// CoC, then a mip chain), per-tile max CoC, an aperture-shaped gather with
@@ -100,6 +101,19 @@ public final class DepthOfFieldPass: RenderPass {
         return offsets
     }
 
+    /// CoC radius in half-res pixels per unit of (1 − focus / distance): the diameter on the sensor
+    /// (mm) for an object at infinity, over the height of the image on the sensor (not the whole
+    /// sensor: a 16:9 image on a 3:2 sensor uses only 20.25 of its 24 mm), to output pixels, halved
+    /// for a radius and again for half resolution.
+    static func cocScale(camera: Camera, outputSize: SIMD2<Int>) -> Float {
+        let f = camera.focalLength
+        let s = max(camera.focusDistance * 1000, f * 1.001)
+        let outputHeight = Float(max(outputSize.y, 1))
+        let diameterMM = f * f / (Exposure.sane(camera.aperture, Exposure.apertureRange, fallback: 2) * (s - f))
+        let imageHeightMM = camera.imageHeight(aspect: Float(max(outputSize.x, 1)) / outputHeight)
+        return diameterMM / imageHeightMM * outputHeight * 0.25
+    }
+
     public func execute(frame: FrameContext) throws {
         let r = frame.resources
         guard frame.settings.post.depthOfField else {
@@ -110,12 +124,8 @@ public final class DepthOfFieldPass: RenderPass {
         let post = frame.settings.post
         let camera = frame.camera
 
-        // CoC radius in half-res pixels: diameter on the sensor (mm) → output pixels → half-res radius.
-        let f = camera.focalLength
-        let s = max(camera.focusDistance * 1000, f * 1.001)
         let outputHeight = Float(frame.outputSize.y)
-        let diameterMM = f * f / (max(camera.aperture, 0.5) * (s - f))
-        let cocScale = diameterMM / camera.sensorSize.y * outputHeight * 0.25
+        let cocScale = Self.cocScale(camera: camera, outputSize: frame.outputSize)
         let maxRadius = max(post.maxBokehRadius, 0) * outputHeight * 0.5
 
         let shapeKey = SIMD3(Float(post.apertureBlades), post.apertureRotation, post.apertureRoundness)

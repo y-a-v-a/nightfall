@@ -72,17 +72,18 @@ public struct Camera: Equatable, Sendable {
         return r * simd_float4x4(translation: -position)
     }
 
+    /// Height (mm) of the part of the sensor the image of the given aspect ratio (width / height)
+    /// covers: the sensor height, or less when the image is wider than the sensor and the sensor
+    /// width is fitted (36 × 24 mm at 16:9: 20.25 mm). Equals 2 · focalLength · tan(fovY / 2).
+    public func imageHeight(aspect: Float) -> Float {
+        let sensorAspect = sensorSize.x / sensorSize.y
+        // Image is wider than the sensor: fit the sensor width.
+        return aspect >= sensorAspect ? sensorSize.x / aspect : sensorSize.y
+    }
+
     /// Vertical field of view (radians) for an image of the given aspect ratio (width / height).
     public func verticalFOV(aspect: Float) -> Float {
-        let sensorAspect = sensorSize.x / sensorSize.y
-        let halfHeight: Float
-        if aspect >= sensorAspect {
-            // Image is wider than the sensor: fit the sensor width.
-            halfHeight = sensorSize.x / aspect * 0.5
-        } else {
-            halfHeight = sensorSize.y * 0.5
-        }
-        return 2 * atan(halfHeight / focalLength)
+        2 * atan(imageHeight(aspect: aspect) * 0.5 / focalLength)
     }
 
     /// Reverse-Z infinite projection, without jitter.

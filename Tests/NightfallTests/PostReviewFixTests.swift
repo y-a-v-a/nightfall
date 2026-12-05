@@ -258,3 +258,28 @@ final class ExposureHardeningTests: XCTestCase {
         }
     }
 }
+
+// MARK: - Depth of field: circle of confusion
+
+final class DepthOfFieldCoCTests: XCTestCase {
+    /// The blur disc is measured against the height of the image on the sensor. A 16:9 image on a
+    /// 36 × 24 mm sensor fits the width and is 20.25 mm tall; dividing by the full 24 mm made the
+    /// bokeh 15.6 % too small. A 4:3 image fits the height and uses all 24 mm.
+    func testCoCUsesTheProjectedImageHeight() {
+        var camera = Camera()
+        camera.focalLength = 50
+        camera.aperture = 1.4
+        camera.focusDistance = 2
+        for (size, heightMM) in [(SIMD2(1920, 1080), Float(20.25)), (SIMD2(1440, 1080), Float(24))] {
+            let aspect = Float(size.x) / Float(size.y)
+            XCTAssertEqual(camera.imageHeight(aspect: aspect), heightMM, accuracy: 1e-4)
+            XCTAssertEqual(2 * camera.focalLength * tan(camera.verticalFOV(aspect: aspect) / 2), heightMM, accuracy: 1e-3)
+            let scale = DepthOfFieldPass.cocScale(camera: camera, outputSize: size)
+            for d: Float in [0.7, 5, 1000] {
+                // Radius in half-res pixels = diameter (mm) / image height (mm) · output height / 2 / 2.
+                let expected = camera.circleOfConfusion(distance: d) / heightMM * Float(size.y) * 0.25
+                XCTAssertEqual(scale * abs(1 - camera.focusDistance / d), expected, accuracy: expected * 1e-3, "\(size) at \(d) m")
+            }
+        }
+    }
+}
