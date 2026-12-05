@@ -333,6 +333,8 @@ public final class ShadowPass: RenderPass {
         var staticWorld: [Int: (opaque: [ChunkDraw], masked: [ChunkDraw])] = [:]
         var lastLOD: [Int: Int] = [:]
         var lastDynamic: [Int: (transform: simd_float4x4, bounds: AABB, translucent: Bool)] = [:]
+        /// Static instances that cast last frame (to notice `.castsShadow` being toggled).
+        var staticCasting: [Bool] = []
         init(scene: SceneGPU, geometry: ShadowGeometry) { self.scene = scene; self.geometry = geometry }
     }
 
@@ -393,7 +395,25 @@ public final class ShadowPass: RenderPass {
         func toWorld(_ list: [ChunkDraw], _ m: simd_float4x4) -> [ChunkDraw] {
             list.map { var c = $0; c.bounds = $0.bounds.transformed(by: m); return c }
         }
-        for (i, inst) in sceneModel.instances.enumerated() where inst.flags.contains(.castsShadow) {
+        // Shadows follow `.castsShadow` only: an instance hidden with
+        // `.visible` still casts (a shadow-only stand-in). An instance that
+        // did not cast when the scene was uploaded has no caster geometry
+        // and is skipped until the next upload (markStructureChanged).
+        // A static instance that starts or stops casting changes the cached
+        // static maps around it.
+        if cache.staticCasting.count != cache.perInstance.count {
+            cache.staticCasting = cache.perInstance.indices.map {
+                !cache.perInstance[$0].isEmpty && $0 < sceneModel.instances.count && sceneModel.instances[$0].flags.contains(.isStatic)
+            }
+        }
+        for (i, inst) in sceneModel.instances.enumerated() where i < cache.perInstance.count {
+            let casts = inst.flags.contains(.castsShadow) && !cache.perInstance[i].isEmpty
+            let staticCaster = casts && inst.flags.contains(.isStatic)
+            if staticCaster != cache.staticCasting[i] {
+                changes.staticGeometry.append(gpu.worldBounds(ofInstance: i))
+                cache.staticCasting[i] = staticCaster
+            }
+            guard casts else { continue }
             let box = gpu.worldBounds(ofInstance: i)
             let mesh = gpu.meshes[inst.mesh.index]
             // Same LOD as the camera sees, so receivers and casters match.

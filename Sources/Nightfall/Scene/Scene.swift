@@ -6,7 +6,9 @@ import simd
 ///
 /// What may change after upload, without a re-upload:
 ///   - `instances[i].transform` of instances without `.isStatic`
-///   - `instances[i].flags.visible`
+///   - `instances[i].flags.visible` (whether it is drawn; shadow maps follow
+///     `.castsShadow` alone, so a hidden caster still casts. Removing
+///     `.castsShadow` works at once; adding it needs `markStructureChanged()`)
 ///   - `areaLights` (uploaded every frame): change, append, insert or remove
 ///     lights freely. Shadow maps are cached per light and follow a light
 ///     to its new index when an insertion or removal shifts it (matched by

@@ -217,6 +217,33 @@ final class ShadowReviewFixTests: XCTestCase {
         }
     }
 
+    // MARK: - castsShadow / visible at runtime
+
+    /// Hiding an instance (`.visible`) keeps its shadow; toggling
+    /// `.castsShadow` on a static instance redraws the cached maps around it;
+    /// an instance that did not cast at upload gaining the flag used to trap.
+    func testCastsShadowTogglesAtRuntime() throws {
+        let rig = try makeRig(lights: 1)
+        let extra = rig.scene.addInstance(of: rig.scene.instances[1].mesh, transform: simd_float4x4(translation: SIMD3(0, 0.5, 3)),
+                                          flags: [.isStatic, .visible])
+        try rig.render(4)
+        XCTAssertEqual(rig.shadow.lastStats.fullUpdates + rig.shadow.lastStats.cascadeStaticRedraws, 0)
+
+        rig.scene.instances[1].flags.remove(.visible)
+        try rig.render()
+        XCTAssertEqual(rig.shadow.lastStats.fullUpdates + rig.shadow.lastStats.cascadeStaticRedraws, 0, "hiding changed the shadows")
+
+        rig.scene.instances[1].flags.remove(.castsShadow)
+        try rig.render()
+        XCTAssertEqual(rig.shadow.lastStats.fullUpdates, 1, "a static caster stopped casting but the light kept its shadow")
+        XCTAssertGreaterThan(rig.shadow.lastStats.cascadeStaticRedraws, 0)
+
+        rig.scene.instances[1].flags.insert(.castsShadow)
+        rig.scene.instances[extra.index].flags.insert(.castsShadow)
+        try rig.render(2)
+        XCTAssertEqual(rig.shadow.lastStats.shadowedLights, 1)
+    }
+
     // MARK: - 8. A light switched from .dynamic to .cached
 
     /// A `.dynamic` light never fills the static cache tile; switched to
