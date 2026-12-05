@@ -157,6 +157,8 @@ public final class Renderer {
     /// Expands the sequence to maintain sub-pixel coverage when upscaling.
     static func jitterLength(base: Int, renderScale: Float) -> Int {
         let base = max(1, base)
+        // A length of 1 asks for the same jitter every frame (tests that compare frames).
+        if base == 1 { return 1 }
         guard renderScale.isFinite, renderScale > 0 else { return min(64, base) }
         if renderScale >= 1 { return base }
         let length = (Float(base) / (renderScale * renderScale)).rounded(.up)

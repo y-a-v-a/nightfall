@@ -29,6 +29,8 @@ final class StahlSmokeTests: XCTestCase {
         // comparisons below.
         var settings = RenderSettings.high
         settings.upscaling.jitterSequenceLength = 1
+        // One render scale whatever the GPU load: the on/off comparisons must not depend on it.
+        settings.dynamicResolution.enabled = false
         let renderer = try Renderer(context: context, settings: settings)
         renderer.fixedTimeStep = 1.0 / 30.0
         let provider = StahlScene(config: StahlConfig())
