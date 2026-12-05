@@ -154,18 +154,20 @@ inline float cloud_phase(float cosTheta) {
 }
 
 // The glow of the air between the camera and a cloud: the city light under each point
-// (and the moon), scattered towards the camera. Same terms as the sky-view LUT
+// (and the moon and sun), scattered towards the camera. Same terms as the sky-view LUT
 // (Sky.metal), but only over this stretch. The sky's own radiance in this direction
 // also holds the air above and beyond the cloud, where the city's light is scattered
 // mostly by molecules and so is much bluer than the lamps; the low air in front of a
 // low deck is lit like the haze, in the lamps' own colour.
 static float3 cloud_near_air_glow(texture2d<float> cityPyramid, constant AtmosphereParams& a, float3 dir,
-                                  float distM, float3 moonE, float cosMoon) {
+                                  float distM, float3 moonE, float cosMoon, float3 sunE, float cosSun) {
     float g = a.mieExtinction.w;
     float hemiM = atmo_hemi_phase_from_below(g, dir.y);
     float ringM = atmo_ring_phase(g, dir.y);
     float ringR = atmo_ring_phase_rayleigh(dir.y);
     float moonR = atmo_rayleigh_phase(cosMoon), moonM = atmo_hg_phase(cosMoon, g);
+    bool sunOn = a.sunE.w > 0.0f;
+    float sunR = atmo_rayleigh_phase(cosSun), sunM = atmo_hg_phase(cosSun, g);
     float tKm = distM * 0.001f;
     float3 L = 0.0f, T = 1.0f;
     const int steps = 6;
@@ -180,6 +182,7 @@ static float3 cloud_near_air_glow(texture2d<float> cityPyramid, constant Atmosph
         float3 S = city.up * (m.scatterR * 0.5f + m.scatterM * hemiM)
                  + city.side * (m.scatterR * ringR + m.scatterM * ringM)
                  + moonE * (m.scatterR * moonR + m.scatterM * moonM);
+        if (sunOn) S += sunE * (m.scatterR * sunR + m.scatterM * sunM);
         float3 ext = max(m.extinction, 1e-7f);
         float3 sampleT = exp(-ext * dt);
         L += T * (S - S * sampleT) / ext;
@@ -356,7 +359,7 @@ kernel void cloud_trace(depth2d<float, access::read> depth [[texture(0)]],
             float camAltKm = a.camera.w;
             float3 tauAir = atmo_segment_optical_depth(a, camAltKm, dir.y, cloudDist * 0.001f);
             float3 Tair = exp(-tauAir);
-            float3 glow = a.city.w > 0.0f ? cloud_near_air_glow(cityPyramid, a, dir, cloudDist, moonE, cosMoon)
+            float3 glow = a.city.w > 0.0f ? cloud_near_air_glow(cityPyramid, a, dir, cloudDist, moonE, cosMoon, sunE, cosSun)
                                           : nf_sample_sky(skyView, dir) * (1.0f - Tair);
             L = L * Tair + glow * (1.0f - Tc);
             result = float4(L, Tc);

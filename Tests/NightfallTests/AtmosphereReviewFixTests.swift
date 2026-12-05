@@ -108,6 +108,55 @@ final class AtmosphereReviewFixTests: XCTestCase {
         }
     }
 
+    // MARK: Finding 2: the sun in the air's in-scattering
+
+    /// Luminance of the clean resolved picture along the centre column, for black ground under a low sun
+    /// with no fog and no clouds: below the horizon the picture is only the air's aerial perspective.
+    private func dayHorizonColumn(sun: Float) throws -> (column: [Float], height: Int) {
+        let context = try RenderContext()
+        var settings = RenderSettings.high
+        settings.dynamicResolution.enabled = false
+        settings.upscaling.renderScale = 1
+        settings.distantLights.enabled = false
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let scene = Scene()
+        let black = scene.add(Material(name: "black", baseColor: SIMD3(0, 0, 0), roughness: 1))
+        scene.addInstance(of: scene.add(MeshBuilder.plane(size: SIMD2(120_000, 120_000)).mesh(name: "ground", material: black)))
+        scene.environment.sunDirection = simd_normalize(SIMD3(1, 0.18, 0))
+        scene.environment.sunIlluminance = sun
+        scene.environment.fog.density = 0
+        scene.environment.fog.marineLayerDensity = 0
+        scene.environment.clouds.coverage = 0
+        // 200 m up, looking level and across the sun: ground rows just below the horizon are 10-40 km away.
+        let camera = Camera.lookingAt(eye: SIMD3(0, 200, 0), target: SIMD3(0, 200, -1000))
+        let size = SIMD2(96, 128)
+        let target = try ImageExport.makeTarget(context: context, width: size.x, height: size.y)
+        for _ in 0..<4 { try renderer.render(scene: scene, camera: camera, to: target) }
+        renderer.waitUntilIdle()
+        let image = try readRGBA16Float(renderer.resources.texture(.sceneColorHistory), context: context)
+        let w = renderer.resources.texture(.sceneColorHistory).width
+        let column = (0..<size.y).map { y -> Float in
+            let p = image[y * w + size.x / 2]
+            return 0.2126 * p.x + 0.7152 * p.y + 0.0722 * p.z
+        }
+        return (column, size.y)
+    }
+
+    /// With the sun up, distant terrain must glow with the air's in-scattered sunlight, as the sky-view LUT
+    /// (which includes the sun) does just above the horizon. The far march used to add the moon only.
+    func testDayFarTerrainGlowsLikeTheSkyAtTheHorizon() throws {
+        let (column, h) = try dayHorizonColumn(sun: 128_000)
+        let sky = column[h / 2 - 3]
+        // Rows 1-4 below the horizon: ground 10-40 km away. Measured: 0.20 with the sun in the air term, 0.10 without.
+        let terrain = column[(h / 2 + 1)...(h / 2 + 4)].reduce(0, +) / 4
+        print("day horizon: sky \(sky), far black terrain \(terrain), ratio \(terrain / max(sky, 1e-6))")
+        XCTAssertGreaterThan(sky, 0)
+        XCTAssertTrue(terrain.isFinite)
+        XCTAssertGreaterThan(terrain / sky, 0.15, "far terrain lacks the air's sunlit glow")
+        XCTAssertLessThan(terrain / sky, 1.2)
+    }
+
     // MARK: Finding 11: cloud step count
 
     /// maxSteps below 12 used to hand `clamp(x, 12, maxSteps)` a lower bound above its upper bound.
