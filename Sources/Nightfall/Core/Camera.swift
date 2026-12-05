@@ -97,8 +97,12 @@ public struct Camera: Equatable, Sendable {
         Exposure.ev100(aperture: aperture, shutter: shutter, iso: iso)
     }
 
-    /// EV100 used for rendering: settings minus compensation (positive compensation brightens).
-    public var ev100: Float { ev100FromSettings - exposureCompensation }
+    /// EV100 used for rendering: settings minus compensation (positive compensation brightens),
+    /// clamped to `Exposure.ev100Range` (a non-finite compensation counts as 0).
+    public var ev100: Float {
+        let compensation = exposureCompensation.isFinite ? exposureCompensation : 0
+        return simd_clamp(ev100FromSettings - compensation, Exposure.ev100Range.lowerBound, Exposure.ev100Range.upperBound)
+    }
 
     /// Multiplier applied to scene luminance (nits) so that the image is exposed like the camera would.
     public var exposure: Float { Exposure.exposure(ev100: ev100) }
@@ -108,19 +112,42 @@ public struct Camera: Equatable, Sendable {
         let f = focalLength
         let s = max(focusDistance * 1000, f * 1.001)
         let d = max(distance * 1000, 1e-3)
-        return abs(f * f * (d - s) / (aperture * d * (s - f)))
+        return abs(f * f * (d - s) / (Exposure.sane(aperture, Exposure.apertureRange, fallback: 2) * d * (s - f)))
     }
 }
 
 /// Photometric exposure helpers (Lagarde & de Rousiers, "Moving Frostbite to PBR").
+///
+/// Invalid camera settings never produce inf or NaN: an f-number of 0 would
+/// give an exposure of +inf, a negative shutter or ISO a NaN, and one such
+/// frame would stay in the temporal history. Settings are clamped to
+/// physical ranges (NaN takes the default) and EV100 to `ev100Range`.
 public enum Exposure {
+    /// The EV100 range rendering accepts (starlight is about −6, noon sun 15). Mirrors
+    /// NF_EV100_MIN / NF_EV100_MAX in ColorScience.h.
+    public static let ev100Range: ClosedRange<Float> = -20...40
+    /// f-number: f/0.5 is the limit for a lens in air.
+    public static let apertureRange: ClosedRange<Float> = 0.5...512
+    /// Shutter time (s).
+    public static let shutterRange: ClosedRange<Float> = 1e-6...3600
+    public static let isoRange: ClosedRange<Float> = 1...1e7
+
+    /// `x` clamped to `range`; NaN becomes `fallback` (±inf clamps to the nearer end).
+    static func sane(_ x: Float, _ range: ClosedRange<Float>, fallback: Float) -> Float {
+        x.isNaN ? fallback : simd_clamp(x, range.lowerBound, range.upperBound)
+    }
+
     public static func ev100(aperture: Float, shutter: Float, iso: Float) -> Float {
-        log2((aperture * aperture) / shutter * 100 / iso)
+        let n = sane(aperture, apertureRange, fallback: 2)
+        let t = sane(shutter, shutterRange, fallback: 1.0 / 30.0)
+        let s = sane(iso, isoRange, fallback: 1600)
+        return simd_clamp(log2((n * n) / t * 100 / s), ev100Range.lowerBound, ev100Range.upperBound)
     }
 
     /// Saturation-based exposure: 1 / (1.2 · 2^EV100). A luminance of 1/exposure maps to 1.0.
+    /// EV100 is clamped to `ev100Range` (NaN counts as 0), so the result is finite and positive.
     public static func exposure(ev100: Float) -> Float {
-        1 / (1.2 * pow(2, ev100))
+        1 / (1.2 * pow(2, sane(ev100, ev100Range, fallback: 0)))
     }
 
     /// EV100 that puts a scene of average luminance `nits` at middle grey (K = 12.5).

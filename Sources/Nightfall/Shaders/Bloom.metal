@@ -68,7 +68,7 @@ kernel void bloom_downsample(texture2d<float> src [[texture(0)]],
     float3 g4 = (e + f + h + i) * 0.25f;
     float3 result;
     if (p.karis > 0.0f) {
-        float ex = exposureData.exposure > 0.0f ? exposureData.exposure : frame.exposure;
+        float ex = nf_exposure_value(exposureData, frame);
         float w0 = 0.5f * karis_weight(g0, ex, p.karis);
         float w1 = 0.125f * karis_weight(g1, ex, p.karis);
         float w2 = 0.125f * karis_weight(g2, ex, p.karis);
@@ -81,7 +81,7 @@ kernel void bloom_downsample(texture2d<float> src [[texture(0)]],
     result = nf_sanitize(result);
     if (p.threshold > 0.0f) {
         // Quadratic soft knee (knee = half the threshold) on exposed luminance.
-        float ex = exposureData.exposure > 0.0f ? exposureData.exposure : frame.exposure;
+        float ex = nf_exposure_value(exposureData, frame);
         float lum = nf_luminance(result) * ex;
         float knee = 0.5f * p.threshold;
         float soft = clamp(lum - p.threshold + knee, 0.0f, 2.0f * knee);

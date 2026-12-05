@@ -108,13 +108,18 @@ kernel void exposure_adapt(device const uint* histogram [[buffer(NFBufferIndexPa
         target = frame.ev100;
     }
     target -= p.compensation;
+    // A broken camera setting (aperture 0, negative shutter) must not give inf/NaN: the TAA
+    // history would keep it. Camera.ev100 is already sanitised; this is the GPU-side guard.
+    bool prevValid = state.valid > 0.5f && nf_is_finite(state.ev100);
+    target = nf_sanitize_range(target, NF_EV100_MIN, NF_EV100_MAX, prevValid ? state.ev100 : 0.0f);
 
     float ev = target;
-    if (p.reset < 0.5f && state.valid > 0.5f && p.autoMode > 0.5f) {
-        float prev = state.ev100;
+    if (p.reset < 0.5f && prevValid && p.autoMode > 0.5f) {
+        float prev = clamp(state.ev100, NF_EV100_MIN, NF_EV100_MAX);
         float speed = target > prev ? p.speedUp : p.speedDown;
         // Exponential approach: frame-rate independent; `speed` is the rate constant (1/s).
         ev = prev + (target - prev) * (1.0f - exp(-speed * max(frame.deltaTime, 0.0f)));
+        ev = nf_sanitize_range(ev, NF_EV100_MIN, NF_EV100_MAX, target);
     }
     state.ev100 = ev;
     state.valid = 1.0f;

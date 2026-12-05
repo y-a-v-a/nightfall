@@ -258,7 +258,7 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
                                 texture2d<float> aureole [[texture(17)]]) {
     float2 uv = in.uv;
     float2 ruv = nf_render_uv(uv, frame);   // for the render-size debug textures
-    float exposureValue = exposure.exposure > 0.0f ? exposure.exposure : frame.exposure;
+    float exposureValue = nf_exposure_value(exposure, frame);
     // `display` holds display-referred values in [0, 1] (sRGB-encoded meaning) for SDR.
     float3 display = float3(0.0f);
     float3 edrLinear = float3(0.0f);

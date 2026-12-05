@@ -23,6 +23,30 @@ inline float3 nf_sanitize(float3 c) {
     return clamp(c, 0.0f, NF_HALF_MAX);
 }
 
+// Scalar tests on the bits (fast math folds isnan()/isinf()).
+inline bool nf_is_nan(float x) { return (as_type<uint>(x) & 0x7fffffffu) > 0x7f800000u; }
+inline bool nf_is_finite(float x) { return (as_type<uint>(x) & 0x7f800000u) != 0x7f800000u; }
+
+// x clamped to [lo, hi]; NaN becomes `fallback` (±inf clamps to the nearer end).
+inline float nf_sanitize_range(float x, float lo, float hi, float fallback) {
+    return nf_is_nan(x) ? fallback : clamp(x, lo, hi);
+}
+
+// The exposure range every pass accepts: EV100 −20…40 (Exposure.ev100Range in Camera.swift).
+#define NF_EV100_MIN (-20.0f)
+#define NF_EV100_MAX 40.0f
+#define NF_EXPOSURE_MIN 7.0e-13f   // 1 / (1.2 · 2^40)
+#define NF_EXPOSURE_MAX 9.0e5f     // 1 / (1.2 · 2^-20)
+
+// The exposure multiplier: ExposurePass's value, else the camera's, always finite and positive.
+// One frame of inf/NaN exposure (a broken camera setting) must not reach the TAA history.
+inline float nf_exposure_value(constant NFExposure& e, constant NFFrameUniforms& frame) {
+    float x = e.exposure;
+    if (!(nf_is_finite(x) && x > 0.0f)) x = frame.exposure;
+    if (!(nf_is_finite(x) && x > 0.0f)) x = 1.0f;
+    return clamp(x, NF_EXPOSURE_MIN, NF_EXPOSURE_MAX);
+}
+
 // MARK: - YCoCg (Malvar), used for TAA neighbourhood statistics.
 
 inline float3 nf_rgb_to_ycocg(float3 c) {

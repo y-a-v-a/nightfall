@@ -156,3 +156,105 @@ final class OutputMiddleGreyTests: XCTestCase {
         }
     }
 }
+
+// MARK: - Exposure and TAA history: one bad frame must not stay
+
+/// Overwrites the exposure buffer once (byte pattern), just before the temporal resolve reads it.
+final class ExposurePoisonPass: RenderPass {
+    let name = "ExposurePoison"
+    var isEnabled = true
+    var pattern: UInt8?
+    func resize(context: RenderContext, resources: FrameResources) throws {}
+    func execute(frame: FrameContext) throws {
+        guard let pattern else { return }
+        self.pattern = nil
+        let blit = try frame.makeBlitEncoder("poison")
+        blit.fill(buffer: frame.resources.buffer(.exposure), range: 0..<MemoryLayout<NFExposure>.stride, value: pattern)
+        blit.endEncoding()
+    }
+}
+
+final class ExposureHardeningTests: XCTestCase {
+    func testCameraExposureIsFiniteForInvalidSettings() {
+        var bad: [Camera] = []
+        let settings: [(Float, Float, Float)] = [(0, 1 / 30, 1600), (2, -1, 1600), (2, 1 / 30, -100), (.nan, 1 / 30, 1600),
+                                                 (2, 0, 1600), (2, 1 / 30, 0), (.infinity, .infinity, .infinity), (-2, -1, -1)]
+        for (n, t, s) in settings {
+            var c = Camera()
+            c.aperture = n; c.shutter = t; c.iso = s
+            bad.append(c)
+        }
+        var nanCompensation = Camera()
+        nanCompensation.exposureCompensation = .nan
+        bad.append(nanCompensation)
+        for c in bad {
+            XCTAssertTrue(c.ev100.isFinite, "\(c.aperture) \(c.shutter) \(c.iso)")
+            XCTAssertTrue(c.exposure.isFinite && c.exposure > 0, "\(c.aperture) \(c.shutter) \(c.iso)")
+            XCTAssertTrue(c.circleOfConfusion(distance: 3).isFinite)
+        }
+        // Valid settings are unchanged.
+        let ok = Camera()
+        XCTAssertEqual(ok.ev100, log2(Float(2 * 2) / (1 / 30.0) * 100 / 1600), accuracy: 1e-4)
+        XCTAssertEqual(Exposure.exposure(ev100: .nan), Exposure.exposure(ev100: 0))
+    }
+
+    private func makeScene() -> Scene {
+        let scene = Scene()
+        let grey = scene.add(Material(name: "grey", baseColor: SIMD3(0.5, 0.5, 0.5), roughness: 0.6))
+        let lamp = scene.add(Material.emissive(name: "lamp", color: SIMD3(1, 0.8, 0.6), nits: 50000))
+        scene.addInstance(of: scene.add(MeshBuilder.plane(size: SIMD2(20, 20)).mesh(name: "ground", material: grey)))
+        scene.addInstance(of: scene.add(MeshBuilder.sphere(radius: 0.05).mesh(name: "lamp", material: lamp)),
+                          transform: simd_float4x4(translation: SIMD3(0, 1.5, -4)))
+        scene.add(AreaLight(shape: .rect(width: 1, height: 1),
+                            transform: simd_float4x4(translation: SIMD3(0, 3, 1), rotation: simd_quatf(angle: -.pi / 2, axis: SIMD3(1, 0, 0))),
+                            luminance: 2000, range: 20))
+        return scene
+    }
+
+    /// Renders 40 frames with one bad frame at frame 10; returns the final image and the history weights.
+    private func run(badFrame: (inout Camera, ExposurePoisonPass) -> Void) throws -> (pixels: [UInt8], weights: [Float]) {
+        let context = try PostHarness.context()
+        var settings = RenderSettings.high
+        settings.dynamicResolution.enabled = false
+        settings.post.grain = 0
+        settings.post.dither = false
+        let poison = ExposurePoisonPass()
+        let renderer = try PostHarness.renderer(context: context, settings: settings, inject: poison, before: TemporalResolvePass.self)
+        let scene = makeScene()
+        let good = Camera.lookingAt(eye: SIMD3(0, 1.5, 3), target: SIMD3(0, 1, -4))
+        let target = try ImageExport.makeTarget(context: context, width: 128, height: 72)
+        for i in 0..<40 {
+            var camera = good
+            if i == 10 { badFrame(&camera, poison) }
+            try renderer.render(scene: scene, camera: camera, to: target)
+        }
+        renderer.waitUntilIdle()
+        // The history pair has been swapped: last frame's resolve is the history now.
+        let resolved = try PostHarness.readFloats(renderer.resources.texture(.sceneColorHistory), context: context)
+        let weights = stride(from: 3, to: resolved.count, by: 4).map { resolved[$0] }
+        return (try ImageExport.read(target, context: context).pixels, weights)
+    }
+
+    /// One frame of an exposure that is inf, NaN or absurd (camera.aperture = 0, a poisoned exposure
+    /// buffer) used to be able to leave NaN in the TAA history's sample weight for good. Thirty frames
+    /// later the picture must be back to what it is without the bad frame.
+    func testHistoryRecoversAfterOneBadExposureFrame() throws {
+        let reference = try run { _, _ in }
+        let maxWeight = 1 / RenderSettings.high.upscaling.taaMinBlend
+        let cases: [(String, (inout Camera, ExposurePoisonPass) -> Void)] = [
+            ("aperture 0", { c, _ in c.aperture = 0 }),
+            ("negative shutter", { c, _ in c.shutter = -1 }),
+            ("NaN exposure buffer", { _, p in p.pattern = 0xFF }),
+            ("huge exposure buffer", { _, p in p.pattern = 0x7F }),
+        ]
+        for (name, bad) in cases {
+            let r = try run(badFrame: bad)
+            let broken = r.weights.filter { !($0.isFinite && $0 >= 0 && $0 <= maxWeight + 0.01) }
+            XCTAssertEqual(broken.count, 0, "\(name): history weights out of range, e.g. \(broken.prefix(3))")
+            var diff = 0.0
+            for i in 0..<r.pixels.count where i % 4 != 3 { diff += abs(Double(r.pixels[i]) - Double(reference.pixels[i])) }
+            diff /= Double(r.pixels.count * 3 / 4)
+            XCTAssertLessThan(diff, 1.5, "\(name): the picture did not recover")
+        }
+    }
+}
