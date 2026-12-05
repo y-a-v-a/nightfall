@@ -487,6 +487,44 @@ final class AtmosphereReviewFixTests: XCTestCase {
         for e in energies { XCTAssertEqual(e, mean, accuracy: mean * 0.01, "panorama energy depends on the sub-texel position") }
     }
 
+    // MARK: Finding 10: city lights behind the cloud deck
+
+    private func lightsTotal(coverage: Float, camera: Camera) throws -> Double {
+        let context = try RenderContext()
+        var settings = RenderSettings.high
+        settings.dynamicResolution.enabled = false
+        settings.distantLights.twinkle = 0
+        settings.distantLights.flickerFraction = 0
+        settings.distantLights.maxDistance = 200_000
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let scene = cityScene()
+        scene.environment.clouds.coverage = coverage
+        scene.environment.clouds.density = 1
+        scene.environment.clouds.type = 0
+        scene.environment.fog.density = 0
+        let target = try ImageExport.makeTarget(context: context, width: 320, height: 180)
+        for _ in 0..<6 { try renderer.render(scene: scene, camera: camera, to: target) }
+        renderer.waitUntilIdle()
+        let image = try distantLightsImage(renderer, context: context)
+        return image.pixels.reduce(0.0) { $0 + Double(max(0.2126 * $1.x + 0.7152 * $1.y + 0.0722 * $1.z, 0)) }
+    }
+
+    /// Seen from above a dense, full deck, the city lights below it must be dimmed by the cloud; they used to be
+    /// drawn at full strength on top of it. Seen from below the deck, the lights are not dimmed.
+    func testCityLightsBehindTheCloudDeckAreDimmed() throws {
+        let above = Camera.lookingAt(eye: SIMD3(0, 4000, 2500), target: SIMD3(0, 0, -1500))
+        let clearAbove = try lightsTotal(coverage: 0, camera: above)
+        let cloudyAbove = try lightsTotal(coverage: 1, camera: above)
+        let below = Camera.lookingAt(eye: SIMD3(0, 30, 0), target: SIMD3(0, 0, -1500))
+        let clearBelow = try lightsTotal(coverage: 0, camera: below)
+        let cloudyBelow = try lightsTotal(coverage: 1, camera: below)
+        print("lights through the deck: above \(cloudyAbove / clearAbove), below \(cloudyBelow / clearBelow)")
+        XCTAssertGreaterThan(clearAbove, 0)
+        XCTAssertLessThan(cloudyAbove / clearAbove, 0.3, "lights below the deck are drawn on top of it")
+        XCTAssertEqual(cloudyBelow / clearBelow, 1, accuracy: 0.05, "lights under the deck are dimmed by cloud behind them")
+    }
+
     // MARK: Finding 11: cloud step count
 
     /// maxSteps below 12 used to hand `clamp(x, 12, maxSteps)` a lower bound above its upper bound.

@@ -48,10 +48,10 @@ public final class CloudPass: RenderPass {
 
     /// Render pixels per trace pixel along each axis: a quarter of the
     /// resolution (1/16 of the pixels) by default, half otherwise.
-    private func traceScale(_ settings: RenderSettings) -> Int { settings.clouds.quarterResolution ? 4 : 2 }
+    static func traceScale(_ settings: RenderSettings) -> Int { settings.clouds.quarterResolution ? 4 : 2 }
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
-        let scale = 1 / Float(traceScale(resources.settings))
+        let scale = 1 / Float(Self.traceScale(resources.settings))
         try resources.register(Self.trace, TextureSpec(.rgba16Float, .render(scale), clear: .color(0, 0, 0, 1)))
         try resources.register(.cloudLayerDepth, TextureSpec(.rg32Float, .render(scale)))
         try resources.registerHistory(.cloudLayer, history: Self.historyPrev,
@@ -73,7 +73,7 @@ public final class CloudPass: RenderPass {
         }
         neutralWritten = false
         let params = AtmosphereModel.params(frame: frame)
-        let scale = traceScale(frame.settings)
+        let scale = Self.traceScale(frame.settings)
         let trace = frame.texture(Self.trace)
         let s = frame.settings.clouds
         let valid = frame.validSize(Self.trace)

@@ -118,7 +118,7 @@ public final class VolumetricFogPass: RenderPass {
                           jitter: jitter,
                           sizes: SIMD4(Float(half.x), Float(half.y), Float(frame.renderSize.x), Float(frame.renderSize.y)),
                           far: SIMD4(Float(max(4, v.farSteps)), 0.85, v.froxelRange,
-                                     frame.settings.clouds.quarterResolution ? 4 : 2))
+                                     Float(CloudPass.traceScale(frame.settings))))
     }
 
     /// The lighting argument buffer DeferredLightingPass fills every frame

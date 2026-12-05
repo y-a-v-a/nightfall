@@ -393,6 +393,10 @@ public final class DistantLightsPass: RenderPass {
         p.counts.z = glassValid ? 1 : 0
         let mirrorsValid = mirrors.count.x > 0 && ForwardReflectionsPass.wroteMirrorMask(frame)
             && r.textureIfPresent(.mirrorMask) != nil
+        // The cloud layer in front of the lights (CloudPass ran earlier in the frame; neutral when idle).
+        let cloudsValid = CloudPass.isActive(frame) && r.textureIfPresent(.cloudLayer) != nil
+            && r.textureIfPresent(.cloudLayerDepth) != nil
+        p.panoSlice.z = cloudsValid ? UInt32(CloudPass.traceScale(frame.settings)) : 0
 
         // 2. Points onto `lit`, a copy of resolved (rgb = radiance added, a = aureole luminance, starting
         //    at 0). The temporal resolve normally wrote that copy in its own pass; otherwise copy it here.
@@ -503,6 +507,10 @@ public final class DistantLightsPass: RenderPass {
             }
             if draw.pipeline === viewPipeline {
                 enc.setVertexBuffer(visibilityHistory, offset: 0, index: NFBufferIndex.pass + 6)
+                // Read only when panoSlice.z != 0 (set in execute).
+                if let cloud = r.textureIfPresent(.cloudLayer), let cloudDepth = r.textureIfPresent(.cloudLayerDepth) {
+                    enc.setVertexTextures([cloud, cloudDepth], range: 7..<9)
+                }
             }
             if draw.pipeline === mirrorPipeline, let mask = r.textureIfPresent(.mirrorMask) {
                 enc.setVertexValue(mirrors, index: NFBufferIndex.pass + 6)
