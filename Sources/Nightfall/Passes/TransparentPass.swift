@@ -99,10 +99,10 @@ public final class TransparentPass: RenderPass {
         var p = TransparentParams()
         p.misc = SIMD4(Float(frame.frameIndex % 1024), Float(copy.mipmapLevelCount - 1),
                        DistantLightMath.pixelAngle(tanHalfFovY: u.tanHalfFovY, renderHeight: Float(frame.renderSize.y)),
-                       ForwardReflectionsPass.isActive(frame) ? 1 : 0)
+                       ForwardReflectionsPass.ranThisFrame(frame) ? 1 : 0)
         // x: 1 when ForwardReflectionsPass wrote this frame's mirror mask. Glass in a mirror plane then leaves
         // the city lights out of its reflection: DistantLightsPass draws them there as mirrored points.
-        let mirrors = ForwardReflectionsPass.hasMirrorMask(frame)
+        let mirrors = ForwardReflectionsPass.wroteMirrorMask(frame)
         p.settings = SIMD4(mirrors ? 1 : 0, PlanarMirrors.maxRoughness + 0.005, 0, 0)
 
         // Colour.

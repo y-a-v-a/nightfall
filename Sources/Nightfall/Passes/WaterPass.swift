@@ -111,7 +111,7 @@ public final class WaterPass: RenderPass {
         rp.depthAttachment.loadAction = .load
         rp.depthAttachment.storeAction = .store
 
-        let p = Self.params(frame: frame, reflections: ForwardReflectionsPass.isActive(frame))
+        let p = Self.params(frame: frame, reflections: ForwardReflectionsPass.ranThisFrame(frame))
 
         let enc = try frame.makeRenderEncoder(rp)
         enc.setDepthStencilState(depthState)

@@ -303,6 +303,74 @@ final class AtmosphereReviewFixTests: XCTestCase {
         XCTAssertLessThan(through / beside, 1.1)
     }
 
+    // MARK: Finding 3: forward reflections disabled
+
+    /// A pool, a glass pane and a lamp, seen from a still camera.
+    private func waterAndGlassScene() -> Scene {
+        let scene = Scene()
+        let grey = scene.add(Material(name: "grey", baseColor: SIMD3(0.5, 0.5, 0.5), roughness: 0.6))
+        scene.addInstance(of: scene.add(MeshBuilder.plane(size: SIMD2(40, 40)).mesh(name: "ground", material: grey)),
+                          transform: simd_float4x4(translation: SIMD3(0, -1, 0)))
+        scene.addInstance(of: scene.add(MeshBuilder.box(size: SIMD3(2, 3, 2)).mesh(name: "block", material: grey)),
+                          transform: simd_float4x4(translation: SIMD3(-3, 1.5, -6)))
+        scene.add(WaterSurface(geometry: .plane(center: SIMD3(0, 0, -4), size: SIMD2(10, 8))))
+        let glass = scene.add(Material.glass(name: "glass", roughness: 0.01))
+        scene.addInstance(of: scene.add(MeshBuilder.box(size: SIMD3(3, 2, 0.0001)).mesh(name: "pane", material: glass)),
+                          transform: simd_float4x4(translation: SIMD3(2, 1, -3)))
+        scene.add(AreaLight(shape: .rect(width: 1, height: 1),
+                            transform: simd_float4x4(translation: SIMD3(0, 4, -5), rotation: simd_quatf(angle: -.pi / 2, axis: SIMD3(1, 0, 0))),
+                            luminance: 3000, range: 30))
+        return scene
+    }
+
+    /// With ForwardReflectionsPass disabled, water, glass and the city lights must not read its outputs
+    /// (fw.front, fw.frontDepth, the mirror mask): they hold the last frame it ran, drawn with another jitter.
+    func testForwardReflectionsDisabledPublishesThatItDidNotRun() throws {
+        let context = try RenderContext()
+        var settings = RenderSettings.high
+        settings.dynamicResolution.enabled = false
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let scene = waterAndGlassScene()
+        let camera = Camera.lookingAt(eye: SIMD3(0, 1.5, 3), target: SIMD3(0, 0, -5))
+        let target = try ImageExport.makeTarget(context: context, width: 160, height: 90)
+        let pass = try XCTUnwrap(renderer.pass(ForwardReflectionsPass.self))
+        for _ in 0..<4 { try renderer.render(scene: scene, camera: camera, to: target) }
+        renderer.waitUntilIdle()
+        XCTAssertNotNil(renderer.resources.textureIfPresent(ForwardReflectionsPass.ranMarker), "the pass ran")
+
+        pass.isEnabled = false
+        var frames: [[SIMD4<Float>]] = []
+        for i in 0..<14 {
+            try renderer.render(scene: scene, camera: camera, to: target)
+            renderer.waitUntilIdle()
+            XCTAssertNil(renderer.resources.textureIfPresent(ForwardReflectionsPass.ranMarker), "frame \(i): marked as run")
+            XCTAssertNil(renderer.resources.textureIfPresent(ForwardReflectionsPass.mirrorMarker), "frame \(i): mirror mask marked")
+            if i >= 8 { frames.append(try readRGBA16Float(renderer.resources.texture(.sceneColorHistory), context: context)) }
+        }
+        // A still camera: once settled, the picture holds still.
+        var worst: Float = 0, mean: Float = 0
+        for f in frames[0] { mean += 0.2126 * f.x + 0.7152 * f.y + 0.0722 * f.z }
+        mean /= Float(frames[0].count)
+        for k in 1..<frames.count {
+            var change: Float = 0
+            for i in 0..<frames[k].count {
+                let d = frames[k][i] - frames[k - 1][i]
+                change += abs(0.2126 * d.x + 0.7152 * d.y + 0.0722 * d.z)
+            }
+            worst = max(worst, change / Float(frames[k].count) / max(mean, 1e-6))
+        }
+        print("forward reflections off: worst mean frame-to-frame change \(worst * 100) % of the mean")
+        XCTAssertTrue(frames.allSatisfy { $0.allSatisfy(Self.isFinite) })
+        XCTAssertLessThan(worst, 0.02, "the picture changes from frame to frame with the camera still")
+
+        // Enabled again: it runs and says so.
+        pass.isEnabled = true
+        try renderer.render(scene: scene, camera: camera, to: target)
+        renderer.waitUntilIdle()
+        XCTAssertNotNil(renderer.resources.textureIfPresent(ForwardReflectionsPass.ranMarker))
+    }
+
     // MARK: Finding 11: cloud step count
 
     /// maxSteps below 12 used to hand `clamp(x, 12, maxSteps)` a lower bound above its upper bound.

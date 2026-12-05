@@ -375,7 +375,16 @@ public final class DistantLightsPass: RenderPass {
         guard let viewTileInfo, let viewWork else { return }
         let r = frame.resources
         let halo = r.texture(Self.haloKey), haloTemp = r.texture(Self.haloTempKey)
-        let p = preparedParams
+        var p = preparedParams
+        // The front-most glass (fw.front, fw.frontDepth) and the mirror mask are read only when
+        // ForwardReflectionsPass wrote them this frame; otherwise they hold an older frame's surfaces
+        // (drawn with another jitter) and the lights would flicker. `prepare` may have run before that pass.
+        let glassValid = ForwardReflectionsPass.ranThisFrame(frame)
+            && r.textureIfPresent(ForwardReflectionsPass.frontKey) != nil
+            && r.textureIfPresent(ForwardReflectionsPass.frontDepthKey) != nil
+        p.counts.z = glassValid ? 1 : 0
+        let mirrorsValid = mirrors.count.x > 0 && ForwardReflectionsPass.wroteMirrorMask(frame)
+            && r.textureIfPresent(.mirrorMask) != nil
 
         // 2. Points onto `lit`, a copy of resolved (rgb = radiance added, a = aureole luminance, starting
         //    at 0). The temporal resolve normally wrote that copy in its own pass; otherwise copy it here.
@@ -390,7 +399,7 @@ public final class DistantLightsPass: RenderPass {
         }
         r.setExternal(Self.litBaseMarker, nil)
         var draws = [PointDraw(pipeline: viewPipeline, work: viewWork, tileInfo: viewTileInfo, argsOffset: 0)]
-        if mirrors.count.x > 0, let mirrorWork, let mirrorTileInfo {
+        if mirrorsValid, let mirrorWork, let mirrorTileInfo {
             draws.append(PointDraw(pipeline: mirrorPipeline, work: mirrorWork, tileInfo: mirrorTileInfo, argsOffset: 16 * 4))
         }
         try drawPoints(frame, draws: draws, target: lit, load: .load, params: p, label: "view")
@@ -540,9 +549,8 @@ public final class DistantLightsPass: RenderPass {
             g: fog.anisotropy, sharpG: AtmosphereModel.fogSharpLobeG, sharpWeight: AtmosphereModel.fogSharpLobeWeight,
             albedo: simd_reduce_add(fog.albedo) / 3, cone: cone)
         p.halo = SIMD4(Float(halo.x), Float(halo.y), haloBlurSigma, aureole)
-        let glassValid = ForwardReflectionsPass.isActive(frame)
-            && frame.resources.textureIfPresent(ForwardReflectionsPass.frontKey) != nil
-        p.counts = SIMD4(UInt32(tileCount), UInt32(workCapacity), glassValid ? 1 : 0, 0)
+        // z (glass in front of the lights) is set by `execute`, after ForwardReflectionsPass has run.
+        p.counts = SIMD4(UInt32(tileCount), UInt32(workCapacity), 0, 0)
 
         // Diffraction stars (GlareModel): spike strength from the aperture and the f-number.
         let post = frame.settings.post
