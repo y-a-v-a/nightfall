@@ -157,6 +157,51 @@ final class AtmosphereReviewFixTests: XCTestCase {
         XCTAssertLessThan(terrain / sky, 1.2)
     }
 
+    // MARK: Finding 6: closed-form fog transmittance of the clamped density
+
+    /// The fog's closed-form transmittance (distant lights, panorama) must match a brute-force integral of
+    /// `atmo_height_fog`, whose density is clamped below baseHeight - 4 / heightFalloff. The part below the
+    /// clamp used to count as no fog at all.
+    func testFogTransmittanceMatchesBruteForceAcrossTheClamp() throws {
+        let context = try RenderContext()
+        var a = AtmosphereParams()
+        // No air (scale heights kept non-zero), only height fog: clamp at y = 10 - 4 / 0.02 = -190.
+        a.rayleigh = SIMD4(0, 0, 0, 8); a.mie = SIMD4(0, 0, 0, 1.2); a.mieExtinction = SIMD4(0, 0, 0, 0.8)
+        a.planet = SIMD4(6360, 6460, 0, 15)
+        a.fog = SIMD4(4e-6, 0.02, 10, 0.6)
+        let segments: [(SIMD3<Float>, SIMD3<Float>)] = [
+            (SIMD3(0, 50, 0), SIMD3(3000, 400, 0)),        // above the clamp
+            (SIMD3(0, -400, 0), SIMD3(2000, 300, 500)),    // across it, upwards
+            (SIMD3(2000, 300, 500), SIMD3(0, -400, 0)),    // across it, downwards
+            (SIMD3(0, -900, 0), SIMD3(4000, -300, 0)),     // below it
+            (SIMD3(0, -500, 0), SIMD3(5000, -500, 0)),     // horizontal, below it
+            (SIMD3(0, -190, 0), SIMD3(5000, -186, 0)),     // nearly horizontal at the clamp
+            (SIMD3(0, -300, 0), SIMD3(5000, -280, 0)),     // shallow, below it
+        ]
+        var inputs: [Float] = []
+        for s in segments { inputs += [s.0.x, s.0.y, s.0.z, s.1.x, s.1.y, s.1.z] }
+        let out = try runProbe(context, includes: ["Atmosphere.h"], body: """
+            for (uint i = 0; i < \(segments.count)u; ++i) {
+                float3 from = float3(in[6 * i], in[6 * i + 1], in[6 * i + 2]);
+                float3 to = float3(in[6 * i + 3], in[6 * i + 4], in[6 * i + 5]);
+                out[i] = atmo_view_transmittance(a, from, to).g;
+            }
+            """, inputs: inputs, outputs: segments.count, atmosphere: a)
+        for (i, s) in segments.enumerated() {
+            let n = 20000
+            var tau = 0.0
+            let from = SIMD3<Double>(s.0), to = SIMD3<Double>(s.1)
+            let len = simd_length(to - from)
+            for k in 0..<n {
+                let y = from.y + (to.y - from.y) * (Double(k) + 0.5) / Double(n)
+                tau += Double(a.fog.x) * exp(min(-Double(a.fog.y) * (y - Double(a.fog.z)), 4)) * len / Double(n)
+            }
+            let reference = exp(-tau)
+            print("fog segment \(i): closed form \(out[i]), brute force \(reference) (tau \(tau))")
+            XCTAssertEqual(Double(out[i]), reference, accuracy: max(reference * 0.01, 1e-6), "segment \(i)")
+        }
+    }
+
     // MARK: Finding 11: cloud step count
 
     /// maxSteps below 12 used to hand `clamp(x, 12, maxSteps)` a lower bound above its upper bound.
