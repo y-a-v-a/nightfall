@@ -146,6 +146,21 @@ kernel void dof_tiles(texture2d<float> halfTex [[texture(0)]],
 // How much of a sample whose blur disc has radius `radius` lands at distance `r` (1-pixel soft edge).
 static inline float dof_cover(float radius, float r) { return radius < 0.5f ? 0.0f : saturate(radius - r + 0.5f); }
 
+// The gather kernel for a blur of radius R (half-res px). The kernel buffer holds the 1-, 2-, 3- and
+// 4-ring kernels back to back (7, 19, 37, 61 samples); rings are kept ~4 half-res px apart. The mip
+// matches the area each sample stands for (πR²/N): a small lamp is caught by about one sample
+// wherever it sits, so it becomes a solid disc. (Coarser mips show their texel grid.)
+struct DoFKernel { int first; int count; float lod; };
+
+static inline DoFKernel dof_kernel(float R) {
+    int rings = clamp(int(ceil(R / 4.5f)), 1, 4);
+    DoFKernel k;
+    k.count = 3 * rings * (rings + 1) + 1;
+    k.first = rings == 1 ? 0 : (rings == 2 ? 7 : (rings == 3 ? 26 : 63));
+    k.lod = clamp(0.5f * log2(3.14159f * R * R / float(k.count)), 0.0f, 4.0f);
+    return k;
+}
+
 kernel void dof_gather(texture2d<float> halfTex [[texture(0)]],
                        texture2d<float> tiles [[texture(1)]],
                        texture2d<float, access::write> farOut [[texture(2)]],
@@ -167,8 +182,7 @@ kernel void dof_gather(texture2d<float> halfTex [[texture(0)]],
         for (int x = -reach; x <= reach; ++x)
             nearReach = max(nearReach, tiles.read(uint2(clamp(tile + int2(x, y), int2(0), tileMax))).r);
     float farRadius = max(centreCoc, 0.0f);
-    float R = max(nearReach, farRadius);
-    if (R < 0.5f) {
+    if (max(nearReach, farRadius) < 0.5f) {
         farOut.write(float4(centre.rgb, 0.0f), gid);
         nearOut.write(float4(0.0f), gid);
         return;
@@ -176,15 +190,6 @@ kernel void dof_gather(texture2d<float> halfTex [[texture(0)]],
 
     float2 texel = 1.0f / float2(size);
     float2 uv = (float2(gid) + 0.5f) * texel;
-    // Fewer rings for small blur: the kernel buffer holds the 1-, 2-, 3- and 4-ring kernels back to back
-    // (7, 19, 37, 61 samples). Rings are kept ~4 half-res px apart.
-    int rings = clamp(int(ceil(R / 4.5f)), 1, 4);
-    int count = 3 * rings * (rings + 1) + 1;
-    int first = rings == 1 ? 0 : (rings == 2 ? 7 : (rings == 3 ? 26 : 63));
-    // Mip whose footprint matches the area each sample stands for (πR²/N): a small lamp is caught by
-    // about one sample wherever it sits, so it becomes a solid disc. (Coarser mips show their texel grid.)
-    float lod = clamp(0.5f * log2(3.14159f * R * R / float(count)), 0.0f, 4.0f);
-
     // Cat's eye: towards the corners the disc is squashed along the direction to the image centre
     // (optical vignetting). A continuous squash, not sample rejection, so neighbouring pixels agree.
     float2 fromCentre = (uv - 0.5f) * float2(p.shape.z, 1.0f);
@@ -192,35 +197,56 @@ kernel void dof_gather(texture2d<float> halfTex [[texture(0)]],
     float2 radial = length(fromCentre) > 1e-4f ? normalize(fromCentre) : float2(1.0f, 0.0f);
     float squash = p.shape.y * edge * edge;
 
-    float3 farSum = 0.0f, nearSum = 0.0f;
-    float farW = 0.0f, nearW = 0.0f, nearHits = 0.0f, total = 0.0f;
-    for (int i = 0; i < count; ++i) {
-        float2 o = kernelOffsets[first + i];
-        o -= radial * (dot(o, radial) * squash);
-        total += 1.0f;
-        float r = length(o) * R;
-        float2 suv = uv + o * R * texel;
-        float sCoc = halfTex.sample(nf_point_clamp, suv, level(0)).a;
-        float3 sc = halfTex.sample(nf_linear_clamp, suv, level(lod)).rgb;
-        // Far field: capped at this pixel's radius, so sharp things in front do not smear backwards.
-        float farR = min(max(sCoc, 0.0f), farRadius);
-        float wf = dof_cover(farR, r);
-        // Near field: foreground spreads over anything behind it.
-        float nearR = max(-sCoc, 0.0f);
-        float wn = dof_cover(nearR, r);
-        // Rim: samples near the edge of their own disc count a bit more (bright bokeh edges).
-        float rimF = 1.0f + p.shape.x * smoothstep(0.65f, 1.0f, r / max(farR, 1e-3f));
-        float rimN = 1.0f + p.shape.x * smoothstep(0.65f, 1.0f, r / max(nearR, 1e-3f));
-        farSum += sc * (wf * rimF);
-        farW += wf * rimF;
-        nearSum += sc * (wn * rimN);
-        nearW += wn * rimN;
-        nearHits += wn;
+    // Far field: sized by this pixel's own radius. (Sized by the near reach as well, a slightly
+    // blurred background pixel next to a strongly blurred foreground got only its centre tap, read
+    // at the near field's coarse mip, which mixes in the foreground; it switched at tile boundaries.)
+    float3 farC = centre.rgb;
+    if (farRadius >= 0.5f) {
+        DoFKernel k = dof_kernel(farRadius);
+        float3 farSum = 0.0f;
+        float farW = 0.0f;
+        for (int i = 0; i < k.count; ++i) {
+            float2 o = kernelOffsets[k.first + i];
+            o -= radial * (dot(o, radial) * squash);
+            float r = length(o) * farRadius;
+            float2 suv = uv + o * farRadius * texel;
+            float sCoc = halfTex.sample(nf_point_clamp, suv, level(0)).a;
+            // Capped at this pixel's radius, so sharp things in front do not smear backwards.
+            float farR = min(max(sCoc, 0.0f), farRadius);
+            float wf = dof_cover(farR, r);
+            // Rim: samples near the edge of their own disc count a bit more (bright bokeh edges).
+            float rimF = 1.0f + p.shape.x * smoothstep(0.65f, 1.0f, r / max(farR, 1e-3f));
+            farSum += halfTex.sample(nf_linear_clamp, suv, level(k.lod)).rgb * (wf * rimF);
+            farW += wf * rimF;
+        }
+        if (farW > 1e-4f) farC = farSum / farW;
     }
-    float3 farC = farW > 1e-4f ? farSum / farW : centre.rgb;
-    float3 nearC = nearW > 1e-4f ? nearSum / nearW : centre.rgb;
-    // Near alpha: the fraction of the kernel covered by foreground (twice it, so a solid foreground is opaque).
-    float nearA = saturate(2.0f * nearHits / max(total, 1.0f));
+
+    // Near field: sized by the largest near radius that can reach this pixel. Foreground spreads
+    // over anything behind it.
+    float3 nearC = centre.rgb;
+    float nearA = 0.0f;
+    if (nearReach >= 0.5f) {
+        DoFKernel k = dof_kernel(nearReach);
+        float3 nearSum = 0.0f;
+        float nearW = 0.0f, nearHits = 0.0f;
+        for (int i = 0; i < k.count; ++i) {
+            float2 o = kernelOffsets[k.first + i];
+            o -= radial * (dot(o, radial) * squash);
+            float r = length(o) * nearReach;
+            float2 suv = uv + o * nearReach * texel;
+            float sCoc = halfTex.sample(nf_point_clamp, suv, level(0)).a;
+            float nearR = max(-sCoc, 0.0f);
+            float wn = dof_cover(nearR, r);
+            float rimN = 1.0f + p.shape.x * smoothstep(0.65f, 1.0f, r / max(nearR, 1e-3f));
+            nearSum += halfTex.sample(nf_linear_clamp, suv, level(k.lod)).rgb * (wn * rimN);
+            nearW += wn * rimN;
+            nearHits += wn;
+        }
+        if (nearW > 1e-4f) nearC = nearSum / nearW;
+        // Near alpha: the fraction of the kernel covered by foreground (twice it, so a solid foreground is opaque).
+        nearA = saturate(2.0f * nearHits / float(k.count));
+    }
     farOut.write(float4(nf_sanitize(farC), farRadius), gid);
     nearOut.write(float4(nf_sanitize(nearC), nearA), gid);
 }

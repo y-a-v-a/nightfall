@@ -352,6 +352,69 @@ final class DepthOfFieldStabilityTests: XCTestCase {
         return (count > 0 ? sum / Double(count) : 0, edges)
     }
 
+    /// The far field is gathered with its own radius. It used the near field's reach as well, so a
+    /// slightly blurred background next to a strongly blurred foreground (within the foreground's
+    /// tile reach, outside its blur disc) got one centre tap at a coarse mip: fine background detail
+    /// was smeared away in 16-pixel tiles around the foreground. Away from the foreground's disc, the
+    /// background must look the same with or without the foreground.
+    func testFarFieldIsNotSizedByTheNearField() throws {
+        func render(foreground: Bool) throws -> [Double] {
+            let context = try PostHarness.context()
+            var settings = PostHarness.plainSettings()
+            settings.post.depthOfField = true
+            settings.post.maxBokehRadius = 0.2
+            settings.post.bokehCatsEye = 0
+            let renderer = try Renderer(context: context, settings: settings)
+            renderer.fixedTimeStep = 1.0 / 60.0
+            let scene = Scene()
+            // Bright stripes (0.1 m wide, 0.2 m period: about 4.4 output pixels) on a dark wall 20 m away.
+            let dark = scene.add(Material(name: "dark", baseColor: SIMD3(0.02, 0.02, 0.02), roughness: 0.9))
+            scene.addInstance(of: scene.add(MeshBuilder.box(size: SIMD3(100, 100, 1), center: SIMD3(0, 0, -20.6))
+                .mesh(name: "wall", material: dark)))
+            let glow = scene.add(Material.emissive(name: "glow", color: SIMD3(1, 1, 1), nits: 6))
+            for i in -40...40 {
+                scene.addInstance(of: scene.add(MeshBuilder.box(size: SIMD3(0.1, 20, 0.1), center: SIMD3(Float(i) * 0.2, 0, -20))
+                    .mesh(name: "stripe\(i)", material: glow)))
+            }
+            if foreground {
+                scene.addInstance(of: scene.add(MeshBuilder.box(size: SIMD3(1, 4, 0.05), center: SIMD3(-0.6, 0, -0.6))
+                    .mesh(name: "near", material: dark)))
+            }
+            scene.environment.fog.density = 0
+            var camera = Camera.lookingAt(eye: SIMD3(0, 0, 0), target: SIMD3(0, 0, -10))
+            camera.focalLength = 50
+            camera.aperture = 1.4
+            camera.focusDistance = 4
+            let target = try ImageExport.makeTarget(context: context, width: 320, height: 180)
+            for _ in 0..<12 { try renderer.render(scene: scene, camera: camera, to: target) }
+            renderer.waitUntilIdle()
+            let image = try ImageExport.read(target, context: context)
+            var y = [Double](repeating: 0, count: image.width * image.height)
+            for k in 0..<y.count {
+                let r = Double(image.pixels[4 * k]), g = Double(image.pixels[4 * k + 1]), b = Double(image.pixels[4 * k + 2])
+                y[k] = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            }
+            return y
+        }
+        let without = try render(foreground: false)
+        let with = try render(foreground: true)
+        // The foreground's edge is at about x = 87 and its blur disc reaches about 36 px further; its
+        // tile reach (2 half-res tiles) goes to about 150. Compare the band in between.
+        var diff = 0.0, contrast = 0.0, n = 0
+        for y in 40..<140 {
+            for x in 130..<150 {
+                diff += abs(with[y * 320 + x] - without[y * 320 + x])
+                contrast += abs(without[y * 320 + x] - without[y * 320 + x + 2])
+                n += 1
+            }
+        }
+        diff /= Double(n)
+        contrast /= Double(n)
+        print("far field next to a blurred foreground: mean difference \(diff) levels, stripe contrast \(contrast)")
+        XCTAssertGreaterThan(contrast, 2, "the stripes should be visible (slightly blurred)")
+        XCTAssertLessThan(diff, 0.25 * contrast, "the far field changed because of a foreground outside its reach")
+    }
+
     func testDepthOfFieldEdgesDoNotFlickerWithAStillCamera() throws {
         let off = try measure(depthOfField: false)
         let on = try measure(depthOfField: true)
