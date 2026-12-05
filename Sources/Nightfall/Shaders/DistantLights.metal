@@ -76,6 +76,7 @@
 #include "Fog.h"
 #include "Atmosphere.h"
 #include "ForwardPanorama.h"
+#include "ColorScience.h"
 
 #define DL_CHUNK 32u
 
@@ -667,7 +668,7 @@ static DLPoint dl_finish(DLLight l, float d, float2 px, float sigma, bool coreOn
     // fade in between that length and 1.5x it. The light the spikes carry is taken from the core.
     if (starsOn) {
         float3 amplitude = e * (p.star.x / omega) * p.starColor.rgb;
-        float ex = exposure.exposure > 0.0f ? exposure.exposure : frame.exposure;
+        float ex = nf_exposure_value(exposure, frame);
         const float crossPeak = 0.39894228f / DL_SPIKE_SIGMA;      // the Gaussian cross-section at its centre
         float len = sqrt(max(nf_luminance(amplitude) * crossPeak * ex / p.starLimits.x, 0.0f));
         float fadeIn = smoothstep(p.star.w, 1.5f * p.star.w, len);

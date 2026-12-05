@@ -65,7 +65,7 @@ vertex GlassVaryings transparent_vertex(uint vid [[vertex_id]],
     o.world = world.xyz;
     o.prevWorld = (inst.prevModelMatrix * float4(v.position, 1.0f)).xyz;
     o.normal = nm * v.normal;
-    o.tangent = float4(m3 * v.tangent.xyz, v.tangent.w);
+    o.tangent = float4(m3 * v.tangent.xyz, v.tangent.w * nf_handedness(m3));   // a mirrored instance flips the bitangent
     o.uv = v.uv0;
     o.color = nf_unpack_rgba8(v.color);
     return o;

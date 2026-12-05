@@ -28,6 +28,7 @@
 #include "Denoise.h"
 #include "ForwardPanorama.h"
 #include "Sky.h"
+#include "ColorScience.h"
 
 // Keep in sync with ForwardReflections.swift (FWRParams).
 struct FWRParams {
@@ -101,7 +102,7 @@ kernel void fwr_trace(texture2d<float> front [[texture(0)]],
         if (any(q < 0.0f) || any(q > 1.0f)) continue;
         guess = max(guess, nf_luminance(sceneColor.sample(nf_linear_clamp, nf_render_uv(q, frame), level(0)).rgb));
     }
-    bool trace = reflectance * exposure.exposure * guess >= p.threshold && roughness < 0.6f && (p.flags & 3u) != 0u;
+    bool trace = reflectance * nf_exposure_value(exposure, frame) * guess >= p.threshold && roughness < 0.6f && (p.flags & 3u) != 0u;
 
     // A miss stores the sky only. The city lights (the panorama) are added by Water.metal and
     // Transparent.metal per pixel, in each pixel's own mirror direction, weighted by how much
