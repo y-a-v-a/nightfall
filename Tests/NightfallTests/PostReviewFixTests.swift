@@ -483,6 +483,69 @@ final class TemporalResolvePathTests: XCTestCase {
     }
 }
 
+// MARK: - Exposure histogram against a CPU reference
+
+final class ExposureHistogramTests: XCTestCase {
+    /// GPU histogram of an image whose 2×2 blocks each sit at the centre of one bin (block k in bin
+    /// 7k mod 101), next to the count the CPU expects. `encode` dispatches the histogram kernel.
+    private func histograms(width w: Int, height h: Int,
+                            encode: (MTLComputeCommandEncoder, MTLComputePipelineState, MTLTexture, MTLBuffer, ExposurePass.Params) -> Void)
+        throws -> (gpu: [UInt32], cpu: [UInt32]) {
+        let context = try PostHarness.context()
+        let pipeline = try context.shaders.computePipeline(file: "Exposure.metal", function: "exposure_histogram")
+        let minLog2: Float = -13, range: Float = 35
+        func binValue(_ b: Int) -> Float { exp2(minLog2 + Float(b) / 127 * range) }
+        var cpu = [UInt32](repeating: 0, count: 128)
+        var halfs = [Float16](repeating: 1, count: w * h * 4)
+        let bw = (w + 1) / 2, bh = (h + 1) / 2
+        for by in 0..<bh {
+            for bx in 0..<bw {
+                let bin = ((by * bw + bx) * 7) % 101   // bins over ~104 are past the largest half (65504)
+                let v = binValue(bin)
+                for p in 0..<4 {
+                    let x = bx * 2 + (p & 1), y = by * 2 + (p >> 1)
+                    guard x < w, y < h else { continue }
+                    let i = (y * w + x) * 4
+                    halfs[i] = Float16(v); halfs[i + 1] = Float16(v); halfs[i + 2] = Float16(v)
+                }
+                // The kernel counts a block only when its shared corner is inside the image.
+                if bx * 2 + 1 < w && by * 2 + 1 < h { cpu[bin] += 16 }
+            }
+        }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
+        d.usage = [.shaderRead]
+        d.storageMode = .shared
+        let texture = try XCTUnwrap(context.device.makeTexture(descriptor: d))
+        halfs.withUnsafeBytes { texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: w * 8) }
+        let histogram = try context.makeBuffer(length: 128 * 4, label: "histogram", options: .storageModeShared)
+        memset(histogram.contents(), 0, 128 * 4)
+        let params = ExposurePass.Params(minLog2: minLog2, log2Range: range, lowPercentile: 0.1, highPercentile: 0.9, minEV: -10, maxEV: 20,
+                                         compensation: 0, speedUp: 1, speedDown: 1, reset: 1, centreWeight: 0, autoMode: 1)
+        let cb = try context.makeCommandBuffer(label: "histogram test")
+        let enc = try XCTUnwrap(cb.makeComputeCommandEncoder())
+        encode(enc, pipeline, texture, histogram, params)
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        let gpu = Array(UnsafeBufferPointer(start: histogram.contents().assumingMemoryBound(to: UInt32.self), count: 128))
+        return (gpu, cpu)
+    }
+
+    /// The kernel flushed its threadgroup bins with `for (i = lid; i < 128; i += threads_per_threadgroup)`
+    /// while the dispatch has partial threadgroups at the right and bottom edges. Whatever Metal
+    /// reports there, the pass's dispatch must count every block, at sizes that are not multiples
+    /// of the 16-pixel group footprint.
+    func testHistogramMatchesTheCPUAtAwkwardSizes() throws {
+        for (w, h) in [(37, 23), (50, 30), (129, 65), (18, 200), (16, 16), (3, 3)] {
+            let r = try histograms(width: w, height: h) { enc, pipeline, texture, buffer, params in
+                ExposurePass.encodeHistogram(enc, pipeline: pipeline, source: texture, histogram: buffer, params: params)
+            }
+            XCTAssertEqual(r.gpu.reduce(0, +), r.cpu.reduce(0, +), "\(w)×\(h): total")
+            XCTAssertEqual(r.gpu, r.cpu, "\(w)×\(h): per bin")
+        }
+    }
+}
+
 // MARK: - Glare: moves light, never adds or loses any
 
 final class GlareEnergyTests: XCTestCase {
