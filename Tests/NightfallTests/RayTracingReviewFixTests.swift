@@ -31,6 +31,49 @@ final class RayTracingReviewFixTests: XCTestCase {
         if let error = cb.error { throw error }
     }
 
+    /// Runs `body` (a kernel body with `o`, `d`, `tMax`, `scene`, writing
+    /// `out[i]`) once per ray against `scene`'s acceleration structure.
+    private func traceProbe(_ scene: Scene, rays: [(SIMD3<Float>, SIMD3<Float>, Float)], include: String = "HitLighting.h",
+                            body: String) throws -> [SIMD4<Float>] {
+        let context = try RenderContext()
+        try XCTSkipUnless(context.capabilities.supportsRayTracing, "needs ray tracing")
+        let library = try probeLibrary(context.device, """
+        #include "\(include)"
+        kernel void probe(device const float4* origins [[buffer(0)]], device const float4* dirs [[buffer(2)]],
+                          device float4* out [[buffer(3)]], constant uint& count [[buffer(4)]],
+                          constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
+                          uint i [[thread_position_in_grid]]) {
+            if (i >= count) return;
+            float3 o = origins[i].xyz;
+            float tMax = origins[i].w;
+            float3 d = dirs[i].xyz;
+            \(body)
+        }
+        """)
+        let pipeline = try library.computePipeline(file: "Probe.metal", function: "probe")
+        let gpu = try SceneGPU(context: context, scene: scene)
+        let origins = try context.makeBuffer(array: rays.map { SIMD4($0.0, $0.2) }, label: "probe.origins")
+        let dirs = try context.makeBuffer(array: rays.map { SIMD4(simd_normalize($0.1), 0) }, label: "probe.dirs")
+        let results = try context.makeBuffer(length: rays.count * 16, label: "probe.results")
+        let cb = try context.makeCommandBuffer(label: "probe")
+        try gpu.update(scene: scene, slot: 0, time: 0, commandBuffer: cb)
+        let enc = try XCTUnwrap(cb.makeComputeCommandEncoder())
+        enc.setBuffer(origins, offset: 0, index: 0)
+        enc.setBuffer(dirs, offset: 0, index: 2)
+        enc.setBuffer(results, offset: 0, index: 3)
+        var count = UInt32(rays.count)
+        enc.setBytes(&count, length: 4, index: 4)
+        enc.setBuffer(gpu.resourcesSlice.buffer, offset: gpu.resourcesSlice.offset, index: Int(NFBufferIndex.scene))
+        gpu.useAccelerationStructure(enc)
+        enc.dispatch(pipeline, width: rays.count)
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        if let error = cb.error { throw error }
+        let values = results.contents().bindMemory(to: SIMD4<Float>.self, capacity: rays.count)
+        return (0..<rays.count).map { values[$0] }
+    }
+
     // MARK: - R2 sequence in fixed point
 
     /// The frame's R2 offset keeps its precision after 2^24 frames (float32
@@ -174,5 +217,37 @@ final class RayTracingReviewFixTests: XCTestCase {
                                    pixels: [UInt8](repeating: 0, count: 9), generateMipmaps: false))
         let gpu = try SceneGPU(context: context, scene: scene)
         XCTAssertEqual(gpu.textures.count, 2)
+    }
+
+    // MARK: - Glass layers
+
+    /// A ray through more glass panes than RT_MAX_GLASS_LAYERS still finds
+    /// the opaque floor behind them (it used to come back as a miss: sky).
+    func testManyGlassPanesDoNotTurnIntoAMiss() throws {
+        let scene = Scene()
+        let floorMaterial = scene.add(Material(name: "floor"))
+        var glassMaterial = Material(name: "glass")
+        glassMaterial.alphaMode = .blend
+        glassMaterial.shadingModel = .glass
+        glassMaterial.opacity = 0.1
+        let glass = scene.add(glassMaterial)
+        scene.addInstance(of: scene.add(MeshBuilder.plane(size: SIMD2(20, 20)).mesh(name: "floor", material: floorMaterial)))
+        let pane = scene.add(MeshBuilder.plane(size: SIMD2(4, 4)).mesh(name: "pane", material: glass))
+        for k in 1...6 { scene.addInstance(of: pane, transform: simd_float4x4(translation: SIMD3(0, Float(k), 0))) }
+        let down = SIMD3<Float>(0, -1, 0)
+        let r = try traceProbe(scene, rays: [(SIMD3(0, 10, 0), down, 20),     // six panes, then the floor
+                                             (SIMD3(0, 2.5, 0), down, 20),    // two panes, then the floor
+                                             (SIMD3(6, 10, 0), down, 20)],    // no glass
+                               body: """
+            float3 T;
+            NFRayHit h = rt_trace_scene(scene, o, d, 0.0f, tMax, T);
+            out[i] = float4(h.hit ? h.distance : -1.0f, T.x, 0.0f, 0.0f);
+            """)
+        XCTAssertEqual(r[0].x, 10, accuracy: 1e-3, "through six panes: \(r[0])")
+        XCTAssertEqual(r[1].x, 2.5, accuracy: 1e-3, "through two panes: \(r[1])")
+        XCTAssertEqual(r[2].x, 10, accuracy: 1e-3, "no glass: \(r[2])")
+        XCTAssertLessThan(r[0].y, r[1].y, "more panes tint more")
+        XCTAssertLessThan(r[1].y, 1)
+        XCTAssertEqual(r[2].y, 1, accuracy: 1e-6)
     }
 }

@@ -111,8 +111,11 @@ inline NFRayHit rt_trace_opaque(constant NFSceneResources& scene, float3 origin,
 }
 
 // Closest opaque hit; glass in front multiplies `transmittance`. Re-traces
-// once per pane (up to RT_MAX_GLASS_LAYERS): use only where glass matters
-// (mirror-like reflections).
+// once per pane (the first RT_MAX_GLASS_LAYERS + 1 panes are tinted): use
+// only where glass matters (mirror-like reflections). Past that many panes one
+// last trace that skips glass entirely finds the opaque surface behind them
+// (further panes are not tinted); the ray is never reported as a miss while
+// opaque geometry lies behind the glass.
 inline NFRayHit rt_trace_scene(constant NFSceneResources& scene, float3 origin, float3 dir, float tMin, float tMax,
                                thread float3& transmittance) {
     transmittance = 1.0f;
@@ -125,9 +128,7 @@ inline NFRayHit rt_trace_scene(constant NFSceneResources& scene, float3 origin, 
         transmittance *= tint;
         t0 = h.distance + 1e-3f;
     }
-    h.hit = false;
-    h.distance = tMax;
-    return h;
+    return rt_trace_opaque(scene, origin, dir, t0, tMax);
 }
 
 // Any-hit shadow query with the smallest intersector: no triangle data (the
