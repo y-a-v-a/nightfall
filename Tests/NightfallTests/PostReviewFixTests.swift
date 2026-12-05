@@ -424,6 +424,33 @@ final class DepthOfFieldStabilityTests: XCTestCase {
     }
 }
 
+// MARK: - White balance: a K-kelvin lamp is neutral under a white balance of K
+
+final class WhiteBalanceTests: XCTestCase {
+    /// ColorMath.blackbody promises that a lamp of K kelvin is neutral under a white balance of K.
+    /// The white balance adapts to the 6500 K Planckian point (so 6500 K is the identity), while the
+    /// lamp colours were the plain Planckian chromaticities in Rec.709 (white = D65), so a lamp came
+    /// out about (1.04, 0.98, 1.03) instead of grey. Colour temperatures now share one convention:
+    /// 6500 K is display white, for the lamps and for the white balance.
+    func testLampOfKKelvinIsNeutralUnderWhiteBalanceK() {
+        for k: Float in [2000, 2700, 3200, 4200, 5200, 6500, 8000, 12000, 20000] {
+            let lamp = ColorMath.blackbody(kelvin: k)
+            let balanced = ColorGrading.whiteBalanceMatrix(kelvin: k, tint: 0) * lamp
+            let grey = balanced / balanced.max()
+            for c in 0..<3 { XCTAssertEqual(grey[c], 1, accuracy: 0.01, "\(k) K: \(grey)") }
+        }
+        // 6500 K is white, and warm lamps are warm.
+        let d = ColorMath.blackbody(kelvin: 6500)
+        for c in 0..<3 { XCTAssertEqual(d[c], 1, accuracy: 0.005) }
+        let warm = ColorMath.blackbody(kelvin: 2700)
+        XCTAssertGreaterThan(warm.x, warm.y)
+        XCTAssertGreaterThan(warm.y, warm.z)
+        // The default white balance stays the identity.
+        let m = ColorGrading.whiteBalanceMatrix(kelvin: 6500, tint: 0)
+        for c in 0..<3 { XCTAssertEqual(simd_length(m[c] - matrix_identity_float3x3[c]), 0, accuracy: 1e-5) }
+    }
+}
+
 // MARK: - Dynamic resolution: no limit cycles
 
 final class DynamicResolutionSettlingTests: XCTestCase {
