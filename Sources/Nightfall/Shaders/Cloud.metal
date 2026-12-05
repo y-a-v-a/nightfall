@@ -21,7 +21,6 @@
 
 constexpr sampler cloud_repeat(filter::linear, mip_filter::linear, address::repeat);
 
-#define CLOUD_PLANET_RADIUS 6360000.0f
 #define CLOUD_MAX_DISTANCE 60000.0f
 // Scale on the city light reflected by the cloud base (1 = the two-stream
 // reflectance alone). Above 1 to stand in for the light that bounces between
@@ -42,15 +41,17 @@ inline float cloud_remap(float v, float l0, float h0, float l1, float h1) {
     return l1 + (v - l0) * (h1 - l1) / max(h0 - l0, 1e-5f);
 }
 
+// The planet radius R (m) below comes from the atmosphere parameters (a.planet.x km).
+
 // Height of a point at distance t along a ray (start height y0, direction
 // cosine dy) above the curved ground, relative to the flat world y.
-inline float cloud_height(float y0, float dy, float t) {
-    return y0 + t * dy + t * t * (1.0f - dy * dy) / (2.0f * CLOUD_PLANET_RADIUS);
+inline float cloud_height(float y0, float dy, float t, float R) {
+    return y0 + t * dy + t * t * (1.0f - dy * dy) / (2.0f * R);
 }
 
 // Distance along the ray to world height H for a ray starting below H.
-inline float cloud_distance_up(float y0, float dy, float H) {
-    float a = (1.0f - dy * dy) / (2.0f * CLOUD_PLANET_RADIUS);
+inline float cloud_distance_up(float y0, float dy, float H, float R) {
+    float a = (1.0f - dy * dy) / (2.0f * R);
     float c = H - y0;
     return 2.0f * c / (dy + sqrt(max(dy * dy + 4.0f * a * c, 0.0f)));
 }
@@ -64,22 +65,22 @@ inline float cloud_distance_down(float dy, float c, float disc) {
 }
 
 // Entry and exit distances of the cloud slab. Returns false when missed.
-inline bool cloud_slab(float y0, float dy, float base, float top, thread float& t0, thread float& t1) {
+inline bool cloud_slab(float y0, float dy, float base, float top, float R, thread float& t0, thread float& t1) {
     if (y0 < base) {
-        t0 = cloud_distance_up(y0, dy, base);
-        t1 = cloud_distance_up(y0, dy, top);
+        t0 = cloud_distance_up(y0, dy, base, R);
+        t1 = cloud_distance_up(y0, dy, top, R);
     } else if (y0 < top) {
         t0 = 0.0f;
         if (dy >= 0.0f) {
-            t1 = cloud_distance_up(y0, dy, top);
+            t1 = cloud_distance_up(y0, dy, top, R);
         } else {
-            float a = (1.0f - dy * dy) / (2.0f * CLOUD_PLANET_RADIUS);
+            float a = (1.0f - dy * dy) / (2.0f * R);
             float disc = dy * dy - 4.0f * a * (y0 - base);
-            t1 = disc >= 0.0f ? cloud_distance_down(dy, y0 - base, disc) : cloud_distance_up(y0, 0.0f, top) * 2.0f;
+            t1 = disc >= 0.0f ? cloud_distance_down(dy, y0 - base, disc) : cloud_distance_up(y0, 0.0f, top, R) * 2.0f;
         }
     } else {
         if (dy >= 0.0f) return false;
-        float a = (1.0f - dy * dy) / (2.0f * CLOUD_PLANET_RADIUS);
+        float a = (1.0f - dy * dy) / (2.0f * R);
         float discT = dy * dy - 4.0f * a * (y0 - top);
         if (discT < 0.0f) return false;
         t0 = cloud_distance_down(dy, y0 - top, discT);
@@ -223,10 +224,11 @@ kernel void cloud_trace(depth2d<float, access::read> depth [[texture(0)]],
     float sceneDist = sceneDepth >= NF_SKY_LINEAR_DEPTH * 0.5f ? 1e9f : sceneDepth / max(dot(dir, fwd), 1e-3f);
 
     float base = a.clouds.y, top = a.clouds.y + a.clouds.z;
+    float R = a.planet.x * 1000.0f;                  // planet radius (m)
     float t0, t1;
     float4 result = float4(0.0f, 0.0f, 0.0f, 1.0f);
     float cloudDist = 0.0f;
-    if (a.clouds.x > 0.0f && cloud_slab(cam.y, dir.y, base, top, t0, t1)) {
+    if (a.clouds.x > 0.0f && cloud_slab(cam.y, dir.y, base, top, R, t0, t1)) {
         t1 = min(min(t1, CLOUD_MAX_DISTANCE), sceneDist);
         t0 = max(t0, 0.0f);
         cloudDist = t0;
@@ -259,7 +261,7 @@ kernel void cloud_trace(depth2d<float, access::read> depth [[texture(0)]],
                 float lod = clamp(log2(footprint / baseTexel), 0.0f, 5.0f);
                 float detailLod = clamp(log2(footprint / (350.0f / 32.0f)), 0.0f, 5.0f);
                 float3 p = cam + dir * t;
-                float y = cloud_height(cam.y, dir.y, t);
+                float y = cloud_height(cam.y, dir.y, t, R);
                 if (coarse) {
                     float column = 0.0f;
                     float probe = cloud_density(p, y, a, tx, lod + 0.5f, detailLod, false, column);
@@ -282,16 +284,20 @@ kernel void cloud_trace(depth2d<float, access::read> depth [[texture(0)]],
                 float sigmaS = sigmaT * 0.98f;
 
                 // Optical depth towards the moon (and the sun): short march up the light.
+                // Heights carry this sample's curvature offset (y - p.y), as the primary
+                // sample does: at 60 km it is ~280 m, a third of the slab. Over the light
+                // march (at most a few km) the offset changes by metres, which is ignored.
                 float tauMoon = 0.0f, tauSun = 0.0f, unused = 0.0f;
                 float ls = lightStep;
+                float curvature = y - p.y;
                 float3 lp = p;
                 float3 sp = p;
                 for (uint k = 0; k < cp.lightSteps; ++k) {
                     lp += a.moonDir.xyz * ls;
-                    tauMoon += cloud_density(lp, lp.y, a, tx, lod + 1.0f, 5.0f, false, unused) * sigmaMax * ls;
+                    tauMoon += cloud_density(lp, lp.y + curvature, a, tx, lod + 1.0f, 5.0f, false, unused) * sigmaMax * ls;
                     if (a.sunE.w > 0.0f) {
                         sp += a.sunDir.xyz * ls;
-                        tauSun += cloud_density(sp, sp.y, a, tx, lod + 1.0f, 5.0f, false, unused) * sigmaMax * ls;
+                        tauSun += cloud_density(sp, sp.y + curvature, a, tx, lod + 1.0f, 5.0f, false, unused) * sigmaMax * ls;
                     }
                     ls *= 1.7f;
                 }

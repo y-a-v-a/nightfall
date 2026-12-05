@@ -91,7 +91,7 @@ final class AtmosphereReviewFixTests: XCTestCase {
         let out = try runProbe(context, includes: ["Cloud.metal"], body: """
             for (uint i = 0; i < \(cases.count)u; ++i) {
                 float t0 = -1.0f, t1 = -1.0f;
-                bool hit = cloud_slab(in[2 * i], in[2 * i + 1], \(base)f, \(top)f, t0, t1);
+                bool hit = cloud_slab(in[2 * i], in[2 * i + 1], \(base)f, \(top)f, \(Float(radius))f, t0, t1);
                 out[3 * i] = hit ? 1.0f : 0.0f; out[3 * i + 1] = t0; out[3 * i + 2] = t1;
             }
             """, inputs: inputs, outputs: cases.count * 3)
