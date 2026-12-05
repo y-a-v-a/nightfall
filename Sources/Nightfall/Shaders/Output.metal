@@ -23,7 +23,8 @@
 // clean), triangular dither whose amplitude never exceeds the distance to 0 or
 // 1 (so blacks are not lifted), and output encoding: sRGB targets get linear
 // values (hardware encodes), rgba16Float + EDR gets extended linear values up
-// to the EDR headroom.
+// to the EDR headroom (1.0 = SDR white; middle grey at the same level as in
+// SDR; ACES stays within SDR white, see output_bake_lut).
 //
 // Inputs:  postColor, bloomPyramid (mip 0), lensFlare, exposure buffer, grade
 //          LUT, and for debug views the G-buffer, lighting terms and `debug`.
@@ -197,22 +198,37 @@ kernel void output_bake_lut(texture3d<float, access::write> baked [[texture(0)]]
     float3 c = exp2(mix(float3(params.sharpen.y), float3(params.sharpen.z), x));
     bool edr = (params.flags & OutputFlagEDR) != 0u;
     float headroom = edr ? params.film.w : 1.0f;
-    float3 lin;   // display-linear, 0…headroom
+    // Display-linear with 1.0 = SDR white, and middle grey (0.18 scene) at the same absolute
+    // level in SDR and EDR for every display transform.
+    float3 lin;
     if ((params.flags & OutputFlagClamp) != 0u) {
         lin = min(c, headroom);
+    } else if ((params.flags & OutputFlagACES) != 0u) {
+        // Hill's fit is the ACES RRT with the 100-nit sRGB output transform: an SDR curve. Scaling
+        // its output by the headroom would put middle grey `headroom` times too bright, and scaling
+        // its input as well would change its contrast; an extended-range ACES needs the HDR output
+        // transforms, which are a different curve. So in EDR it stays SDR (0…1, highlights do not
+        // use the headroom); AgX is the tone mapper with an extended-range shoulder.
+        lin = restore_hue(aces_display(c), c, params.curveC.y);
+        lin = gamut_compress(lin, 1.0f);
     } else {
-        lin = (params.flags & OutputFlagACES) != 0u ? aces_display(c) : agx_display(c, params);
-        lin = restore_hue(lin, c, params.curveC.y);
+        // The EDR AgX curve is solved for the headroom (ColorGrading.toneCurve): its 0…1 output
+        // times the headroom keeps middle grey where SDR has it.
+        lin = restore_hue(agx_display(c, params), c, params.curveC.y);
         lin = gamut_compress(lin, 1.0f);
         lin *= headroom;
     }
-    // Grade LUT, in gamma-2.2 encoding of the (headroom-normalised) display colour.
+    // Grade LUT, in gamma-2.2 encoding of the display colour with 1.0 = SDR white, so a colour in
+    // the SDR range is graded the same in SDR and EDR. EDR colours above SDR white are graded as
+    // the same colour scaled down to fit (by its largest channel) and scaled back up: continuous
+    // at white, and the hue of a highlight follows the grade's highlight tint.
     if ((params.flags & OutputFlagLUT) != 0u) {
         float g = params.curveC.w;
-        float3 enc = pow(saturate(lin / headroom), 1.0f / 2.2f);
+        float m = max(max(lin.r, max(lin.g, lin.b)), 1.0f);
+        float3 enc = pow(saturate(lin / m), 1.0f / 2.2f);
         float3 graded = gradeLUT.sample(nf_linear_clamp, enc * ((g - 1.0f) / g) + 0.5f / g).rgb;
         enc = mix(enc, graded, params.curveC.z);
-        lin = pow(saturate(enc), 2.2f) * headroom;
+        lin = pow(saturate(enc), 2.2f) * m;
     }
     float3 outV = edr ? lin : nf_linear_to_srgb(saturate(lin));
     baked.write(float4(outV, 1.0f), gid);

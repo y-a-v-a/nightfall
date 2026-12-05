@@ -23,7 +23,10 @@ import simd
 ///   triangular dither that never lifts black, optional lateral chromatic
 ///   aberration and distortion.
 /// - EDR: with `post.edr` and an rgba16Float target, writes extended linear
-///   Rec.709 (1.0 = SDR white) up to `post.edrHeadroom`.
+///   Rec.709 (1.0 = SDR white) up to `post.edrHeadroom`. Middle grey stays at
+///   the SDR level for every tone mapper: AgX extends its shoulder into the
+///   headroom, ACES (an SDR curve) stays within SDR white, and the grade LUT
+///   is addressed with SDR white at 1, so mid-tones grade as in SDR.
 ///
 /// Inputs:  postColor, bloomPyramid mip 0, lensFlare, `exposure` buffer, and
 ///          the G-buffer / lighting textures / `debug` for debug views.
@@ -147,7 +150,8 @@ public final class OutputPass: RenderPass {
         let aureole = frame.resources.textureIfPresent(DistantLightsPass.aureoleForOutput)
         if aureole != nil { flags |= 128 }
         let headroom = edr ? max(post.edrHeadroom, 1) : 1
-        let curve = toneCurve(post, headroom: post.toneMapper == .aces ? 1 : headroom)
+        // AgX extends its shoulder into the headroom (middle grey kept); ACES stays SDR in EDR (Output.metal).
+        let curve = toneCurve(post, headroom: post.toneMapper == .agx ? headroom : 1)
         let wb = ColorGrading.whiteBalanceMatrix(kelvin: post.whiteBalance, tint: post.whiteBalanceTint).transpose
         let iso = max(frame.camera.iso, 25)
         let aspect = Float(target.width) / Float(target.height)
