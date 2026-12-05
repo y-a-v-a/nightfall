@@ -654,49 +654,68 @@ public final class SceneGPU {
 
     static func uploadTextures(_ assets: [TextureAsset], context: RenderContext) throws -> [MTLTexture] {
         guard !assets.isEmpty else { return [] }
+        // Check every asset before encoding anything. Pixel uploads take
+        // uncompressed colour formats only: anything else (block compressed,
+        // packed, integer, depth) has no simple row layout here, or cannot be
+        // sampled as float by the shaders.
+        for asset in assets {
+            guard case .pixels(let bytes) = asset.source else { continue }
+            guard let bpp = Self.bytesPerPixel(asset.format) else {
+                throw NightfallError.unsupported("texture '\(asset.name)': pixel format \(asset.format.rawValue) cannot be uploaded from pixels")
+            }
+            let rowBytes = asset.width * bpp
+            guard bytes.count >= rowBytes * asset.height else {
+                throw NightfallError.invalidScene("texture '\(asset.name)' has \(bytes.count) bytes, needs \(rowBytes * asset.height)")
+            }
+        }
         var result: [MTLTexture] = []
+        var staging: [MTLBuffer] = []
         let cb = try context.makeCommandBuffer(label: "Upload textures")
         guard let blit = cb.makeBlitCommandEncoder() else { throw NightfallError.resourceCreationFailed("blit encoder") }
-        var staging: [MTLBuffer] = []
-        for asset in assets {
-            switch asset.source {
-            case .texture(let t):
-                result.append(t)
-            case .pixels(let bytes):
-                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: asset.format, width: asset.width, height: asset.height,
-                                                                 mipmapped: asset.generateMipmaps)
-                d.storageMode = .private
-                d.usage = [.shaderRead]
-                let t = try context.makeTexture(d, label: asset.name)
-                let bpp = Self.bytesPerPixel(asset.format)
-                let rowBytes = asset.width * bpp
-                guard bytes.count >= rowBytes * asset.height else {
-                    throw NightfallError.invalidScene("texture '\(asset.name)' has \(bytes.count) bytes, needs \(rowBytes * asset.height)")
+        do {
+            for asset in assets {
+                switch asset.source {
+                case .texture(let t):
+                    result.append(t)
+                case .pixels(let bytes):
+                    let rowBytes = asset.width * (Self.bytesPerPixel(asset.format) ?? 0)
+                    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: asset.format, width: asset.width, height: asset.height,
+                                                                     mipmapped: asset.generateMipmaps)
+                    d.storageMode = .private
+                    d.usage = [.shaderRead]
+                    let t = try context.makeTexture(d, label: asset.name)
+                    let b = try context.makeBuffer(array: bytes, label: "staging \(asset.name)")
+                    staging.append(b)
+                    blit.copy(from: b, sourceOffset: 0, sourceBytesPerRow: rowBytes, sourceBytesPerImage: rowBytes * asset.height,
+                              sourceSize: MTLSize(width: asset.width, height: asset.height, depth: 1),
+                              to: t, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+                    if asset.generateMipmaps && t.mipmapLevelCount > 1 { blit.generateMipmaps(for: t) }
+                    result.append(t)
                 }
-                let b = try context.makeBuffer(array: bytes, label: "staging \(asset.name)")
-                staging.append(b)
-                blit.copy(from: b, sourceOffset: 0, sourceBytesPerRow: rowBytes, sourceBytesPerImage: rowBytes * asset.height,
-                          sourceSize: MTLSize(width: asset.width, height: asset.height, depth: 1),
-                          to: t, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
-                if asset.generateMipmaps && t.mipmapLevelCount > 1 { blit.generateMipmaps(for: t) }
-                result.append(t)
             }
+        } catch {
+            blit.endEncoding()
+            throw error
         }
         blit.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
         _ = staging
+        if let error = cb.error { throw NightfallError.resourceCreationFailed("texture upload: \(error)") }
         return result
     }
 
-    static func bytesPerPixel(_ f: MTLPixelFormat) -> Int {
+    /// Bytes per pixel of the formats `uploadTextures` accepts from pixels
+    /// (uncompressed, filterable colour formats); nil for any other.
+    static func bytesPerPixel(_ f: MTLPixelFormat) -> Int? {
         switch f {
-        case .r8Unorm, .r8Unorm_srgb: return 1
-        case .rg8Unorm, .r16Float: return 2
-        case .rgba8Unorm, .rgba8Unorm_srgb, .bgra8Unorm, .bgra8Unorm_srgb, .r32Float, .rg16Float: return 4
-        case .rgba16Float, .rg32Float: return 8
+        case .r8Unorm, .r8Unorm_srgb, .r8Snorm: return 1
+        case .rg8Unorm, .rg8Unorm_srgb, .rg8Snorm, .r16Unorm, .r16Snorm, .r16Float: return 2
+        case .rgba8Unorm, .rgba8Unorm_srgb, .rgba8Snorm, .bgra8Unorm, .bgra8Unorm_srgb,
+             .rg16Unorm, .rg16Snorm, .rg16Float, .r32Float, .rgb10a2Unorm, .rg11b10Float: return 4
+        case .rgba16Unorm, .rgba16Snorm, .rgba16Float, .rg32Float: return 8
         case .rgba32Float: return 16
-        default: return 4
+        default: return nil
         }
     }
 

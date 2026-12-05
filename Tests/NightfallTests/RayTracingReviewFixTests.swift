@@ -149,4 +149,30 @@ final class RayTracingReviewFixTests: XCTestCase {
             XCTAssertGreaterThan(out[i].y, 0.1, "ray \(i) reported no free space")
         }
     }
+
+    // MARK: - Texture upload
+
+    /// Pixel formats the upload has no row layout for are refused with an
+    /// error instead of being copied as if they had 4 bytes per pixel.
+    func testUploadingAnUnsupportedPixelFormatThrows() throws {
+        let context = try RenderContext()
+        for format in [MTLPixelFormat.bc1_rgba, .rgba32Uint, .rgb9e5Float] {
+            let scene = Scene()
+            _ = scene.add(Material(name: "m"))
+            _ = scene.add(TextureAsset(name: "odd", width: 4, height: 4, format: format,
+                                       pixels: [UInt8](repeating: 0, count: 4 * 4 * 16), generateMipmaps: false))
+            XCTAssertThrowsError(try SceneGPU(context: context, scene: scene), "\(format.rawValue)") { error in
+                guard case NightfallError.unsupported = error else { return XCTFail("\(error)") }
+            }
+        }
+        // Formats it knows still upload, with their real pixel size.
+        let scene = Scene()
+        _ = scene.add(Material(name: "m"))
+        _ = scene.add(TextureAsset(name: "half", width: 4, height: 2, format: .rgba16Float,
+                                   pixels: [UInt8](repeating: 0, count: 4 * 2 * 8), generateMipmaps: true))
+        _ = scene.add(TextureAsset(name: "mono", width: 3, height: 3, format: .r8Unorm,
+                                   pixels: [UInt8](repeating: 0, count: 9), generateMipmaps: false))
+        let gpu = try SceneGPU(context: context, scene: scene)
+        XCTAssertEqual(gpu.textures.count, 2)
+    }
 }
