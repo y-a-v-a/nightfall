@@ -48,8 +48,13 @@ struct DeferredLightingParams {
     uint visSlices;          // slices of the visibility array in use
     float contactLength;     // contact shadow ray length (m); 0: off
     uint contactBudget;      // contact shadows per pixel (most important lights)
-    uint _pad;
+    uint slotCount;          // entries in the slot buffer; lights at or past it have no slot
 };
+
+// Shadow slot of light `li` (-1: none).
+inline int nf_shadow_slot(device const int* slots, constant DeferredLightingParams& params, uint li) {
+    return li < params.slotCount ? slots[li] : -1;
+}
 
 // Breaks up the 6-bit mantissa steps of rg11b10Float in slow gradients:
 // +-half a step of relative noise that averages out under TAA.
@@ -159,7 +164,7 @@ kernel void deferred_shadows(depth2d<float, access::read> depth [[texture(0)]],
         if ((terms & NF_TERM_LOCAL) == 0u || (terms & NF_TERM_LOCAL_SHADOW) == 0u) cluster.count = 0u;
         for (uint i = 0; i < cluster.count; ++i) {
             uint li = lighting.clusterIndices[cluster.offset + i];
-            int slot = slots[li];
+            int slot = nf_shadow_slot(slots, params, li);
             if (slot < 0 || uint(slot) >= NF_SHADOW_SLOTS) continue;
             NFAreaLight light = scene.areaLights[li];
             // Cheap rejects: out of range, or the whole light below the horizon.
@@ -308,7 +313,7 @@ kernel void deferred_lighting(depth2d<float, access::read> depth [[texture(0)]],
         }
         float3 sum = ls.diffuse + ls.specular;
         if (max3(sum.x, sum.y, sum.z) <= 0.0f) continue;
-        int slot = shadows ? slots[li] : -1;
+        int slot = shadows ? nf_shadow_slot(slots, params, li) : -1;
         if (slot >= 0 && uint(slot) < NF_SHADOW_SLOTS) {
             uint channel = uint(slot) + 1u;
             uint slice = channel / 4u;

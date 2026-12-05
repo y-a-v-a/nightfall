@@ -129,6 +129,8 @@ public final class DeferredLightingPass: RenderPass {
     /// in one frame are lit without shadows.
     public static let maxShadowSlots = 15
     static let visibilitySlices = 4
+    /// Lights with an entry in the slot buffer; the kernels treat lights past
+    /// `Params.slotCount` as having no slot.
     static let maxSlotLights = 4096
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
@@ -147,7 +149,8 @@ public final class DeferredLightingPass: RenderPass {
         var visSlices: UInt32 = 1
         var contactLength: Float = 0
         var contactBudget: UInt32 = 1
-        var pad: UInt32 = 0
+        /// Entries written to the slot buffer; lights from here on have no slot.
+        var slotCount: UInt32 = 0
     }
 
     /// Gives every light with a shadow map a slot (0, 1, 2...) in the order
@@ -192,6 +195,7 @@ public final class DeferredLightingPass: RenderPass {
             return
         }
         let slotsUsed = writeShadowSlots(frame)
+        params.slotCount = UInt32(min(frame.scene.areaLightCount, Self.maxSlotLights))
         let vis = r.texture(Self.visibilityKey)
         params.visScale = s.halfResolutionVisibility ? 2 : 1
         let visSize = r.validSize(Self.visibilityKey)
