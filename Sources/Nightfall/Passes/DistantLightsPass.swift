@@ -718,12 +718,14 @@ enum DistantLightMath {
     }
 
     /// Weights a light centred at pixel position `centre` deposits into each pixel of its point sprite
-    /// (mirror of `dl_view_vertex` / `dl_point_fragment`): the Gaussian sampled at pixel centres,
-    /// normalised by its continuous integral. They sum to ≈ 1 for any sub-pixel position.
+    /// (mirror of `dl_finish` / `dl_point_fragment` for the view and `dl_panorama_vertex` /
+    /// `dl_panorama_fragment` for the panorama): the Gaussian integrated over each pixel's square, on a
+    /// point square of ceil(6 sigma + 1) pixels. They sum to 1 (less the 0.5 % beyond 3 sigma) for any
+    /// sub-pixel position and width.
     static func footprintWeights(centre: SIMD2<Float>, sigma: Float) -> [(pixel: SIMD2<Int>, weight: Float)] {
-        let size = (6 * sigma).rounded(.up) + 1
+        let size = (6 * sigma + 1).rounded(.up)
         let half = size * 0.5
-        let norm = 1 / (2 * Float.pi * sigma * sigma * 0.9946)
+        let s = 1 / (Float(2).squareRoot() * sigma)
         var out: [(SIMD2<Int>, Float)] = []
         let x0 = Int((centre.x - half).rounded(.down)), x1 = Int((centre.x + half).rounded(.up))
         let y0 = Int((centre.y - half).rounded(.down)), y1 = Int((centre.y + half).rounded(.up))
@@ -732,8 +734,9 @@ enum DistantLightMath {
                 let p = SIMD2(Float(x) + 0.5, Float(y) + 0.5)
                 // Pixel centres strictly inside the point square are rasterised.
                 guard abs(p.x - centre.x) < half, abs(p.y - centre.y) < half else { continue }
-                let d = p - centre
-                out.append((SIMD2(x, y), norm * exp(-simd_dot(d, d) / (2 * sigma * sigma))))
+                let e0 = (SIMD2(Float(x), Float(y)) - centre) * s, e1 = e0 + s
+                let share = 0.5 * (SIMD2(erf(e1.x), erf(e1.y)) - SIMD2(erf(e0.x), erf(e0.y)))
+                out.append((SIMD2(x, y), share.x * share.y))
             }
         }
         return out

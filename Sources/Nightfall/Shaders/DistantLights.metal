@@ -377,8 +377,7 @@ struct DLPoint {
     float4 position [[position]];
     float size [[point_size]];
     float2 centre [[flat]];          // target pixels
-    float invTwoSigma2 [[flat]];     // 1 / (2 sigma^2) (panorama)
-    float invSqrt2Sigma [[flat]];    // 1 / (sqrt(2) sigma) (view: pixel-integrated kernel)
+    float invSqrt2Sigma [[flat]];    // 1 / (sqrt(2) sigma): the pixel-integrated kernel (view and panorama)
     float3 energy [[flat]];          // illuminance (lux) x footprint normalisation
     float haloRatio [[flat]];        // luminance of the haze-scattered light / luminance of the direct light
 };
@@ -388,7 +387,6 @@ inline DLPoint dl_culled() {
     o.position = float4(2.0f, 2.0f, -1.0f, 1.0f);     // outside the clip volume
     o.size = 1.0f;
     o.centre = 0.0f;
-    o.invTwoSigma2 = 0.0f;
     o.invSqrt2Sigma = 0.0f;
     o.energy = 0.0f;
     o.haloRatio = 0.0f;
@@ -668,7 +666,6 @@ static DLPoint dl_finish(DLLight l, float d, float2 px, float sigma, bool coreOn
     // (pixel centres within 3 sigma + 0.5 of it).
     o.size = ceil(6.0f * sigma + 1.0f);
     o.centre = px;
-    o.invTwoSigma2 = 0.0f;
     o.invSqrt2Sigma = 0.70710678f / sigma;
     // The fragment's pixel weights sum to 1, so the energy is passed as is.
     o.energy = e;
@@ -835,18 +832,23 @@ vertex DLPoint dl_panorama_vertex(uint vid [[vertex_id]], uint iid [[instance_id
     float sigma = p.fade.w;
     DLPoint o;
     o.position = float4(nf_uv_to_ndc(px / size), 0.5f, 1.0f);
-    o.size = ceil(6.0f * sigma);
+    // The same kernel as the view (dl_finish / dl_point_fragment): the Gaussian integrated over each
+    // texel's square, on a square covering every texel within 3 sigma. The texel weights then sum to 1
+    // (to 0.5 % at the 3-sigma cut) wherever the light falls inside a texel. The panorama used to sample
+    // the Gaussian at texel centres: at this sigma (0.446 texel) that summed to 0.916 on a texel corner
+    // and 1.086 on a texel centre, so a light's energy changed by +-8.5 % each time the panorama was rebuilt.
+    o.size = ceil(6.0f * sigma + 1.0f);
     o.centre = px;
-    o.invTwoSigma2 = 0.5f / (sigma * sigma);
-    o.invSqrt2Sigma = 0.0f;
+    o.invSqrt2Sigma = 0.70710678f / sigma;
     // Divide by the texel's solid angle here: it only depends on the row.
     float omega = fw_panorama_texel_solid_angle(px.y, size);
-    o.energy = l.intensity * (l.weight * nearFade * t / (d * d)) / (2.0f * NF_PI * sigma * sigma * 0.9946f * omega);
+    o.energy = l.intensity * (l.weight * nearFade * t / (d * d)) / omega;
     return o;
 }
 
 fragment float4 dl_panorama_fragment(DLPoint in [[stage_in]]) {
-    float2 d = in.position.xy - in.centre;
-    float w = exp(-dot(d, d) * in.invTwoSigma2);
-    return float4(min(in.energy * w, float3(60000.0f)), 0.0f);
+    float2 e0 = (floor(in.position.xy) - in.centre) * in.invSqrt2Sigma;
+    float2 e1 = e0 + in.invSqrt2Sigma;
+    float2 share = 0.5f * (float2(dl_erf(e1.x), dl_erf(e1.y)) - float2(dl_erf(e0.x), dl_erf(e0.y)));
+    return float4(min(in.energy * (share.x * share.y), float3(60000.0f)), 0.0f);
 }

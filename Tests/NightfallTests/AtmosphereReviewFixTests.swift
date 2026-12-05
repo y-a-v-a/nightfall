@@ -444,6 +444,49 @@ final class AtmosphereReviewFixTests: XCTestCase {
         }
     }
 
+    // MARK: Finding 7: the panorama splat keeps each light's energy at any sub-texel position
+
+    /// One light 1 km away is moved across a panorama texel in quarter-texel steps; the illuminance the
+    /// panorama holds (sum of radiance x texel solid angle) must not change. Point-sampling the Gaussian at
+    /// sigma 0.446 texel changed it by +-8.5 %.
+    func testPanoramaEnergyIsIndependentOfSubTexelPosition() throws {
+        let context = try RenderContext()
+        var settings = RenderSettings.low
+        settings.dynamicResolution.enabled = false
+        settings.distantLights.panorama = true
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let target = try ImageExport.makeTarget(context: context, width: 64, height: 36)
+        let camera = Camera.lookingAt(eye: SIMD3(0, 30, 0), target: SIMD3(0, 30, -100))
+        let size = DistantLightsPass.panoramaSize
+        let texelMetres = 2 * Float.pi / Float(size.x) * 1000
+        var energies: [Double] = []
+        for step in 0..<5 {
+            let offset = Float(step) * 0.25 * texelMetres
+            let scene = Scene()
+            let grey = scene.add(Material(name: "grey"))
+            scene.addInstance(of: scene.add(MeshBuilder.plane(size: SIMD2(10, 10)).mesh(name: "ground", material: grey)))
+            scene.environment.fog.density = 0
+            scene.environment.clouds.coverage = 0
+            scene.distantLights = [DistantLight(position: SIMD3(offset, 30 + 0.6 * offset, -1000), color: SIMD3(1, 1, 1),
+                                                intensity: 1000, size: 0.1, flickerSeed: 0.5)]
+            for _ in 0..<2 { try renderer.render(scene: scene, camera: camera, to: target) }
+            renderer.waitUntilIdle()
+            let pano = try readRGBA16Float(renderer.resources.texture(.distantLightsPanorama), context: context)
+            var e = 0.0
+            for (i, p) in pano.enumerated() where p.y > 0 {
+                let row = i / size.x
+                let theta = (Double(row) + 0.5) / Double(size.y) * Double.pi
+                e += Double(p.y) * (2 * Double.pi / Double(size.x)) * (Double.pi / Double(size.y)) * sin(theta)
+            }
+            energies.append(e)
+        }
+        print("panorama energy per quarter-texel step: \(energies)")
+        let mean = energies.reduce(0, +) / Double(energies.count)
+        XCTAssertGreaterThan(mean, 0)
+        for e in energies { XCTAssertEqual(e, mean, accuracy: mean * 0.01, "panorama energy depends on the sub-texel position") }
+    }
+
     // MARK: Finding 11: cloud step count
 
     /// maxSteps below 12 used to hand `clamp(x, 12, maxSteps)` a lower bound above its upper bound.
