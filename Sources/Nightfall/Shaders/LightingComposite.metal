@@ -9,6 +9,8 @@
 // where AO = material occlusion (giDiffuse.rgb already carries the ray-traced
 // occlusion, so giDiffuse.a is not multiplied in again) and the reflection
 // fallback for zero confidence is the GI term (a rough ambient specular).
+// reflections.rgb is straight (not premultiplied by reflections.a; see
+// Reflection.metal), so the lerp applies the confidence exactly once.
 // SkinPass recomputes the diffuse part with the same formula (Skin.metal).
 
 #include "GBuffer.h"

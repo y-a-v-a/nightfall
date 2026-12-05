@@ -101,6 +101,9 @@ public final class TexturePair {
     /// Set by `FrameResources.discardHistory`: `current` was not written this
     /// frame, so it must not become valid history at the swap.
     var discarded = false
+    /// Set by `FrameResources.markHistoryWritten`. For pairs registered with
+    /// `explicitWrites`, only a frame that set it makes the history valid.
+    var written = false
 
     init(current: MTLTexture, previous: MTLTexture) {
         self.current = current
@@ -151,6 +154,8 @@ public final class FrameResources {
         var currentKey: TextureKey
         var previousKey: TextureKey?   // nil for ping-pong pairs
         var autoSwap: Bool
+        /// History becomes valid only in frames that call `markHistoryWritten`.
+        var explicitWrites = false
     }
 
     private struct BufferEntry {
@@ -202,7 +207,8 @@ public final class FrameResources {
             textures[key] = TextureEntry(spec: entry.spec, texture: try makeTexture(key, entry.spec))
         }
         for (key, entry) in pairs where affected(entry.spec) {
-            pairs[key] = try makePair(entry.spec, currentKey: entry.currentKey, previousKey: entry.previousKey, autoSwap: entry.autoSwap)
+            pairs[key] = try makePair(entry.spec, currentKey: entry.currentKey, previousKey: entry.previousKey, autoSwap: entry.autoSwap,
+                                      explicitWrites: entry.explicitWrites)
         }
         if capacityChanged { previousRenderSize = render }
         mipViews.removeAll()
@@ -279,12 +285,21 @@ public final class FrameResources {
     /// last frame's contents. The renderer swaps all history pairs at the end of
     /// every frame. Check `isHistoryValid(key)` (or the frame's
     /// `historyInvalid` flag) before trusting `history`.
-    public func registerHistory(_ key: TextureKey, history: TextureKey, _ spec: TextureSpec) throws {
-        if let existing = pairs[key], existing.spec == spec, existing.previousKey == history { return }
+    ///
+    /// By default every swap makes the history valid unless the producer
+    /// called `discardHistory` that frame. With `explicitWrites`, validity is
+    /// opt-in instead: only a frame in which the producer called
+    /// `markHistoryWritten(key)` makes it valid, so a code path that forgets
+    /// to write the pair can never leave stale contents marked valid.
+    public func registerHistory(_ key: TextureKey, history: TextureKey, _ spec: TextureSpec, explicitWrites: Bool = false) throws {
+        if let existing = pairs[key], existing.spec == spec, existing.previousKey == history {
+            pairs[key]?.explicitWrites = explicitWrites
+            return
+        }
         guard textures[key] == nil && textures[history] == nil else {
             throw NightfallError.invalidResource("history keys '\(key)'/'\(history)' clash with plain textures")
         }
-        pairs[key] = try makePair(spec, currentKey: key, previousKey: history, autoSwap: true)
+        pairs[key] = try makePair(spec, currentKey: key, previousKey: history, autoSwap: true, explicitWrites: explicitWrites)
         pairAliases[history] = key
         dropMipViews()
     }
@@ -425,13 +440,31 @@ public final class FrameResources {
     // MARK: Frame lifecycle
 
     /// Swaps every history pair and marks its history valid, except pairs
-    /// discarded this frame (`discardHistory`).
+    /// discarded this frame (`discardHistory`) and `explicitWrites` pairs
+    /// not marked written this frame (`markHistoryWritten`).
     public func swapHistory() {
         for entry in pairs.values where entry.autoSwap {
             entry.pair.swap()
-            entry.pair.isHistoryValid = !entry.pair.discarded
+            entry.pair.isHistoryValid = !entry.pair.discarded && (!entry.explicitWrites || entry.pair.written)
             entry.pair.discarded = false
+            entry.pair.written = false
         }
+    }
+
+    /// Says that the producer of history pair `key` wrote all of it this frame
+    /// (needed for pairs registered with `explicitWrites`; harmless for the
+    /// others). Unknown keys are ignored.
+    public func markHistoryWritten(_ key: TextureKey) {
+        guard let entry = pairs[key] ?? pairAliases[key].flatMap({ pairs[$0] }) else { return }
+        entry.pair.written = true
+    }
+
+    /// Marks one history pair invalid now (its producer changed how it lays
+    /// out the pair, e.g. a different trace grid in the same textures). Unlike
+    /// `discardHistory` this frame's write still becomes valid history.
+    public func invalidateHistory(_ key: TextureKey) {
+        guard let entry = pairs[key] ?? pairAliases[key].flatMap({ pairs[$0] }) else { return }
+        entry.pair.isHistoryValid = false
     }
 
     /// Says that the producer of history pair `key` did not write it this
@@ -552,10 +585,12 @@ public final class FrameResources {
 
     private func dropMipViews() { mipViews.removeAll() }
 
-    private func makePair(_ spec: TextureSpec, currentKey: TextureKey, previousKey: TextureKey?, autoSwap: Bool) throws -> PairEntry {
+    private func makePair(_ spec: TextureSpec, currentKey: TextureKey, previousKey: TextureKey?, autoSwap: Bool,
+                          explicitWrites: Bool = false) throws -> PairEntry {
         let a = try makeTexture(TextureKey("\(currentKey).A"), spec)
         let b = try makeTexture(TextureKey("\(currentKey).B"), spec)
-        return PairEntry(spec: spec, pair: TexturePair(current: a, previous: b), currentKey: currentKey, previousKey: previousKey, autoSwap: autoSwap)
+        return PairEntry(spec: spec, pair: TexturePair(current: a, previous: b), currentKey: currentKey, previousKey: previousKey,
+                         autoSwap: autoSwap, explicitWrites: explicitWrites)
     }
 
     private func makeTexture(_ key: TextureKey, _ spec: TextureSpec) throws -> MTLTexture {

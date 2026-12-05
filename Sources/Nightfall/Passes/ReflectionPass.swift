@@ -40,6 +40,11 @@ public final class ReflectionPass: RenderPass {
     private let debugRaw: ComputeKernel
     private let blueNoise: MTLTexture
     private var scale = 1
+    /// The trace block size the histories were written with (see `resize`).
+    private var historyScale: Int?
+    /// The history pairs, registered with `explicitWrites`: valid only after a
+    /// frame that wrote them (the raw path without the denoiser does not).
+    static let historyKeys: [TextureKey] = ["refl.guide", "refl.accum", "refl.meta"]
 
     /// Fixed tuning (metres, nits, frames, trace pixels).
     static let maxDistance: Float = 400
@@ -70,9 +75,15 @@ public final class ReflectionPass: RenderPass {
         let size = TextureSize.render(1 / Float(scale))
         try resources.register("refl.raw", TextureSpec(.rgba16Float, size))
         try resources.register("refl.filtered", TextureSpec(.rgba16Float, size))
-        try resources.registerHistory("refl.guide", history: "refl.guidePrev", TextureSpec(.rgba16Float, size))
-        try resources.registerHistory("refl.accum", history: "refl.accumPrev", TextureSpec(.rgba16Float, size))
-        try resources.registerHistory("refl.meta", history: "refl.metaPrev", TextureSpec(.rg16Float, size))
+        try resources.registerHistory("refl.guide", history: "refl.guidePrev", TextureSpec(.rgba16Float, size), explicitWrites: true)
+        try resources.registerHistory("refl.accum", history: "refl.accumPrev", TextureSpec(.rgba16Float, size), explicitWrites: true)
+        try resources.registerHistory("refl.meta", history: "refl.metaPrev", TextureSpec(.rg16Float, size), explicitWrites: true)
+        // Another block size means another trace grid (the textures are
+        // recreated at the new size too; this keeps it right if they were not).
+        if let old = historyScale, old != scale {
+            for key in Self.historyKeys { resources.invalidateHistory(key) }
+        }
+        historyScale = scale
         // DiffuseGIPass normally registers these; registering again is harmless
         // and keeps this pass usable on its own.
         try IrradianceCache.register(resources)
@@ -133,6 +144,7 @@ public final class ReflectionPass: RenderPass {
             enc.setBuffer(r.buffer(.rtCacheVisibility), offset: 0, index: NFBufferIndex.pass + 3)
             enc.setBuffer(lighting ?? r.buffer(.rtCacheParams), offset: 0, index: NFBufferIndex.pass + 4)
         }
+        r.markHistoryWritten("refl.guide")
 
         let target = r.texture(.reflections)
         if !denoise {
@@ -149,6 +161,8 @@ public final class ReflectionPass: RenderPass {
                              r.texture("refl.metaPrev"), r.texture(.velocity), accum, r.texture("refl.meta")], startingAt: 0)
             enc.setValue(params, index: NFBufferIndex.pass)
         }
+        r.markHistoryWritten("refl.accum")
+        r.markHistoryWritten("refl.meta")
         var result = accum
         if debugMode != .temporal {
             let filtered = r.texture("refl.filtered")
@@ -167,7 +181,7 @@ public final class ReflectionPass: RenderPass {
     }
 
     public func writeNeutral(frame: FrameContext) throws {
-        for key: TextureKey in ["refl.guide", "refl.accum", "refl.meta"] { frame.resources.discardHistory(key) }
+        for key in Self.historyKeys { frame.resources.discardHistory(key) }
         let target = frame.texture(.reflections)
         try neutral.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y) { enc in
             enc.setTexture(target, index: 0)

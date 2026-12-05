@@ -32,7 +32,8 @@ typedef struct RTCacheProbe {
     simd_float4 shR;        // radiance, L1 SH (Y00, x, y, z order), red
     simd_float4 shG;
     simd_float4 shB;
-    simd_int4 coord;        // xyz = world probe coordinate; w: bits 0-3 RT_PROBE_*, bit 4 RT_PROBE_FAR_BIT, bits 8+ update count
+    simd_int4 coord;        // xyz = world probe coordinate; w: bits 0-3 RT_PROBE_*, bit 4 RT_PROBE_FAR_BIT,
+                            // bits 8-15 update count, bits 16-23 light epoch of the last update (RTCacheUpdate.count.w)
 } RTCacheProbe;
 
 typedef struct RTCacheParams {
@@ -47,9 +48,16 @@ typedef struct RTCacheParams {
 typedef struct RTCacheUpdate {
     simd_uint4 period;      // per cascade
     simd_uint4 phase;
-    simd_uint4 count;
+    simd_uint4 count;       // xyz per cascade; w = RT_CACHE_EPOCH_MASK bits: light epoch, plus RT_CACHE_NO_IDLE
     simd_uint4 firstGroup;  // first probe (SIMD group) index of each cascade (x = 0)
 } RTCacheUpdate;
+
+// RTCacheUpdate.count.w. The light epoch counts lighting changes (mod 256).
+// A far-from-surfaces probe last updated in an older epoch is refreshed on its
+// next turn instead of idling; RT_CACHE_NO_IDLE refreshes far probes on every
+// turn (cold start, light-change boost).
+#define RT_CACHE_EPOCH_MASK 0xFFu
+#define RT_CACHE_NO_IDLE 0x100u
 
 // MARK: - Pass parameters
 
