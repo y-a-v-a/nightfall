@@ -20,7 +20,15 @@
 //
 // Output `reflections`: rgb = incoming specular radiance (pre-integrated over
 // the GGX lobe; the composite multiplies by the split-sum BRDF), a = confidence.
-// Confidence 0 means "no answer here": the composite then falls back to GI.
+// Confidence 0 means "no answer here": the composite then falls back to GI
+// (rgb * a + GI * (1 - a)). rgb is NOT multiplied by the confidence.
+//
+// Inside the pass (refl.accum, refl.filtered) rgb IS premultiplied by the
+// confidence: a "no answer" sample is (0, conf 0) and blends in as such, so
+// temporal, spatial and upsample weights all act on premultiplied values and
+// the result is the confidence-weighted mean. refl_upsample divides it out
+// once at the end. (Blending premultiplied rgb but reading it as straight
+// colour applied the confidence twice: conf^2 * L.)
 //
 // Raw texture alpha: >= 0 hit distance (m), -1 no answer, -2 not traced this frame.
 //
@@ -280,14 +288,16 @@ kernel void refl_temporal(texture2d<float> raw [[texture(0)]],
     float3 sigma = n > 0.0f ? sqrt(max(m2 / n - mean * mean, 0.0f)) : 0.0f;
     float hd = c.a >= 0.0f ? min(c.a, 200.0f) : (hdN > 0.0f ? hdSum / hdN : 0.0f);
 
-    // This frame's sample. Not traced: the neighbourhood mean stands in, at half weight.
+    // This frame's sample, premultiplied by its confidence (see the top of the
+    // file): a traced ray is (L, 1) or "no answer" (0, 0). Not traced: the
+    // mean of the answered neighbours times the share that answered, at half weight.
     bool traced = c.a != REFL_NOT_TRACED;
-    float3 sample = c.rgb;
     float sampleConf = c.a >= 0.0f ? 1.0f : 0.0f;
+    float3 sample = c.rgb * sampleConf;
     float sampleWeight = 1.0f;
     if (!traced) {
-        sample = rt_ycocg_to_rgb(mean);
         sampleConf = considered > 0.0f ? answered / considered : 0.0f;
+        sample = rt_ycocg_to_rgb(mean) * sampleConf;
         sampleWeight = n > 0.0f ? 0.5f : 0.0f;
     }
 
@@ -337,13 +347,18 @@ kernel void refl_temporal(texture2d<float> raw [[texture(0)]],
     float speed = length(velocity.read(p).xy * frame.renderSize);   // render px per frame
     maxLen = max(4.0f, maxLen / (1.0f + 0.25f * speed));
     float len = haveHistory ? min(meta.x + sampleWeight, maxLen) : max(sampleWeight, 1.0f);
-    if (haveHistory && n >= 3.0f) {
+    // The history's colour without its confidence: what the neighbourhood
+    // statistics (answered samples only) compare against.
+    float histConf = hist.a;
+    float3 histColor = histConf > 1e-3f ? hist.rgb / histConf : float3(0.0f);
+    if (haveHistory && n >= 3.0f && histConf > 1e-3f) {
         // Ghosting guard: history may not stray far from what this frame sees nearby.
         float k = mix(1.25f, 2.0f, saturate(roughness * 2.0f));
-        float3 h = rt_rgb_to_ycocg(hist.rgb);
+        float3 h = rt_rgb_to_ycocg(histColor);
         float3 hc = clamp(h, mean - k * sigma - 1e-4f, mean + k * sigma + 1e-4f);
         float moved = length(hc - h) / max(mean.x + k * sigma.x, 1e-4f);
-        hist.rgb = rt_ycocg_to_rgb(hc);
+        histColor = rt_ycocg_to_rgb(hc);
+        hist.rgb = histColor * histConf;
         // A big clamp restarts the history (4 frames), but only on near-mirrors, where the
         // reprojection is exact and a big clamp means the reflected image really changed.
         // On glossy surfaces the clamp alone guards against ghosting. There, with one ray
@@ -357,7 +372,7 @@ kernel void refl_temporal(texture2d<float> raw [[texture(0)]],
     // energy from tiny bright emitters; keeps them from sparkling.
     if (roughness > 0.1f && traced && othersN >= 3.0f) {
         float ref = othersL / othersN;
-        if (haveHistory) ref = max(ref, nf_luminance(hist.rgb));
+        if (haveHistory) ref = max(ref, nf_luminance(histColor));
         float limit = ref * 4.0f + 0.01f;
         sample = rt_clamp_luminance(sample, limit);
     }
@@ -430,6 +445,15 @@ kernel void refl_spatial(texture2d<float> accum [[texture(0)]],
 
 // MARK: - Upsample and fallbacks
 
+// Premultiplied (rgb * confidence, confidence) -> the output's straight rgb
+// and confidence. Under 1e-3 confidence the colour is dropped (it would be
+// weighted by that confidence in the composite anyway).
+static float4 refl_unpremultiply(float4 c) {
+    float conf = saturate(c.a);
+    float3 rgb = c.a > 1e-3f ? rt_sanitize(c.rgb) / c.a : float3(0.0f);
+    return float4(rgb, conf);
+}
+
 kernel void refl_upsample(texture2d<float> filtered [[texture(0)]],
                           texture2d<float> guide [[texture(1)]],
                           depth2d<float, access::read> depth [[texture(2)]],
@@ -443,8 +467,7 @@ kernel void refl_upsample(texture2d<float> filtered [[texture(0)]],
     float d = depth.read(gid);
     if (d <= 0.0f) { outRefl.write(float4(0.0f), gid); return; }
     if (all(params.scale == 1u)) {
-        float4 c = filtered.read(gid);
-        outRefl.write(float4(rt_sanitize(c.rgb), saturate(c.a)), gid);
+        outRefl.write(refl_unpremultiply(filtered.read(gid)), gid);
         return;
     }
     float lin = nf_linear_depth(d, frame);
@@ -484,7 +507,7 @@ kernel void refl_upsample(texture2d<float> filtered [[texture(0)]],
         }
     }
     float4 result = wsum > 1e-4f ? sum / wsum : best;
-    outRefl.write(float4(rt_sanitize(result.rgb), saturate(result.a)), gid);
+    outRefl.write(refl_unpremultiply(result), gid);
 }
 
 // Reflections disabled: no answer anywhere (the composite uses the GI term).

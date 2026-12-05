@@ -517,4 +517,22 @@ final class RayTracingReviewFixTests: XCTestCase {
             XCTAssertEqual(img[8][qx * 2 + 1].x, Float(qx), accuracy: 1e-3, "trace pixel \(qx)")
         }
     }
+
+    // MARK: - Reflection confidence
+
+    /// Inside ReflectionPass rgb is premultiplied by the confidence; the
+    /// output `reflections` holds straight rgb, so the composite's
+    /// lerp(GI, rgb, a) applies the confidence once (it used to be conf^2 * L).
+    func testReflectionOutputIsNotPremultiplied() throws {
+        let img = try reflectionUpsample(offset: SIMD2(0, 0)) { _, _ in SIMD4(0.3, 0.15, 0.6, 0.5) }
+        for p in [img[5][5], img[8][9], img[15][15]] {
+            XCTAssertEqual(p.w, 0.5, accuracy: 1e-4)
+            XCTAssertEqual(p.x, 0.6, accuracy: 1e-4)
+            XCTAssertEqual(p.y, 0.3, accuracy: 1e-4)
+            XCTAssertEqual(p.z, 1.2, accuracy: 1e-4)
+        }
+        // No confidence: no colour (and no division by zero).
+        let none = try reflectionUpsample(offset: SIMD2(0, 0)) { _, _ in SIMD4(0, 0, 0, 0) }
+        XCTAssertEqual(none[7][7], SIMD4<Float>(0, 0, 0, 0))
+    }
 }
