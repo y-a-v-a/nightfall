@@ -525,6 +525,53 @@ final class AtmosphereReviewFixTests: XCTestCase {
         XCTAssertEqual(cloudyBelow / clearBelow, 1, accuracy: 0.05, "lights under the deck are dimmed by cloud behind them")
     }
 
+    // MARK: Finding 12: work done once
+
+    /// The fog volume and the panorama are cleared once when the fog or the lights go off, and must still be
+    /// neutral (and come back) after toggling: off, on, off again.
+    func testNeutralFogAndPanoramaSurviveToggling() throws {
+        let context = try RenderContext()
+        var settings = RenderSettings.high
+        settings.dynamicResolution.enabled = false
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let scene = cityScene()
+        let camera = Camera.lookingAt(eye: SIMD3(0, 30, 0), target: SIMD3(0, 0, -1500))
+        let target = try ImageExport.makeTarget(context: context, width: 160, height: 90)
+        func panoramaSum() throws -> Float {
+            try readRGBA16Float(renderer.resources.texture(.distantLightsPanorama), context: context).reduce(0) { $0 + $1.y }
+        }
+        func fogVolumeIsNeutral() throws -> Bool {
+            let t = renderer.resources.texture(.fogVolume)
+            let n = t.width * t.height * t.depth
+            let buffer = try context.makeBuffer(length: n * 8, label: "fog readback")
+            let cb = try context.makeCommandBuffer(label: "fog readback")
+            let blit = try XCTUnwrap(cb.makeBlitCommandEncoder())
+            blit.copy(from: t, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                      sourceSize: MTLSize(width: t.width, height: t.height, depth: t.depth), to: buffer, destinationOffset: 0,
+                      destinationBytesPerRow: t.width * 8, destinationBytesPerImage: t.width * t.height * 8)
+            blit.endEncoding()
+            cb.commit()
+            cb.waitUntilCompleted()
+            let p = buffer.contents().bindMemory(to: Float16.self, capacity: n * 4)
+            return (0..<n).allSatisfy { p[$0 * 4] == 0 && p[$0 * 4 + 3] == 1 }
+        }
+        for round in 0..<2 {
+            renderer.settings.volumetrics.enabled = true
+            renderer.settings.distantLights.enabled = true
+            for _ in 0..<3 { try renderer.render(scene: scene, camera: camera, to: target) }
+            renderer.waitUntilIdle()
+            XCTAssertGreaterThan(try panoramaSum(), 0, "round \(round): the panorama is drawn")
+            XCTAssertFalse(try fogVolumeIsNeutral(), "round \(round): the fog is integrated")
+            renderer.settings.volumetrics.enabled = false
+            renderer.settings.distantLights.enabled = false
+            for _ in 0..<3 { try renderer.render(scene: scene, camera: camera, to: target) }
+            renderer.waitUntilIdle()
+            XCTAssertEqual(try panoramaSum(), 0, "round \(round): the panorama is empty with the lights off")
+            XCTAssertTrue(try fogVolumeIsNeutral(), "round \(round): the fog volume is neutral with the fog off")
+        }
+    }
+
     // MARK: Finding 11: cloud step count
 
     /// maxSteps below 12 used to hand `clamp(x, 12, maxSteps)` a lower bound above its upper bound.

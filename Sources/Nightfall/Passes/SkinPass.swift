@@ -53,6 +53,18 @@ public final class SkinPass: RenderPass {
                                        prewarm: [.rgba16Float])
     }
 
+    /// Whether any material of the uploaded scene is skin (a scene upload's materials never change).
+    private var skinCheckedUpload: UInt64?
+    private var skinInScene = false
+
+    private func sceneHasSkin(_ scene: SceneGPU) -> Bool {
+        if skinCheckedUpload != scene.uploadID {
+            skinCheckedUpload = scene.uploadID
+            skinInScene = scene.materials.contains { $0.shadingModel == ShadingModel.skin.rawValue }
+        }
+        return skinInScene
+    }
+
     public func resize(context: RenderContext, resources: FrameResources) throws {
         try resources.register(Self.widthKey, TextureSpec(.r16Float))
         try resources.register(Self.blurKey, TextureSpec(.rgba16Float))
@@ -60,8 +72,10 @@ public final class SkinPass: RenderPass {
 
     public func execute(frame: FrameContext) throws {
         let settings = frame.settings.skin
+        // Most scenes have no skin at all: skip the per-frame filter of every opaque draw.
+        guard settings.enabled, sceneHasSkin(frame.scene) else { return }
         let skinItems = frame.visibility.opaque.filter { $0.shadingModel == .skin }
-        guard settings.enabled, !skinItems.isEmpty else { return }
+        guard !skinItems.isEmpty else { return }
         let samples = max(3, settings.samples | 1)
         if samples != kernelSamples {
             kernel = Self.profileKernel(samples: samples)

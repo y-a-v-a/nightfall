@@ -57,10 +57,26 @@ enum AtmosphereModel {
     static let ozonePeak: Float = 25
     static let ozoneHalfWidth: Float = 15
 
+    /// This frame's parameters. SkyPass (twice), CloudPass, VolumetricFogPass and DistantLightsPass all ask
+    /// for them; they are built once per frame (everything they depend on is fixed for the frame) and the
+    /// others get the same block.
     static func params(frame: FrameContext) -> AtmosphereParams {
-        params(environment: frame.sceneModel.environment, cameraPosition: frame.uniforms.cameraPosition.xyz,
-               time: frame.uniforms.time, frameIndex: frame.frameIndex, settings: frame.settings)
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if let cached = cachedFrame, cached === frame { return cachedParams }
+        let p = params(environment: frame.sceneModel.environment, cameraPosition: frame.uniforms.cameraPosition.xyz,
+                       time: frame.uniforms.time, frameIndex: frame.frameIndex, settings: frame.settings)
+        cachedFrame = frame
+        cachedParams = p
+        return p
     }
+
+    private static let cacheLock = NSLock()
+    /// The frame `cachedParams` were built for (weak: a frame that is gone never matches a new one).
+    private static weak var cachedFrame: FrameContext?
+    private static var cachedParams = AtmosphereParams()
+    /// `moonMeanShade` of the last phase angle asked for (it changes over days, not frames).
+    private static var cachedShade: (phaseAngle: Float, shade: Float)?
 
     /// The sun's colour outside the atmosphere and its angular radius (radians).
     static let sunColor = SIMD3<Float>(1, 0.98, 0.95)
@@ -223,6 +239,17 @@ enum AtmosphereModel {
     /// `sky_background`, with the maria at their mean albedo of 0.85), so
     /// the drawn disc integrates to the moon's illuminance.
     static func moonMeanShade(phaseAngle: Float) -> Float {
+        shadeLock.lock()
+        defer { shadeLock.unlock() }
+        if let c = cachedShade, c.phaseAngle == phaseAngle { return c.shade }
+        let shade = computeMoonMeanShade(phaseAngle: phaseAngle)
+        cachedShade = (phaseAngle, shade)
+        return shade
+    }
+
+    private static let shadeLock = NSLock()
+
+    private static func computeMoonMeanShade(phaseAngle: Float) -> Float {
         let n = 48
         var sum: Float = 0
         var count: Float = 0

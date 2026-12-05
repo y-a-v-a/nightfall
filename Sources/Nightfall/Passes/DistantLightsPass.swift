@@ -207,6 +207,7 @@ public final class DistantLightsPass: RenderPass {
         try resources.register(Self.haloKey, TextureSpec(.rgba16Float, .output(Self.haloScale)))
         try resources.register(Self.haloTempKey, TextureSpec(.rgba16Float, .output(Self.haloScale)))
         pano = PanoramaState()
+        panoramaEmpty = false
     }
 
     private func ensureCapacity(context: RenderContext, tiles: Int, lights: Int) throws {
@@ -244,6 +245,9 @@ public final class DistantLightsPass: RenderPass {
     private var panoramaNeutralFrame = -1
     /// Frame index whose cull was encoded (`preparedParams` and the chunk lists are this frame's).
     private var culledFrame = -1
+    /// `distantLightsPanorama` is known to be empty (cleared, nothing drawn since). Reset on resize, where
+    /// the texture may be recreated.
+    private var panoramaEmpty = false
     /// Frame index of the last `clearOverride`: something undoes the `resolved` override before the next temporal
     /// resolve (DistantLightsPanoramaPass, enabled or not), so `execute` may override instead of copying back.
     private var overrideClearedFrame = -1
@@ -353,6 +357,7 @@ public final class DistantLightsPass: RenderPass {
         case .none:
             break
         case .full:
+            panoramaEmpty = false
             try drawPoints(frame, pipeline: panoramaPipeline, target: r.texture(.distantLightsPanorama), load: .clear, params: p,
                            work: panoramaWork, tileInfo: panoramaTileInfo, argsOffset: 4 * 4, label: "panorama")
             pano.valid = true
@@ -366,6 +371,7 @@ public final class DistantLightsPass: RenderPass {
             if pano.slice >= Self.panoramaSlices {
                 let blit = try frame.makeBlitEncoder("panoramaSwap")
                 blit.copy(from: build, to: r.texture(.distantLightsPanorama))
+                panoramaEmpty = false
                 blit.endEncoding()
                 pano.building = false
                 pano.builtCamera = pano.buildCamera
@@ -537,7 +543,11 @@ public final class DistantLightsPass: RenderPass {
         try clearPanorama(frame: frame)
     }
 
+    /// Clears the panorama (2048×1024 rgba16Float), once: it then stays empty until a panorama is drawn into
+    /// it again, so a frame without lights or panorama encodes nothing.
     private func clearPanorama(frame: FrameContext) throws {
+        guard !panoramaEmpty else { return }
+        panoramaEmpty = true
         let rp = MTLRenderPassDescriptor()
         rp.colorAttachments[0].texture = frame.texture(.distantLightsPanorama)
         rp.colorAttachments[0].loadAction = .clear
