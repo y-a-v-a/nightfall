@@ -293,6 +293,9 @@ kernel void fog_far_march(depth2d<float, access::read> depth [[texture(0)]],
     float fogPhaseMoon = atmo_fog_phase(a, cosMoon);
     float fogPhaseSun = atmo_fog_phase(a, cosSun);
     float pR = atmo_rayleigh_phase(cosMoon), pM = atmo_cs_phase(cosMoon, a.mieExtinction.w);
+    // The sun's air phases, as the sky-view LUT uses them (Rayleigh, Cornette-Shanks Mie).
+    bool sunOn = a.sunE.w > 0.0f;
+    float pRSun = atmo_rayleigh_phase(cosSun), pMSun = atmo_cs_phase(cosSun, a.mieExtinction.w);
     float hemiFog = atmo_hemi_phase_from_below(a.fog.w, dir.y);
     float hemiMie = atmo_hemi_phase_from_below(a.mieExtinction.w, dir.y);
     float ringFog = atmo_ring_phase(a.fog.w, dir.y);
@@ -314,7 +317,7 @@ kernel void fog_far_march(depth2d<float, access::read> depth [[texture(0)]],
         // second step (at that step's position) and reuse it on the next.
         if ((i & 1) == 0) city = atmo_city_light(cityPyramid, a, P);
         float3 S = sigmaFog * a.fogAlbedo.rgb * (a.moonGround.rgb * fogPhaseMoon + city.up * hemiFog + city.side * ringFog + ambient);
-        if (a.sunE.w > 0.0f) S += sigmaFog * a.fogAlbedo.rgb * a.sunGround.rgb * fogPhaseSun;
+        if (sunOn) S += sigmaFog * a.fogAlbedo.rgb * a.sunGround.rgb * fogPhaseSun;
         float3 ext = float3(sigmaFog);
         if (!sky) {
             // The air between the camera and distant geometry (aerial
@@ -323,6 +326,7 @@ kernel void fog_far_march(depth2d<float, access::read> depth [[texture(0)]],
             float3 sR = m.scatterR * 0.001f, sM = m.scatterM * 0.001f;
             S += a.moonGround.rgb * (sR * pR + sM * pM) + city.up * (sR * 0.5f + sM * hemiMie)
                + city.side * (sR * atmo_ring_phase_rayleigh(dir.y) + sM * ringMie) + (sR + sM) * ambient;
+            if (sunOn) S += a.sunGround.rgb * (sR * pRSun + sM * pMSun);
             ext += m.extinction * 0.001f;
         }
         ext = max(ext, float3(1e-9f));

@@ -101,11 +101,35 @@ public final class ForwardReflectionsPass: RenderPass {
         ripples = try WaterRipples(context: context)
     }
 
-    /// Whether this pass has work this frame. Water and glass read its output only then.
+    /// Whether this pass has work this frame (if it is enabled). Consumers must not use this to decide
+    /// whether to read its outputs: use `ranThisFrame` / `wroteMirrorMask`, which the pass publishes itself
+    /// (it may be disabled, or missing from the pass list).
     static func isActive(_ frame: FrameContext) -> Bool {
         let water = frame.settings.water.enabled && frame.scene.waterSurfaceCount > 0
         let glass = frame.settings.transparents.enabled && !frame.visibility.transparent.isEmpty
         return water || glass
+    }
+
+    /// Per-frame flags, published as external entries in the frame resources (never registered): set to
+    /// `fw.front` by `execute` when it wrote this frame's outputs, cleared by `writeNeutral` and when idle.
+    /// Read only after this pass ran in the frame (WaterPass, TransparentPass, DistantLightsPass.execute).
+    static let ranMarker: TextureKey = "fw.ranThisFrame"
+    static let mirrorMarker: TextureKey = "fw.mirrorMaskThisFrame"
+
+    /// Whether `fw.front`, `fw.frontDepth`, `fw.reflAccum` and `fw.reflGuide` hold this frame's surfaces.
+    static func ranThisFrame(_ frame: FrameContext) -> Bool {
+        frame.resources.textureIfPresent(ranMarker) != nil
+    }
+
+    /// Whether `mirrorMask` and `fw.mirrorRaw` hold this frame's mask.
+    static func wroteMirrorMask(_ frame: FrameContext) -> Bool {
+        frame.resources.textureIfPresent(mirrorMarker) != nil
+    }
+
+    private static func publish(_ frame: FrameContext, ran: Bool, mirrors: Bool) {
+        let r = frame.resources
+        r.setExternal(ranMarker, ran ? r.textureIfPresent(frontKey) : nil)
+        r.setExternal(mirrorMarker, mirrors ? r.textureIfPresent(.mirrorMask) : nil)
     }
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
@@ -127,22 +151,29 @@ public final class ForwardReflectionsPass: RenderPass {
 
     public func execute(frame: FrameContext) throws {
         guard Self.isActive(frame) else { try writeNeutral(frame: frame); return }
+        // Unpublished until everything is written (a throw leaves the outputs marked stale).
+        Self.publish(frame, ran: false, mirrors: false)
         if Self.hasWater(frame) { try ripples.update(frame: frame) }
         try drawFront(frame: frame)
         try traceAndAccumulate(frame: frame)
         try writeMirrorMask(frame: frame)
+        Self.publish(frame, ran: true, mirrors: Self.hasMirrorMask(frame))
     }
 
-    /// Nothing reads this pass's output while it is idle; its history goes stale.
-    /// The water still needs its ripples.
+    /// Idle or disabled: the outputs hold an older frame's surfaces, and the pass says so
+    /// (`ranThisFrame` and `wroteMirrorMask` are false), so water, glass and the city lights do not
+    /// read them; its histories are dropped. The water still needs its ripples.
     public func writeNeutral(frame: FrameContext) throws {
+        Self.publish(frame, ran: false, mirrors: false)
         frame.resources.discardHistory(Self.accumKey)
         frame.resources.discardHistory(Self.countKey)
         frame.resources.discardHistory(.mirrorMask)
         if Self.hasWater(frame) { try ripples.update(frame: frame) }
     }
 
-    /// Whether this frame's `mirrorMask` and `fw.mirrorRaw` were written (otherwise they are stale).
+    /// Whether this frame's `mirrorMask` and `fw.mirrorRaw` will be written when the pass runs. A
+    /// prediction for work scheduled before the pass (the city lights' mirror cull); readers of the
+    /// mask itself use `wroteMirrorMask`.
     static func hasMirrorMask(_ frame: FrameContext) -> Bool {
         isActive(frame) && !frame.visibility.planarMirrors.isEmpty
     }

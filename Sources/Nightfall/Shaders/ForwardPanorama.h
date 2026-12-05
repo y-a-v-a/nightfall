@@ -69,9 +69,10 @@ inline float fw_pixel_angle(constant NFFrameUniforms& frame) {
 // A panorama texel is ~0.18 degrees: 4-5 screen pixels at 2560 x 1440 with a normal lens, 40
 // with a 200 mm lens. Filtered (fw_distant_light_panorama), each light becomes a soft disc
 // that wide, which reads as a grey veil or a trail of blurred dots, not as a reflection.
-// Here each light is rebuilt as a point. The splat spread it over ~3x3 texels; the texel that
-// is the brightest of its 3x3 block owns it. Its energy is the sum of that block (so energy
-// is kept) and its position the block's brightness-weighted centre (sub-texel accurate).
+// Here each light is rebuilt as a point. The splat spread it over 3x3 texels (up to 4x4 near a
+// texel corner, the outer texels holding ~2.5 %); the texel that is the brightest of its 3x3
+// block owns it. Its energy is the sum of that block (so energy is kept, to ~2.5 % near a
+// corner) and its position the block's brightness-weighted centre (sub-texel accurate).
 // It is drawn as a Gaussian 0.7 pixel wide, like the lights seen directly. Two lights in
 // neighbouring texels merge into one.
 // Only used with long lenses (a texel over 6-12 pixels). The panorama keeps at most 2 lights

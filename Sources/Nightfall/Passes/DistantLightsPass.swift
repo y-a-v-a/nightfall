@@ -207,6 +207,7 @@ public final class DistantLightsPass: RenderPass {
         try resources.register(Self.haloKey, TextureSpec(.rgba16Float, .output(Self.haloScale)))
         try resources.register(Self.haloTempKey, TextureSpec(.rgba16Float, .output(Self.haloScale)))
         pano = PanoramaState()
+        panoramaEmpty = false
     }
 
     private func ensureCapacity(context: RenderContext, tiles: Int, lights: Int) throws {
@@ -236,14 +237,25 @@ public final class DistantLightsPass: RenderPass {
                                             options: .storageModePrivate)
     }
 
-    /// Frame index whose cull and panorama are done (by `DistantLightsPanoramaPass` or by `execute`).
+    /// Frame index whose cull (and panorama, when it is on) is done, by `DistantLightsPanoramaPass` or by `execute`.
     private var preparedFrame = -1
-    /// Whether this frame's `prepare` ran before the temporal resolve.
-    private var preparedEarly = false
+    /// Frame index in which the panorama was made neutral (`DistantLightsPanoramaPass` disabled, or no lights):
+    /// the cull still runs in that frame, without the panorama. Kept apart from `preparedFrame`, which once
+    /// made `execute` skip the cull and draw last frame's chunk lists.
+    private var panoramaNeutralFrame = -1
+    /// Frame index whose cull was encoded (`preparedParams` and the chunk lists are this frame's).
+    private var culledFrame = -1
+    /// `distantLightsPanorama` is known to be empty (cleared, nothing drawn since). Reset on resize, where
+    /// the texture may be recreated.
+    private var panoramaEmpty = false
+    /// Frame index of the last `clearOverride`: something undoes the `resolved` override before the next temporal
+    /// resolve (DistantLightsPanoramaPass, enabled or not), so `execute` may override instead of copying back.
+    private var overrideClearedFrame = -1
     private var preparedParams = DLParams()
 
     /// Points `resolved` back at the temporal pass's own texture. Must run before the temporal resolve.
     func clearOverride(frame: FrameContext) {
+        overrideClearedFrame = frame.frameIndex
         frame.resources.setExternal(Self.aureoleForOutput, nil)
         guard resolvedOverridden else { return }
         frame.resources.setExternal(.resolved, nil)
@@ -261,14 +273,15 @@ public final class DistantLightsPass: RenderPass {
 
     /// Step 1 and 5: cull the tiles and draw (a slice of) the panorama. `DistantLightsPanoramaPass` calls this
     /// early in the frame so reflections can read `distantLightsPanorama`; `execute` calls it itself when nothing did.
-    func prepare(frame: FrameContext, early: Bool) throws {
+    func prepare(frame: FrameContext) throws {
         guard preparedFrame != frame.frameIndex else { return }
         preparedFrame = frame.frameIndex
-        preparedEarly = early
         let scene = frame.scene
         let settings = frame.settings.distantLights
         let tiles = scene.distantLightTiles.count
-        guard settings.enabled, tiles > 0 else { return try clearPanorama(frame: frame) }
+        guard settings.enabled, tiles > 0 else { return try neutralPanorama(frame: frame) }
+        // No panorama this frame when it was made neutral already (its pass is disabled) or is switched off.
+        let panoramaOn = settings.panorama && panoramaNeutralFrame != frame.frameIndex
         try ensureCapacity(context: frame.context, tiles: tiles, lights: scene.distantLightCount)
         guard let viewTileInfo, let panoramaTileInfo, let viewWork, let panoramaWork,
               let mirrorTileInfo, let mirrorWork else { return }
@@ -287,7 +300,7 @@ public final class DistantLightsPass: RenderPass {
         // Panorama schedule: nothing, the whole panorama now, or the next slice of a rebuild.
         enum PanoramaWork { case none, full, slice(Int) }
         var work = PanoramaWork.none
-        if settings.panorama {
+        if panoramaOn {
             let camera = frame.camera.position
             let key = Self.panoramaKey(frame: frame)
             let moved = simd_distance(camera, pano.builtCamera)
@@ -336,17 +349,15 @@ public final class DistantLightsPass: RenderPass {
         enc.setBuffer(mirrorTileInfo, offset: 0, index: NFBufferIndex.pass + 9)
         cull.encode(enc, width: tiles)
         enc.endEncoding()
+        culledFrame = frame.frameIndex
 
         // 5. Panorama for reflections.
-        if !settings.panorama {
-            try clearPanorama(frame: frame)
-            pano = PanoramaState()
-            return
-        }
+        guard panoramaOn else { return try neutralPanorama(frame: frame) }
         switch work {
         case .none:
             break
         case .full:
+            panoramaEmpty = false
             try drawPoints(frame, pipeline: panoramaPipeline, target: r.texture(.distantLightsPanorama), load: .clear, params: p,
                            work: panoramaWork, tileInfo: panoramaTileInfo, argsOffset: 4 * 4, label: "panorama")
             pano.valid = true
@@ -360,6 +371,7 @@ public final class DistantLightsPass: RenderPass {
             if pano.slice >= Self.panoramaSlices {
                 let blit = try frame.makeBlitEncoder("panoramaSwap")
                 blit.copy(from: build, to: r.texture(.distantLightsPanorama))
+                panoramaEmpty = false
                 blit.endEncoding()
                 pano.building = false
                 pano.builtCamera = pano.buildCamera
@@ -371,11 +383,26 @@ public final class DistantLightsPass: RenderPass {
     public func execute(frame: FrameContext) throws {
         let settings = frame.settings.distantLights
         guard settings.enabled, frame.scene.distantLightTiles.count > 0 else { return try writeNeutral(frame: frame) }
-        try prepare(frame: frame, early: false)
-        guard let viewTileInfo, let viewWork else { return }
+        try prepare(frame: frame)
+        // Draw only from this frame's cull: it also reset the indirect arguments (dl_reset), so the star
+        // count that dl_view_vertex appends to cannot carry over from an earlier frame.
+        guard culledFrame == frame.frameIndex, let viewTileInfo, let viewWork else { return }
         let r = frame.resources
         let halo = r.texture(Self.haloKey), haloTemp = r.texture(Self.haloTempKey)
-        let p = preparedParams
+        var p = preparedParams
+        // The front-most glass (fw.front, fw.frontDepth) and the mirror mask are read only when
+        // ForwardReflectionsPass wrote them this frame; otherwise they hold an older frame's surfaces
+        // (drawn with another jitter) and the lights would flicker. `prepare` may have run before that pass.
+        let glassValid = ForwardReflectionsPass.ranThisFrame(frame)
+            && r.textureIfPresent(ForwardReflectionsPass.frontKey) != nil
+            && r.textureIfPresent(ForwardReflectionsPass.frontDepthKey) != nil
+        p.counts.z = glassValid ? 1 : 0
+        let mirrorsValid = mirrors.count.x > 0 && ForwardReflectionsPass.wroteMirrorMask(frame)
+            && r.textureIfPresent(.mirrorMask) != nil
+        // The cloud layer in front of the lights (CloudPass ran earlier in the frame; neutral when idle).
+        let cloudsValid = CloudPass.isActive(frame) && r.textureIfPresent(.cloudLayer) != nil
+            && r.textureIfPresent(.cloudLayerDepth) != nil
+        p.panoSlice.z = cloudsValid ? UInt32(CloudPass.traceScale(frame.settings)) : 0
 
         // 2. Points onto `lit`, a copy of resolved (rgb = radiance added, a = aureole luminance, starting
         //    at 0). The temporal resolve normally wrote that copy in its own pass; otherwise copy it here.
@@ -390,7 +417,7 @@ public final class DistantLightsPass: RenderPass {
         }
         r.setExternal(Self.litBaseMarker, nil)
         var draws = [PointDraw(pipeline: viewPipeline, work: viewWork, tileInfo: viewTileInfo, argsOffset: 0)]
-        if mirrors.count.x > 0, let mirrorWork, let mirrorTileInfo {
+        if mirrorsValid, let mirrorWork, let mirrorTileInfo {
             draws.append(PointDraw(pipeline: mirrorPipeline, work: mirrorWork, tileInfo: mirrorTileInfo, argsOffset: 16 * 4))
         }
         try drawPoints(frame, draws: draws, target: lit, load: .load, params: p, label: "view")
@@ -426,14 +453,14 @@ public final class DistantLightsPass: RenderPass {
             enc.endEncoding()
         }
         r.setExternal(Self.aureoleForOutput, aureole ? halo : nil)
-        if preparedEarly {
+        if overrideClearedFrame == frame.frameIndex {
             let postAliasesResolved = r.textureIfPresent(.postColor) === resolved
             r.setExternal(.resolved, lit)
             if postAliasesResolved { r.setExternal(.postColor, lit) }
             resolvedOverridden = true
         } else {
-            // No DistantLightsPanoramaPass in the pass list to undo an override before the next
-            // temporal resolve: copy the lit image into `resolved` (the lights then also enter
+            // No DistantLightsPanoramaPass in the pass list (enabled or not) to undo an override before
+            // the next temporal resolve: copy the lit image into `resolved` (the lights then also enter
             // the TAA history, which the default pass list avoids). Colour only: resolved's alpha is
             // the history's sample weight, lit's is the aureole.
             try copyBack.dispatch(frame, width: lit.width, height: lit.height, label: "litCopy") { e in
@@ -486,6 +513,10 @@ public final class DistantLightsPass: RenderPass {
             }
             if draw.pipeline === viewPipeline {
                 enc.setVertexBuffer(visibilityHistory, offset: 0, index: NFBufferIndex.pass + 6)
+                // Read only when panoSlice.z != 0 (set in execute).
+                if let cloud = r.textureIfPresent(.cloudLayer), let cloudDepth = r.textureIfPresent(.cloudLayerDepth) {
+                    enc.setVertexTextures([cloud, cloudDepth], range: 7..<9)
+                }
             }
             if draw.pipeline === mirrorPipeline, let mask = r.textureIfPresent(.mirrorMask) {
                 enc.setVertexValue(mirrors, index: NFBufferIndex.pass + 6)
@@ -496,15 +527,27 @@ public final class DistantLightsPass: RenderPass {
         enc.endEncoding()
     }
 
+    /// No lights this frame: no aureole, and an empty panorama.
     public func writeNeutral(frame: FrameContext) throws {
         frame.resources.setExternal(Self.aureoleForOutput, nil)
-        guard preparedFrame != frame.frameIndex else { return }
-        preparedFrame = frame.frameIndex
+        try neutralPanorama(frame: frame)
+    }
+
+    /// No panorama this frame (lights off, panorama off, or `DistantLightsPanoramaPass` disabled): empty, and
+    /// rebuilt from scratch when it comes back. Does not touch the cull: with only the panorama pass
+    /// disabled, `execute` still culls and draws the lights.
+    func neutralPanorama(frame: FrameContext) throws {
+        guard panoramaNeutralFrame != frame.frameIndex else { return }
+        panoramaNeutralFrame = frame.frameIndex
         pano = PanoramaState()
         try clearPanorama(frame: frame)
     }
 
+    /// Clears the panorama (2048×1024 rgba16Float), once: it then stays empty until a panorama is drawn into
+    /// it again, so a frame without lights or panorama encodes nothing.
     private func clearPanorama(frame: FrameContext) throws {
+        guard !panoramaEmpty else { return }
+        panoramaEmpty = true
         let rp = MTLRenderPassDescriptor()
         rp.colorAttachments[0].texture = frame.texture(.distantLightsPanorama)
         rp.colorAttachments[0].loadAction = .clear
@@ -540,9 +583,8 @@ public final class DistantLightsPass: RenderPass {
             g: fog.anisotropy, sharpG: AtmosphereModel.fogSharpLobeG, sharpWeight: AtmosphereModel.fogSharpLobeWeight,
             albedo: simd_reduce_add(fog.albedo) / 3, cone: cone)
         p.halo = SIMD4(Float(halo.x), Float(halo.y), haloBlurSigma, aureole)
-        let glassValid = ForwardReflectionsPass.isActive(frame)
-            && frame.resources.textureIfPresent(ForwardReflectionsPass.frontKey) != nil
-        p.counts = SIMD4(UInt32(tileCount), UInt32(workCapacity), glassValid ? 1 : 0, 0)
+        // z (glass in front of the lights) is set by `execute`, after ForwardReflectionsPass has run.
+        p.counts = SIMD4(UInt32(tileCount), UInt32(workCapacity), 0, 0)
 
         // Diffraction stars (GlareModel): spike strength from the aperture and the f-number.
         let post = frame.settings.post
@@ -609,17 +651,19 @@ public final class DistantLightsPanoramaPass: RenderPass {
         guard frame.settings.distantLights.enabled, frame.scene.distantLightTiles.count > 0 else {
             return try lights.writeNeutral(frame: frame)
         }
-        try lights.prepare(frame: frame, early: true)
+        try lights.prepare(frame: frame)
     }
 
+    /// Disabled: no panorama this frame. The lights themselves still run (DistantLightsPass culls them
+    /// when it executes); the override is still undone here, before the temporal resolve.
     public func writeNeutral(frame: FrameContext) throws {
         lights.clearOverride(frame: frame)
-        try lights.writeNeutral(frame: frame)
+        try lights.neutralPanorama(frame: frame)
     }
 }
 
 /// Parameters of DistantLights.metal (`DLParams`). Every member is a 16-byte vector, so the
-/// layout matches the Metal struct exactly (320 bytes).
+/// layout matches the Metal struct exactly (19 × 16 = 304 bytes).
 struct DLParams {
     var plane0 = SIMD4<Float>(), plane1 = SIMD4<Float>(), plane2 = SIMD4<Float>()
     var plane3 = SIMD4<Float>(), plane4 = SIMD4<Float>(), plane5 = SIMD4<Float>()
@@ -692,12 +736,14 @@ enum DistantLightMath {
     }
 
     /// Weights a light centred at pixel position `centre` deposits into each pixel of its point sprite
-    /// (mirror of `dl_view_vertex` / `dl_point_fragment`): the Gaussian sampled at pixel centres,
-    /// normalised by its continuous integral. They sum to ≈ 1 for any sub-pixel position.
+    /// (mirror of `dl_finish` / `dl_point_fragment` for the view and `dl_panorama_vertex` /
+    /// `dl_panorama_fragment` for the panorama): the Gaussian integrated over each pixel's square, on a
+    /// point square of ceil(6 sigma + 1) pixels. They sum to 1 (less the 0.5 % beyond 3 sigma) for any
+    /// sub-pixel position and width.
     static func footprintWeights(centre: SIMD2<Float>, sigma: Float) -> [(pixel: SIMD2<Int>, weight: Float)] {
-        let size = (6 * sigma).rounded(.up) + 1
+        let size = (6 * sigma + 1).rounded(.up)
         let half = size * 0.5
-        let norm = 1 / (2 * Float.pi * sigma * sigma * 0.9946)
+        let s = 1 / (Float(2).squareRoot() * sigma)
         var out: [(SIMD2<Int>, Float)] = []
         let x0 = Int((centre.x - half).rounded(.down)), x1 = Int((centre.x + half).rounded(.up))
         let y0 = Int((centre.y - half).rounded(.down)), y1 = Int((centre.y + half).rounded(.up))
@@ -706,8 +752,9 @@ enum DistantLightMath {
                 let p = SIMD2(Float(x) + 0.5, Float(y) + 0.5)
                 // Pixel centres strictly inside the point square are rasterised.
                 guard abs(p.x - centre.x) < half, abs(p.y - centre.y) < half else { continue }
-                let d = p - centre
-                out.append((SIMD2(x, y), norm * exp(-simd_dot(d, d) / (2 * sigma * sigma))))
+                let e0 = (SIMD2(Float(x), Float(y)) - centre) * s, e1 = e0 + s
+                let share = 0.5 * (SIMD2(erf(e1.x), erf(e1.y)) - SIMD2(erf(e0.x), erf(e0.y)))
+                out.append((SIMD2(x, y), share.x * share.y))
             }
         }
         return out

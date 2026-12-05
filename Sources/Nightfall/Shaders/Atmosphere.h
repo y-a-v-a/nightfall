@@ -9,9 +9,13 @@
 // (atmo_city_upwelling). That is what keeps them consistent where they meet.
 //
 // Units: the planet-scale atmosphere (Rayleigh, Mie, ozone, radii) works in
-// kilometres and 1/km, because float32 cannot resolve 240 m on a 6360 km
-// radius in metres. Everything near the ground (fog, clouds, world positions)
-// works in metres and 1/m, matching the rest of the renderer.
+// kilometres and 1/km, the units of the Bruneton model it follows. The unit
+// does not change float32's precision (a 6360 km radius holds to ~0.5 m in
+// metres and in kilometres alike); what costs precision near the ground is
+// differences such as r^2 - R^2, which the LUT parametrisation takes once (rho)
+// and the near-ground code avoids by working with altitudes (atmo_altitude_km,
+// flat-earth segments). Everything near the ground (fog, clouds, world
+// positions) works in metres and 1/m, matching the rest of the renderer.
 
 #ifndef NF_ATMOSPHERE_H
 #define NF_ATMOSPHERE_H
@@ -259,13 +263,18 @@ inline float atmo_fog_extinction(constant AtmosphereParams& a, float y) {
     return atmo_height_fog(a, y) + atmo_marine_layer(a, y);
 }
 
-// Fog optical depth straight up from world y0 to y1 (y1 >= y0), closed form.
+// Fog optical depth straight up from world y0 to y1 (y1 >= y0), closed form, of
+// the clamped density atmo_height_fog describes: exponential above
+// yc = baseHeight - 4 / heightFalloff, constant (fog.x * e^4) below it.
 inline float atmo_fog_vertical_optical_depth(constant AtmosphereParams& a, float y0, float y1) {
     y1 = max(y1, y0);
     float k = max(a.fog.y, 1e-6f);
     float e0 = min(-k * (y0 - a.fog.z), 4.0f);
     float e1 = min(-k * (y1 - a.fog.z), 4.0f);
     float tau = a.fog.x / k * max(exp(e0) - exp(e1), 0.0f);
+    // The part of the segment below yc, where the density is clamped.
+    float yc = a.fog.z - 4.0f / k;
+    tau += a.fog.x * 54.598150f * max(0.0f, min(y1, yc) - y0);       // e^4
     if (a.marine.x > 0.0f) {
         float top = a.marine.y;
         tau += a.marine.x * max(0.0f, min(y1, top) - y0);

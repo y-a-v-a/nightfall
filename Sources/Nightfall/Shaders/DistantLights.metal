@@ -68,7 +68,7 @@
 // cone is tiny next to the city, so the two hardly overlap.
 //
 // Inputs:  distantLights, distantLightTiles, depth, AtmosphereParams (in the
-//          cull), mirrorMask
+//          cull), mirrorMask, cloudLayer + cloudLayerDepth (view: cloud in front of a light)
 // Outputs: sceneColor (additive), distantLightsPanorama
 
 #include "Common.h"
@@ -91,7 +91,8 @@ struct DLParams {
     float4 halo;           // xy halo target size (texels), z halo blur sigma (texels), w aureole fraction (see Fog above)
     uint4 counts;          // x tile count, y chunk capacity per list, z 1 = fw.front valid, w light capacity of the mirror list
     float4 panoCamera;     // xyz position the panorama is being built from, w = 0
-    uint4 panoSlice;       // x slice drawn this frame, y slice count (tiles with index % y == x are drawn), zw = 0
+    uint4 panoSlice;       // x slice drawn this frame, y slice count (tiles with index % y == x are drawn),
+                           // z render pixels per cloudLayer texel (view: 0 = no cloud layer to dim the lights by), w = 0
     float4 star;           // x spike strength k (green, see GlareModel.spikeCoefficient), y lines (spikes / 2),
                            // z rotation (rad), w shortest star drawn (px; 0 = no stars)
     float4 starColor;      // rgb k per channel / k green (red spreads furthest), w longest spike (px)
@@ -228,6 +229,24 @@ static float3 dl_unpack_unorm10(uint w) {
     return float3(float(w & 1023u), float((w >> 10) & 1023u), float((w >> 20) & 1023u)) * (1.0f / 1023.0f);
 }
 
+// Mean transmittance of the cloud deck (CloudPass's slab, Environment.clouds) along the segment
+// from -> to, for the panorama and the mirrors, whose directions the screen-space cloud layer does
+// not cover: a fraction `coverage` of the lines of sight through the slab meet cloud, at about half
+// the dense extinction (Cloud.metal: 0.12 /m x density) on average over the slab. Flat slab (the
+// curvature offset is ignored). 1 when the segment does not reach the slab, which is the usual case
+// of a camera and lights below the deck.
+static float dl_cloud_mean_transmittance(constant AtmosphereParams& a, float3 from, float3 to) {
+    if (a.clouds.x <= 0.0f || a.clouds.w <= 0.0f) return 1.0f;
+    float base = a.clouds.y, top = a.clouds.y + a.clouds.z;
+    float lo = min(from.y, to.y), hi = max(from.y, to.y);
+    float crossed = min(hi, top) - max(lo, base);          // vertical extent inside the slab
+    if (crossed <= 0.0f) return 1.0f;
+    float len = length(to - from);
+    float rise = hi - lo;
+    float path = rise > 1e-3f * len ? crossed * len / rise : len;
+    return 1.0f - saturate(a.clouds.x) * (1.0f - exp(-0.06f * a.clouds.w * path));
+}
+
 // tileInfo[i] = (lights to draw incl. the partial one, weight of the last one, energy boost,
 //                view: 0, panorama: transmittance to the tile packed by dl_pack_unorm10).
 kernel void dl_cull_tiles(constant DLParams& p [[buffer(NFBufferIndexPass)]],
@@ -271,7 +290,7 @@ kernel void dl_cull_tiles(constant DLParams& p [[buffer(NFBufferIndexPass)]],
         float mDistance = max(length(centre - mc), range.x);
         float keep = dl_tile_keep(tile, mc, mDistance, p.thinning.w, mirrorPerUnit, p.thinning.x, p.thinning.y);
         uint count = uint(ceil(keep));
-        float3 t = atmo_view_transmittance(atmo, mc, centre);
+        float3 t = atmo_view_transmittance(atmo, mc, centre) * dl_cloud_mean_transmittance(atmo, mc, centre);
         mirrorTileInfo[m * p.counts.x + tid] = float4(float(count), keep - float(count - 1u), n / keep,
                                                       as_type<float>(dl_pack_unorm10(t)));
         dl_emit_lights(args, DL_ARG_MIRROR, DL_STAT_MIRROR, mirrorWork, p.counts.w, tid | (m << 24), count);
@@ -290,7 +309,7 @@ kernel void dl_cull_tiles(constant DLParams& p [[buffer(NFBufferIndexPass)]],
             uint count = uint(ceil(keep));
             // Fog and air between the camera and the tile centre (the same medium the fog pass
             // integrates); it hardly changes across a 250 m tile, so it is worked out once here.
-            float3 t = atmo_view_transmittance(atmo, pc, 0.5f * (lo + hi));
+            float3 t = atmo_view_transmittance(atmo, pc, 0.5f * (lo + hi)) * dl_cloud_mean_transmittance(atmo, pc, 0.5f * (lo + hi));
             panoTileInfo[tid] = float4(float(count), keep - float(count - 1u), n / keep, as_type<float>(dl_pack_unorm10(t)));
             dl_emit_chunks(args, DL_ARG_PANO, DL_STAT_PANO, panoWork, p.counts.y, tid, count);
         }
@@ -377,8 +396,7 @@ struct DLPoint {
     float4 position [[position]];
     float size [[point_size]];
     float2 centre [[flat]];          // target pixels
-    float invTwoSigma2 [[flat]];     // 1 / (2 sigma^2) (panorama)
-    float invSqrt2Sigma [[flat]];    // 1 / (sqrt(2) sigma) (view: pixel-integrated kernel)
+    float invSqrt2Sigma [[flat]];    // 1 / (sqrt(2) sigma): the pixel-integrated kernel (view and panorama)
     float3 energy [[flat]];          // illuminance (lux) x footprint normalisation
     float haloRatio [[flat]];        // luminance of the haze-scattered light / luminance of the direct light
 };
@@ -388,7 +406,6 @@ inline DLPoint dl_culled() {
     o.position = float4(2.0f, 2.0f, -1.0f, 1.0f);     // outside the clip volume
     o.size = 1.0f;
     o.centre = 0.0f;
-    o.invTwoSigma2 = 0.0f;
     o.invSqrt2Sigma = 0.0f;
     o.energy = 0.0f;
     o.haloRatio = 0.0f;
@@ -493,6 +510,8 @@ vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                               depth2d<float> depth [[texture(0)]],
                               texture2d<float> glassFront [[texture(4)]],
                               depth2d<float> glassFrontDepth [[texture(5)]],
+                              texture2d<float> cloudLayer [[texture(7)]],
+                              texture2d<float> cloudLayerDepth [[texture(8)]],
                               device atomic_uint* args [[buffer(NFBufferIndexPass + 3)]],
                               device DLStar* stars [[buffer(NFBufferIndexPass + 4)]],
                               constant NFExposure& exposure [[buffer(NFBufferIndexPass + 5)]],
@@ -542,6 +561,20 @@ vertex DLPoint dl_view_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
         uint2 q = uint2(clamp(rpx, float2(0.0f), rsize - 1.0f));
         float reflectance = glassFront.read(q).w;
         if (reflectance > 0.0f && glassFrontDepth.read(q) > lightDepth) T *= saturate(1.0f - reflectance);
+    }
+    // Cloud between the camera and the light (CloudPass's resolved, un-jittered layer: a = its
+    // transmittance up to the scene surface behind, cloudLayerDepth.x = the cloud's distance along
+    // the ray). The lights are drawn after the fog composite put the clouds over the scene, so they
+    // would sit on top of a deck in front of them: the camera above it, or lights on terrain above
+    // its base. Only cloud nearer than the light dims it.
+    if (p.panoSlice.z != 0u) {
+        float2 cvalid = nf_render_valid(1.0f / float(p.panoSlice.z), frame);
+        float2 cuv = nf_region_uv(px / size, cvalid, cloudLayer);
+        float cloudT = cloudLayer.sample(nf_linear_clamp, cuv, level(0)).a;
+        uint2 cq = uint2(clamp(px / size * cvalid, float2(0.0f), cvalid - 1.0f));
+        float cloudDist = cloudLayerDepth.read(cq).x;
+        float inFront = cloudDist > 0.0f ? saturate((d - cloudDist) / (0.05f * d)) : 0.0f;
+        T *= mix(1.0f, saturate(cloudT), inFront);
     }
     // Double exposure: the lights are drawn after the temporal resolve, which applied it to the rest.
     T *= nf_far_exposure_gain(clip.w, frame);
@@ -668,7 +701,6 @@ static DLPoint dl_finish(DLLight l, float d, float2 px, float sigma, bool coreOn
     // (pixel centres within 3 sigma + 0.5 of it).
     o.size = ceil(6.0f * sigma + 1.0f);
     o.centre = px;
-    o.invTwoSigma2 = 0.0f;
     o.invSqrt2Sigma = 0.70710678f / sigma;
     // The fragment's pixel weights sum to 1, so the energy is passed as is.
     o.energy = e;
@@ -835,18 +867,23 @@ vertex DLPoint dl_panorama_vertex(uint vid [[vertex_id]], uint iid [[instance_id
     float sigma = p.fade.w;
     DLPoint o;
     o.position = float4(nf_uv_to_ndc(px / size), 0.5f, 1.0f);
-    o.size = ceil(6.0f * sigma);
+    // The same kernel as the view (dl_finish / dl_point_fragment): the Gaussian integrated over each
+    // texel's square, on a square covering every texel within 3 sigma. The texel weights then sum to 1
+    // (to 0.5 % at the 3-sigma cut) wherever the light falls inside a texel. The panorama used to sample
+    // the Gaussian at texel centres: at this sigma (0.446 texel) that summed to 0.916 on a texel corner
+    // and 1.086 on a texel centre, so a light's energy changed by +-8.5 % each time the panorama was rebuilt.
+    o.size = ceil(6.0f * sigma + 1.0f);
     o.centre = px;
-    o.invTwoSigma2 = 0.5f / (sigma * sigma);
-    o.invSqrt2Sigma = 0.0f;
+    o.invSqrt2Sigma = 0.70710678f / sigma;
     // Divide by the texel's solid angle here: it only depends on the row.
     float omega = fw_panorama_texel_solid_angle(px.y, size);
-    o.energy = l.intensity * (l.weight * nearFade * t / (d * d)) / (2.0f * NF_PI * sigma * sigma * 0.9946f * omega);
+    o.energy = l.intensity * (l.weight * nearFade * t / (d * d)) / omega;
     return o;
 }
 
 fragment float4 dl_panorama_fragment(DLPoint in [[stage_in]]) {
-    float2 d = in.position.xy - in.centre;
-    float w = exp(-dot(d, d) * in.invTwoSigma2);
-    return float4(min(in.energy * w, float3(60000.0f)), 0.0f);
+    float2 e0 = (floor(in.position.xy) - in.centre) * in.invSqrt2Sigma;
+    float2 e1 = e0 + in.invSqrt2Sigma;
+    float2 share = 0.5f * (float2(dl_erf(e1.x), dl_erf(e1.y)) - float2(dl_erf(e0.x), dl_erf(e0.y)));
+    return float4(min(in.energy * (share.x * share.y), float3(60000.0f)), 0.0f);
 }

@@ -214,7 +214,7 @@ kernel void sky_view_lut(texture2d<float, access::write> out [[texture(0)]],
     }
     if (ground) {
         // The ray ends on the planet: the city's own light (blurred to what one
-        // LUT texel covers) plus moonlight on dark ground.
+        // LUT texel covers) plus moonlight (and sunlight) on dark ground.
         float3 p = origin + dir * tEnd;
         float3 n = normalize(p);
         float tM = tEnd * 1000.0f;
@@ -222,6 +222,10 @@ kernel void sky_view_lut(texture2d<float, access::write> out [[texture(0)]],
         float3 groundL = atmo_city_ground(cityPyramid, a, xz, tM * 0.03f) * a.cityGlow.rgb;
         float3 Tl = atmo_transmittance_soft(transmittance, a, length(p), dot(n, moon.dir));
         groundL += moon.E * Tl * saturate(dot(n, moon.dir)) * a.cityGlow.w * NF_INV_PI;
+        if (sunOn) {
+            float3 Ts = atmo_transmittance_soft(transmittance, a, length(p), dot(n, sun.dir));
+            groundL += sun.E * Ts * saturate(dot(n, sun.dir)) * a.cityGlow.w * NF_INV_PI;
+        }
         L += T * groundL;
     }
     if (!cityOn) {

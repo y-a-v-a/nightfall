@@ -15,7 +15,7 @@
 //    resolution, the half-res raymarch from `range` to the opaque surface (or
 //    to Environment.fog.maxDistance for sky pixels). Scatter rgb = in-scattered
 //    radiance (nits), scatter a = linear depth where the segment ends
-//    (negated for sky pixels);
+//    (negated for sky pixels; select it, never filter it: nf_fog_far_end_depth);
 //    transmittance rgb = transmittance of the segment (chromatic: includes the
 //    air's aerial perspective for geometry), a = grey.
 //
@@ -79,6 +79,24 @@ inline float3 nf_apply_fog(float3 color, float4 fog) {
 // nf_render_valid(0.5f, frame) (render-size textures, Common.h). Returns scatter (rgb) and grey transmittance (a);
 // `transmittance` receives the chromatic transmittance. Assumes uniform
 // extinction along the segment to scale the stored full segment.
+//
+// The segment's end depth (scatter alpha, negated for sky) is selected, not
+// filtered: across a sky/geometry edge a bilinear mix of -40 km and +1 km is
+// no depth at all. Of the four texels around uv, the shortest segment that
+// still reaches `linearDepth` is used: the stored segment is scaled down to
+// the surface assuming uniform extinction, which holds best for the segment
+// that ends nearest behind it (geometry rather than a 40 km sky segment).
+// When none reaches, the nearest texel's.
+inline float nf_fog_far_end_depth(texture2d<float> farScatter, float2 tuv, float linearDepth) {
+    float4 ends = abs(farScatter.gather(nf_fog_sampler, tuv, int2(0), component::w));   // (u0,v1) (u1,v1) (u1,v0) (u0,v0)
+    float4 reaching = select(float4(3e38f), ends, ends >= linearDepth);   // no inf: fast math
+    float shortest = min(min(reaching.x, reaching.y), min(reaching.z, reaching.w));
+    if (shortest < 1e38f) return shortest;
+    float2 size = float2(farScatter.get_width(), farScatter.get_height());
+    float2 f = fract(tuv * size - 0.5f);
+    return f.y >= 0.5f ? (f.x >= 0.5f ? ends.y : ends.x) : (f.x >= 0.5f ? ends.z : ends.w);
+}
+
 inline float4 nf_sample_fog_far(texture2d<float> farScatter, texture2d<float> farTransmittance, float2 uv, float2 farValid,
                                 float linearDepth, float range, thread float3& transmittance) {
     transmittance = float3(1.0f);
@@ -86,7 +104,7 @@ inline float4 nf_sample_fog_far(texture2d<float> farScatter, texture2d<float> fa
     float2 tuv = nf_region_uv(uv, farValid, farScatter);
     float4 s = farScatter.sample(nf_fog_sampler, tuv, level(0));
     float4 t = farTransmittance.sample(nf_fog_sampler, tuv, level(0));
-    float end = max(abs(s.a), range + 1.0f);
+    float end = max(nf_fog_far_end_depth(farScatter, tuv, linearDepth), range + 1.0f);
     float f = saturate((linearDepth - range) / (end - range));
     float3 T = clamp(t.rgb, float3(1e-4f), float3(1.0f));
     float3 Tf = pow(T, float3(f));
