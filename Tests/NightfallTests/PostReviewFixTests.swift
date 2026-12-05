@@ -546,6 +546,72 @@ final class ExposureHistogramTests: XCTestCase {
     }
 }
 
+// MARK: - Output details: dither depth, sharpening with lens effects, grain in EDR
+
+final class OutputDetailTests: XCTestCase {
+    func testDitherIsOneStepOfTheTargetEncoding() {
+        XCTAssertEqual(OutputPass.ditherLSB(for: .bgra8Unorm_srgb), 1 / 255)
+        XCTAssertEqual(OutputPass.ditherLSB(for: .rgba8Unorm), 1 / 255)
+        XCTAssertEqual(OutputPass.ditherLSB(for: .bgr10a2Unorm), 1 / 1023)
+        XCTAssertEqual(OutputPass.ditherLSB(for: .bgr10_xr_srgb), 2.003921 / 1023, accuracy: 1e-7)
+    }
+
+    /// Display-linear output row through the middle of a known image.
+    private func row(_ configure: (inout RenderSettings) -> Void, frames: Int = 2,
+                     image: @escaping (Int, Int, Int, Int) -> SIMD3<Float>) throws -> [SIMD3<Float>] {
+        let context = try PostHarness.context()
+        var settings = PostHarness.plainSettings()
+        configure(&settings)
+        let renderer = try PostHarness.renderer(context: context, settings: settings, inject: KnownImagePass(image), before: OutputPass.self)
+        let target = try ImageExport.makeTarget(context: context, width: 96, height: 54, format: .rgba16Float)
+        for _ in 0..<frames { try renderer.render(scene: PostHarness.emptyScene(), camera: PostHarness.camera(), to: target) }
+        renderer.waitUntilIdle()
+        let v = try PostHarness.readFloats(target, context: context)
+        let edr = settings.post.edr
+        return (0..<96).map { x in
+            let i = (27 * 96 + x) * 4
+            let c = SIMD3(v[i], v[i + 1], v[i + 2])
+            return edr ? c : SIMD3(PostHarness.srgbToLinear(c.x), PostHarness.srgbToLinear(c.y), PostHarness.srgbToLinear(c.z))
+        }
+    }
+
+    /// RCAS output sharpening was skipped whenever chromatic aberration or distortion was on.
+    func testSharpeningStillAppliesWithLensEffects() throws {
+        let nits = 1 / PostHarness.camera().exposure
+        // A soft edge (a 10-pixel ramp): sharpening steepens it.
+        let edge: (Int, Int, Int, Int) -> SIMD3<Float> = { x, _, _, _ in
+            SIMD3(repeating: (0.05 + 0.35 * simd_clamp(Float(x - 43) / 10, 0, 1)) * nits)
+        }
+        let soft = try row({ $0.post.chromaticAberration = 0.001; $0.upscaling.sharpness = 0 }, image: edge)
+        let sharp = try row({ $0.post.chromaticAberration = 0.001; $0.upscaling.sharpness = 1 }, image: edge)
+        let plain = try row({ $0.upscaling.sharpness = 1 }, image: edge)
+        let plainSoft = try row({ $0.upscaling.sharpness = 0 }, image: edge)
+        // The lens path sharpens the ramp about as much as the plain path does.
+        var lensChange: Float = 0, plainChange: Float = 0
+        for x in 40..<57 {
+            lensChange += abs(sharp[x].y - soft[x].y)
+            plainChange += abs(plain[x].y - plainSoft[x].y)
+        }
+        XCTAssertGreaterThan(plainChange, 0.005, "sharpening changes the ramp")
+        XCTAssertEqual(lensChange / plainChange, 1, accuracy: 0.35, "with chromatic aberration on")
+        // Flat areas are untouched.
+        XCTAssertEqual(sharp[10].y, soft[10].y, accuracy: soft[10].y * 0.01)
+    }
+
+    /// Film grain used to be skipped in EDR. It now grains the SDR range there too.
+    func testFilmGrainAlsoInEDR() throws {
+        let grey = SIMD3<Float>(repeating: 0.18 / PostHarness.camera().exposure)
+        func spread(_ grain: Float) throws -> Float {
+            let r = try row({ $0.post.edr = true; $0.post.grain = grain }) { _, _, _, _ in grey }
+            let ys = r.map { $0.y }
+            let mean = ys.reduce(0, +) / Float(ys.count)
+            return sqrt(ys.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Float(ys.count)) / mean
+        }
+        XCTAssertLessThan(try spread(0), 0.002)
+        XCTAssertGreaterThan(try spread(0.05), 0.01)
+    }
+}
+
 // MARK: - Glare: moves light, never adds or loses any
 
 final class GlareEnergyTests: XCTestCase {

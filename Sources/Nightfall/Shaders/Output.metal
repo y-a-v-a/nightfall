@@ -46,7 +46,8 @@ struct OutputParams {
     float4 sharpen;    // x RCAS sharpness (0 = off), y/z log2 range of the baked LUT, w its size
     float4 bloomKeep;  // rgb = 1 - the share the glare took per channel, w = its threshold (0 = it took from all of the image)
     uint flags;        // see OutputFlag
-    uint _pad0, _pad1, _pad2;
+    float ditherLSB;   // one step of the target's encoding (1/255 for 8-bit, 1/1023 for 10-bit unorm, …)
+    uint _pad1, _pad2;
 };
 
 enum OutputFlag : uint {
@@ -162,6 +163,13 @@ static float3 rcas(texture2d<float> src, uint2 gid, float e, float sharpness) {
     float3 r = (lobe * (n + s + w + ea) + m) / (4.0f * lobe + 1.0f);
     r = clamp(r, min(mn, m), max(mxv, m));
     return rcas_unmap(max(r, 0.0f), e);
+}
+
+// RCAS's change at the pixel nearest to `uv` (for the lens path, which samples between pixels).
+static float3 rcas_delta(texture2d<float> src, float2 uv, float e, float sharpness) {
+    int2 mx = int2(src.get_width(), src.get_height()) - 1;
+    uint2 p = uint2(clamp(int2(floor(uv * float2(src.get_width(), src.get_height()))), int2(0), mx));
+    return rcas(src, p, e, sharpness) - nf_sanitize(src.read(p).rgb);
 }
 
 static float3 heat(float t) {
@@ -280,6 +288,14 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
             c.r = postColor.sample(nf_linear_clamp, suv + dir).r;
             c.g = postColor.sample(nf_linear_clamp, suv).g;
             c.b = postColor.sample(nf_linear_clamp, suv - dir).b;
+            // Output sharpening still applies: each channel gets RCAS's change at the pixel nearest
+            // to where it was sampled (the bilinear sample keeps the sub-pixel position).
+            if (params.sharpen.x > 0.0f) {
+                c.r += rcas_delta(postColor, suv + dir, exposureValue, params.sharpen.x).r;
+                c.g += rcas_delta(postColor, suv, exposureValue, params.sharpen.x).g;
+                c.b += rcas_delta(postColor, suv - dir, exposureValue, params.sharpen.x).b;
+                c = max(c, 0.0f);
+            }
         } else {
             c = rcas(postColor, uint2(in.position.xy), exposureValue, params.sharpen.x);
         }
@@ -314,19 +330,24 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
         float nb = params.sharpen.w;
         float3 baked = bakedLUT.sample(nf_linear_clamp, saturate(v) * ((nb - 1.0f) / nb) + 0.5f / nb).rgb;
         float3 lin = baked;
+        // Film grain: clumped zero-mean noise, ∝ l(1-l) on the sRGB-encoded value so pure black and
+        // white stay clean. In EDR it grains the SDR range the same way (in sRGB encoding) and leaves
+        // what is at or above SDR white alone.
+        float grain = 0.0f;
+        if (params.film.z > 0.0f) {
+            uint seed = frame.frameIndex;
+            float2 px = in.position.xy;
+            grain = ((nf_random(nf_hash(uint3(uint2(px), seed))) - 0.5f) * 0.55f
+                   + (value_noise(px * 0.55f, seed * 3u + 1u) - 0.5f) * 0.9f) * params.film.z * 4.0f;
+        }
         if (edr) {
-            edrLinear = lin;
+            float3 l = nf_linear_to_srgb(saturate(lin));
+            float3 grained = saturate(l + grain * l * (1.0f - l));
+            edrLinear = max(lin + nf_srgb_to_linear(grained) - nf_srgb_to_linear(l), 0.0f);
         } else {
             display = saturate(baked);
-            // Film grain: clumped zero-mean noise, ∝ l(1-l) so pure black and white stay clean.
-            if (params.film.z > 0.0f) {
-                uint seed = frame.frameIndex;
-                float2 px = in.position.xy;
-                float n = (nf_random(nf_hash(uint3(uint2(px), seed))) - 0.5f) * 0.55f
-                        + (value_noise(px * 0.55f, seed * 3u + 1u) - 0.5f) * 0.9f;
-                float3 l = display;
-                display += n * params.film.z * 4.0f * l * (1.0f - l);
-            }
+            float3 l = display;
+            display += grain * l * (1.0f - l);
         }
     } else if (view == NFDebugViewAlbedo) {
         display = nf_linear_to_srgb(gAlbedo.sample(nf_point_clamp, ruv).rgb);
@@ -369,12 +390,12 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
     if (edr) return float4(nf_srgb_to_linear(saturate(display)), 1.0f);
 
     if ((params.flags & OutputFlagDither) != 0u) {
-        // Triangular dither of ±1 LSB in display space before 8-bit quantisation. In the final image the
-        // amplitude never exceeds the distance to 0 or 1, so the noise is never clipped and black stays
-        // exactly black. Debug views get plain ±1 LSB dither.
+        // Triangular dither of ±1 LSB of the target's encoding (8- or 10-bit) in display space before
+        // quantisation. In the final image the amplitude never exceeds the distance to 0 or 1, so the
+        // noise is never clipped and black stays exactly black. Debug views get plain ±1 LSB dither.
         float n1 = nf_ign(in.position.xy, frame.frameIndex);
         float n2 = nf_ign(in.position.xy + 17.0f, frame.frameIndex + 7u);
-        float3 amp = float3(1.0f / 255.0f);
+        float3 amp = float3(params.ditherLSB);
         if (view == NFDebugViewFinal) amp = min(amp, min(max(display, 0.0f), max(1.0f - display, 0.0f)));
         display += (n1 + n2 - 1.0f) * amp;
     }
