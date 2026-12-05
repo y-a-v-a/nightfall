@@ -591,4 +591,112 @@ final class AtmosphereReviewFixTests: XCTestCase {
         XCTAssertTrue(layer.allSatisfy(Self.isFinite), "cloud layer has NaN or Inf")
         XCTAssertTrue(layer.contains { $0.w < 0.99 }, "some cloud is drawn")
     }
+
+    // MARK: Layout: the Swift mirrors of the atmosphere group's parameter blocks match Metal
+
+    /// Evaluates integer constant expressions (`sizeof`, `__builtin_offsetof`) with the Metal compiler,
+    /// in a probe file that includes `include` (a header or a pass's .metal file, whose structs live there).
+    private func metalLayout(_ context: RenderContext, include: String, _ expressions: [String]) throws -> [Int] {
+        let src = context.shaders.directory
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nf-atmolayout-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let files = try FileManager.default.contentsOfDirectory(atPath: src.path).filter { $0.hasSuffix(".h") || $0.hasSuffix(".metal") }
+        for f in files { try FileManager.default.copyItem(at: src.appendingPathComponent(f), to: dir.appendingPathComponent(f)) }
+        var probe = "#include <metal_stdlib>\n#include \"\(include)\"\nusing namespace metal;\n"
+        probe += "kernel void layout_probe(device uint* out [[buffer(0)]], uint tid [[thread_position_in_grid]]) {\n  if (tid != 0) return;\n"
+        for (i, e) in expressions.enumerated() { probe += "  out[\(i)] = uint(\(e));\n" }
+        probe += "}\n"
+        try probe.write(to: dir.appendingPathComponent("LayoutProbe.metal"), atomically: true, encoding: .utf8)
+        let lib = try ShaderLibrary(device: context.device, directory: dir)
+        let pipeline = try lib.computePipeline(file: "LayoutProbe.metal", function: "layout_probe")
+        let out = try context.makeBuffer(length: max(expressions.count, 1) * 4, label: "layout probe")
+        let cb = try context.makeCommandBuffer(label: "layout probe")
+        let enc = try XCTUnwrap(cb.makeComputeCommandEncoder())
+        enc.setBuffer(out, offset: 0, index: 0)
+        enc.dispatch(pipeline, width: 1)
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        let values = out.contents().bindMemory(to: UInt32.self, capacity: expressions.count)
+        return (0..<expressions.count).map { Int(values[$0]) }
+    }
+
+    private func assertLayout(_ context: RenderContext, include: String, _ probes: [(metal: String, swift: Int)],
+                              file: StaticString = #filePath, line: UInt = #line) throws {
+        let values = try metalLayout(context, include: include, probes.map(\.metal))
+        for (p, v) in zip(probes, values) {
+            XCTAssertEqual(v, p.swift, "\(p.metal): Metal \(v) vs Swift \(p.swift)", file: file, line: line)
+        }
+    }
+
+    /// Structs whose members are all 16-byte vectors: every Swift member (by name, in declaration order)
+    /// must sit at the same offset in the Metal struct, and the sizes must agree.
+    /// `renamed` maps Swift member names to Metal member expressions (Swift `plane0` for Metal `planes[0]`).
+    private func vectorFieldProbes<T>(_ value: T, metal: String, renamed: [String: String] = [:]) -> [(metal: String, swift: Int)] {
+        let labels = Mirror(reflecting: value).children.compactMap(\.label)
+        return [("sizeof(\(metal))", MemoryLayout<T>.stride), ("\(labels.count) * 16", MemoryLayout<T>.stride)]
+            + labels.enumerated().map { ("__builtin_offsetof(\(metal), \(renamed[$0.element] ?? $0.element))", $0.offset * 16) }
+    }
+
+    func testAtmosphereParamsLayoutMatchesMetal() throws {
+        let context = try RenderContext()
+        XCTAssertEqual(MemoryLayout<AtmosphereParams>.stride, AtmosphereParams.fieldCount * 16)
+        XCTAssertEqual(Mirror(reflecting: AtmosphereParams()).children.count, AtmosphereParams.fieldCount)
+        try assertLayout(context, include: "Atmosphere.h", vectorFieldProbes(AtmosphereParams(), metal: "AtmosphereParams"))
+    }
+
+    func testDistantLightParamsLayoutMatchesMetal() throws {
+        let context = try RenderContext()
+        XCTAssertEqual(MemoryLayout<DLParams>.stride, 304)
+        let planes = Dictionary(uniqueKeysWithValues: (0..<6).map { ("plane\($0)", "planes[\($0)]") })
+        var probes = vectorFieldProbes(DLParams(), metal: "DLParams", renamed: planes)
+        probes += [
+            ("sizeof(DLMirror)", MemoryLayout<DLMirror>.stride),
+            ("__builtin_offsetof(DLMirror, plane)", MemoryLayout<DLMirror>.offset(of: \.plane)!),
+            ("__builtin_offsetof(DLMirror, camera)", MemoryLayout<DLMirror>.offset(of: \.camera)!),
+            ("__builtin_offsetof(DLMirror, frustum)", MemoryLayout<DLMirror>.offset(of: \.frustum0)!),
+            ("__builtin_offsetof(DLMirror, frustum[5])", MemoryLayout<DLMirror>.offset(of: \.frustum5)!),
+            ("sizeof(DLMirrors)", MemoryLayout<DLMirrors>.stride),
+            ("__builtin_offsetof(DLMirrors, mirrors)", MemoryLayout<DLMirrors>.offset(of: \.mirrors)!),
+            ("DL_MAX_MIRRORS", 4),
+        ]
+        try assertLayout(context, include: "DistantLights.metal", probes)
+    }
+
+    func testFogPassParamsLayoutMatchesMetal() throws {
+        let context = try RenderContext()
+        typealias P = VolumetricFogPass.PassParams
+        try assertLayout(context, include: "VolumetricFog.metal", [
+            ("sizeof(FogPassParams)", MemoryLayout<P>.stride),
+            ("__builtin_offsetof(FogPassParams, grid)", MemoryLayout<P>.offset(of: \.grid)!),
+            ("__builtin_offsetof(FogPassParams, jitter)", MemoryLayout<P>.offset(of: \.jitter)!),
+            ("__builtin_offsetof(FogPassParams, sizes)", MemoryLayout<P>.offset(of: \.sizes)!),
+            ("__builtin_offsetof(FogPassParams, far)", MemoryLayout<P>.offset(of: \.far)!),
+        ])
+    }
+
+    func testCloudTraceParamsLayoutMatchesMetal() throws {
+        let context = try RenderContext()
+        typealias P = CloudPass.TraceParams
+        try assertLayout(context, include: "Cloud.metal", [
+            ("sizeof(CloudTraceParams)", MemoryLayout<P>.stride),
+            ("__builtin_offsetof(CloudTraceParams, sizes)", MemoryLayout<P>.offset(of: \.sizes)!),
+            ("__builtin_offsetof(CloudTraceParams, maxSteps)", MemoryLayout<P>.offset(of: \.maxSteps)!),
+            ("__builtin_offsetof(CloudTraceParams, lightSteps)", MemoryLayout<P>.offset(of: \.lightSteps)!),
+            ("__builtin_offsetof(CloudTraceParams, temporalBlend)", MemoryLayout<P>.offset(of: \.temporalBlend)!),
+            ("__builtin_offsetof(CloudTraceParams, traceScale)", MemoryLayout<P>.offset(of: \.traceScale)!),
+        ])
+    }
+
+    func testSkinParamsLayoutMatchesMetal() throws {
+        let context = try RenderContext()
+        try assertLayout(context, include: "Skin.metal", [
+            ("sizeof(SkinParams)", MemoryLayout<SkinParams>.stride),
+            ("__builtin_offsetof(SkinParams, misc)", MemoryLayout<SkinParams>.offset(of: \.misc)!),
+            ("sizeof(SkinDraw)", MemoryLayout<SkinDraw>.stride),
+            ("__builtin_offsetof(SkinDraw, draw)", MemoryLayout<SkinDraw>.offset(of: \.draw)!),
+            ("__builtin_offsetof(SkinDraw, width)", MemoryLayout<SkinDraw>.offset(of: \.width)!),
+        ])
+    }
 }
