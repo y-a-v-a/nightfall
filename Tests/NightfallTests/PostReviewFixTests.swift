@@ -423,3 +423,72 @@ final class DepthOfFieldStabilityTests: XCTestCase {
         XCTAssertLessThan(on.flicker, max(2 * off.flicker, 0.3), "the depth-of-field matte flickers along the silhouettes")
     }
 }
+
+// MARK: - Dynamic resolution: no limit cycles
+
+final class DynamicResolutionSettlingTests: XCTestCase {
+    private func settings() -> RenderSettings.DynamicResolution {
+        var s = RenderSettings.DynamicResolution()
+        s.enabled = true
+        s.targetFrameMilliseconds = 28
+        s.minScale = 0.5
+        s.maxScale = 0.67
+        s.step = 0.025
+        return s
+    }
+
+    /// Runs `frames` frames of `load(scale, frame)`; returns the scale changes in the second half and
+    /// the scale it spent most of the second half at.
+    private func run(frames: Int, _ load: (Float, Int) -> Double) -> (changes: Int, scales: [Float: Int], c: DynamicResolutionController) {
+        let c = DynamicResolutionController(settings: settings())
+        var changes = 0
+        var scales: [Float: Int] = [:]
+        for frame in 0..<frames {
+            let changed = c.addSample(gpuMilliseconds: load(c.scale, frame), scale: c.scale)
+            if frame >= frames / 2 {
+                if changed { changes += 1 }
+                scales[(c.scale * 1000).rounded() / 1000, default: 0] += 1
+            }
+        }
+        return (changes, scales, c)
+    }
+
+    /// A load with a step: 30 ms at 0.67 scaling with the pixels, plus 4 ms above 0.6 (an effect that
+    /// switches on at a resolution). 0.62 costs 29.7 ms (over 28), 0.595 costs 23.7 ms. The controller
+    /// remembered one other rung only; when the fit was inconsistent it fell back to time ∝ scale²,
+    /// forgot that 0.62 had measured over the target, and cycled 0.57 → 0.595 → 0.62 → 0.57 about
+    /// every 100 frames. It must settle on 0.595, trying 0.62 again only rarely.
+    func testStepLoadSettles() {
+        let r = run(frames: 6000) { s, _ in 30 * Double(s * s) / 0.4489 + (s > 0.6 ? 4 : 0) }
+        let main = r.scales.max { $0.value < $1.value }!
+        print("step load: \(r.changes) changes in 3000 frames, at \(r.scales)")
+        XCTAssertEqual(main.key, 0.595, accuracy: 1e-3)
+        XCTAssertGreaterThan(Double(main.value) / 3000, 0.95, "most of the time on the rung that fits")
+        XCTAssertLessThanOrEqual(r.changes, 4, "limit cycle")
+    }
+
+    /// A smooth scale² load with a 26 ms hitch every 20 frames. The 8-frame window that decides going
+    /// down sees a hitch in 40 % of its means (+3.25 ms), the 30-frame window that decided going up
+    /// only the diluted average (+1.3 ms), so it flipped 0.52 ↔ 0.545. Both decisions must agree.
+    func testHitchLoadSettles() {
+        let r = run(frames: 6000) { s, frame in 85 * Double(s * s) + (frame % 20 == 0 ? 26 : 0) }
+        let main = r.scales.max { $0.value < $1.value }!
+        print("hitch load: \(r.changes) changes in 3000 frames, at \(r.scales)")
+        XCTAssertEqual(main.key, 0.52, accuracy: 1e-3)
+        XCTAssertGreaterThan(Double(main.value) / 3000, 0.95)
+        XCTAssertLessThanOrEqual(r.changes, 4, "limit cycle")
+    }
+
+    /// The back-off is not forever: when the load drops, the rung that was over the target is used again.
+    func testRungThatWasOverIsRetriedWhenTheLoadDrops() {
+        let c = DynamicResolutionController(settings: settings())
+        var heavy = true
+        for frame in 0..<8000 {
+            if frame == 2000 { heavy = false }
+            let s = c.scale
+            let ms = heavy ? 30 * Double(s * s) / 0.4489 + (s > 0.6 ? 4 : 0) : 18 * Double(s * s) / 0.4489
+            c.addSample(gpuMilliseconds: ms, scale: s)
+        }
+        XCTAssertEqual(c.scale, 0.67, accuracy: 1e-3, "the light load fits at the largest rung")
+    }
+}
