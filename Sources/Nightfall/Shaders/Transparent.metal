@@ -180,22 +180,29 @@ fragment GlassOut transparent_fragment(GlassVaryings in [[stage_in]],
     color += s.emissive + s.albedo * opaquePart * su.ambient.rgb;
 
     // Frosted glass: the scene behind, blurred by the roughness, bent by refraction.
+    // The scene copy is already fogged (in front of the pane too), so this part is
+    // kept apart and not fogged again below.
     float frost = smoothstep(0.04f, 0.3f, roughness);
+    float3 clearTransmittance = transmittance;      // through the pane, frosted or not
+    float3 frosted = 0.0f;
     if (frost > 0.0f) {
         float3 Tdir = refract(-V, N, 1.0f / g.n);
         float3 behind = fw_project(P + Tdir * 0.3f, frame);
         float blurLod = clamp(log2(max(1.0f, roughness * 0.25f * frame.renderSize.y)), 0.0f, p.misc.y);
-        color += transmittance * frost * sceneCopy.sample(nf_linear_clamp, nf_region_uv_lod(behind.xy, frame.renderSize, sceneCopy, blurLod),
-                                                          level(blurLod)).rgb;
+        frosted = transmittance * frost * sceneCopy.sample(nf_linear_clamp, nf_region_uv_lod(behind.xy, frame.renderSize, sceneCopy, blurLod),
+                                                           level(blurLod)).rgb;
         transmittance *= 1.0f - frost;
     }
 
-    // Fog for this pane: what the pane adds is fogged at its own depth. The
-    // blend multiplies the scene behind, which already holds the fog in front
-    // of the pane, by the transmittance per channel; give that fog back per
-    // channel too, so coloured glass does not tint the fog in front of it.
+    // Fog for this pane: what the pane adds itself is fogged at its own depth.
+    // The light that comes through it (the blend's transmittance x the scene
+    // behind, and the frosted part) already holds the fog in front of the pane,
+    // which the pane's transmittance dims as well: give that fog back for all
+    // the light through the pane, per channel, so coloured glass does not tint
+    // the fog in front of it. With F the fog in front (T, S) and t the pane's
+    // transmittance: T * own + t * (scene - S) + S = T * own + t * scene + S * (1 - t).
     FWFog fog = fw_fog_sample(fogVolume, fogFarScatter, fogFarTransmittance, uv, nf_render_valid(0.5f, frame), paneDepth, su);
-    color = color * fog.transmittance + fog.scatter * (1.0f - saturate(transmittance));
+    color = color * fog.transmittance + frosted + fog.scatter * (1.0f - saturate(clearTransmittance));
 
     GlassOut o;
     o.added = float4(min(color, float3(60000.0f)), 0.0f);

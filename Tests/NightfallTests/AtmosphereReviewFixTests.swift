@@ -261,6 +261,48 @@ final class AtmosphereReviewFixTests: XCTestCase {
         }
     }
 
+    // MARK: Finding 8: frosted glass is fogged once
+
+    /// A fully frosted clear pane in front of a uniform glowing wall, in fog, must show about the wall as seen
+    /// beside it (less what the pane reflects away). The blurred scene behind the pane is already fogged; it
+    /// used to be dimmed by the fog in front of the pane a second time and given that fog's light again.
+    func testFrostedGlassInFogShowsTheSceneBehindItOnce() throws {
+        let context = try RenderContext()
+        var settings = RenderSettings.high
+        settings.dynamicResolution.enabled = false
+        settings.upscaling.renderScale = 1
+        settings.distantLights.enabled = false
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let scene = Scene()
+        scene.environment.clouds.coverage = 0
+        scene.environment.fog.density = 0.02
+        scene.environment.fog.heightFalloff = 1e-5
+        scene.environment.fog.noiseAmount = 0
+        let wall = scene.add(Material.emissive(name: "wall", color: SIMD3(1, 1, 1), nits: 50))
+        scene.addInstance(of: scene.add(MeshBuilder.box(size: SIMD3(400, 400, 0.1)).mesh(name: "wall", material: wall)),
+                          transform: simd_float4x4(translation: SIMD3(0, 0, -60)))
+        var frostedMaterial = Material.glass(name: "frosted", tint: SIMD3(1, 1, 1), roughness: 1)
+        frostedMaterial.transmissionTint = SIMD3(1, 1, 1)
+        let frosted = scene.add(frostedMaterial)
+        // The pane covers the left half of the view.
+        scene.addInstance(of: scene.add(MeshBuilder.box(size: SIMD3(100, 100, 0.0001)).mesh(name: "pane", material: frosted)),
+                          transform: simd_float4x4(translation: SIMD3(-50, 0, -30)))
+        let camera = Camera.lookingAt(eye: SIMD3(0, 0, 0), target: SIMD3(0, 0, -100))
+        let size = SIMD2(128, 72)
+        let target = try ImageExport.makeTarget(context: context, width: size.x, height: size.y)
+        for _ in 0..<6 { try renderer.render(scene: scene, camera: camera, to: target) }
+        renderer.waitUntilIdle()
+        let tex = renderer.resources.texture(.sceneColorHistory)
+        let image = try readRGBA16Float(tex, context: context)
+        func lum(_ x: Int, _ y: Int) -> Float { let p = image[y * tex.width + x]; return 0.2126 * p.x + 0.7152 * p.y + 0.0722 * p.z }
+        let through = lum(size.x / 4, size.y / 2), beside = lum(size.x * 3 / 4, size.y / 2)
+        print("frosted pane in fog: through \(through), beside \(beside), ratio \(through / max(beside, 1e-6))")
+        XCTAssertGreaterThan(beside, 0)
+        XCTAssertGreaterThan(through / beside, 0.8, "the frosted part is fogged twice")
+        XCTAssertLessThan(through / beside, 1.1)
+    }
+
     // MARK: Finding 11: cloud step count
 
     /// maxSteps below 12 used to hand `clamp(x, 12, maxSteps)` a lower bound above its upper bound.
