@@ -71,4 +71,82 @@ final class RayTracingReviewFixTests: XCTestCase {
             XCTAssertTrue((0..<1).contains(out[i].x) && (0..<1).contains(out[i].y))
         }
     }
+
+    // MARK: - Hi-Z trace at a size that is not a multiple of the coarsest cell
+
+    /// At 1707 x 961 the last cell of each pyramid level also covers the odd
+    /// rows and columns folded into it. A ray crossing that strip towards +x
+    /// or +y over an empty depth buffer must reach the edge (a miss) within a
+    /// few iterations instead of creeping 0.02 px per step until the budget
+    /// runs out ("unknown").
+    func testScreenTraceCrossesTheLastCellOfOddSizedLevels() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let library = try probeLibrary(device, """
+        #include "ScreenTrace.h"
+        kernel void probe(texture2d<float> hiz [[texture(0)]],
+                          constant NFFrameUniforms& frame [[buffer(0)]],
+                          device const float4* rays [[buffer(1)]],
+                          device float4* out [[buffer(2)]],
+                          uint i [[thread_position_in_grid]]) {
+            RTScreenTraceParams p;
+            p.maxDistance = 50.0f;
+            p.maxIterations = 48u;
+            p.thicknessBias = 0.03f;
+            p.thicknessScale = 0.02f;
+            p.minHitDistance = 0.0f;
+            RTScreenTraceResult r = rt_screen_trace(hiz, frame, rays[2 * i].xyz, rays[2 * i + 1].xyz, p);
+            out[i] = float4(float(r.status), r.distance, r.uv);
+        }
+        """)
+        let pipeline = try library.computePipeline(file: "Probe.metal", function: "probe")
+        let w = 1707, h = 961
+        // An empty (sky-only) min pyramid over the whole valid region.
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Float, width: w, height: h, mipmapped: true)
+        desc.usage = [.shaderRead]
+        desc.storageMode = .shared
+        let hiz = try XCTUnwrap(device.makeTexture(descriptor: desc))
+        for level in 0..<hiz.mipmapLevelCount {
+            let lw = max(1, w >> level), lh = max(1, h >> level)
+            let values = [Float](repeating: 65_000, count: lw * lh)
+            hiz.replace(region: MTLRegionMake2D(0, 0, lw, lh), mipmapLevel: level, withBytes: values, bytesPerRow: lw * 4)
+        }
+        var frame = NFFrameUniforms()
+        let aspect = Float(w) / Float(h)
+        frame.view = matrix_identity_float4x4
+        // Reverse-Z infinite perspective, tan(fovY / 2) = 1.
+        frame.proj = simd_float4x4(columns: (SIMD4(1 / aspect, 0, 0, 0), SIMD4(0, 1, 0, 0),
+                                             SIMD4(0, 0, 0, -1), SIMD4(0, 0, 0.1, 0)))
+        frame.renderSize = SIMD2(Float(w), Float(h))
+        frame.invRenderSize = 1 / frame.renderSize
+        frame.nearPlane = 0.1
+        frame.tanHalfFovY = 1
+        frame.aspect = aspect
+        // A view-space point at 10 m depth seen at render pixel (px, py).
+        func point(_ px: Float, _ py: Float) -> SIMD4<Float> {
+            let ndc = SIMD2(px / Float(w) * 2 - 1, 1 - py / Float(h) * 2)
+            return SIMD4(ndc.x * 10 * aspect, ndc.y * 10, -10, 0)
+        }
+        let rays: [SIMD4<Float>] = [
+            point(1650, 480), SIMD4(1, 0, 0, 0),                          // +x across the right strip
+            point(850, 930), SIMD4(0, -1, 0, 0),                          // +y across the bottom strip
+            point(1660, 930), SIMD4(simd_normalize(SIMD3<Float>(1, -0.6, 0)), 0),
+            point(600, 300), SIMD4(-1, 0, 0, 0),                          // -x (unaffected), for reference
+        ]
+        let count = rays.count / 2
+        let input = try XCTUnwrap(device.makeBuffer(bytes: rays, length: rays.count * 16))
+        let output = try XCTUnwrap(device.makeBuffer(length: count * 16))
+        var f = frame
+        try run(device) { enc in
+            enc.setTexture(hiz, index: 0)
+            enc.setBytes(&f, length: MemoryLayout<NFFrameUniforms>.stride, index: 0)
+            enc.setBuffer(input, offset: 0, index: 1)
+            enc.setBuffer(output, offset: 0, index: 2)
+            enc.dispatch(pipeline, width: count)
+        }
+        let out = output.contents().bindMemory(to: SIMD4<Float>.self, capacity: count)
+        for i in 0..<count {
+            XCTAssertEqual(out[i].x, 1, "ray \(i): status \(out[i].x) (0 hit, 1 miss, 2 unknown), distance \(out[i].y)")
+            XCTAssertGreaterThan(out[i].y, 0.1, "ray \(i) reported no free space")
+        }
+    }
 }
