@@ -180,9 +180,11 @@ public final class DepthOfFieldPass: RenderPass {
         let farTex = r.texture(Self.farKey), nearTex = r.texture(Self.nearKey)
         let enc = try frame.makeComputeEncoder("dof")
         frame.bindCommon(enc)
-        enc.setTextures([halfTex, tileTex], startingAt: 0)
+        enc.setTexture(halfTex, index: 0)
+        enc.setTexture(tileTex, index: 1)
         tiles.encode(enc, width: tileTex.width * 8, height: tileTex.height * 8)   // one 8×8 group per tile
-        enc.setTextures([halfTex, tileTex, farTex, nearTex], startingAt: 0)
+        enc.setTexture(farTex, index: 2)
+        enc.setTexture(nearTex, index: 3)
         enc.setValue(params, index: NFBufferIndex.pass)
         offsets.withUnsafeBytes { enc.setBytes($0.baseAddress!, length: $0.count, index: NFBufferIndex.pass + 1) }
         gather.encode(enc, width: halfTex.width, height: halfTex.height)

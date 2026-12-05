@@ -88,36 +88,36 @@ public final class LensPass: RenderPass {
         enc.setTexture(star, index: 0)
         clear.encode(enc, width: star.width, height: star.height)
 
-        // Streaks: (direction angle, length in quarter texels, weight, tint).
-        var streaks: [(Float, Float, Float, SIMD3<Float>)] = []
+        // Anamorphic streaks: two directions (0 and π), length in quarter texels, weight, tint.
+        // (Plain loops: the array of streaks built here before was a heap allocation every frame.)
         if post.anamorphicStreak > 0 {
             let length = 0.5 * Float(bright.width)
-            for angle: Float in [0, .pi] {
-                streaks.append((angle, length, post.anamorphicStreak * 0.05, SIMD3(0.35, 0.55, 1.0)))
-            }
-        }
-        let a = r.texture(Self.tempAKey), b = r.texture(Self.tempBKey)
-        for (angle, length, weight, tint) in streaks {
-            // Kawase streak: 4 taps per pass, step ×4 per pass, so each pass exactly covers the gaps of the
-            // next (no dashes). n passes reach 4^n − 1 texels.
-            let passes = length > 63 ? 4 : 3
-            let attenuation = exp(log(0.002) / length)   // 0.2 % left at the tip: steep, mostly near the lamp
-            let dir = SIMD2(cos(angle), sin(angle))
-            var src = bright
-            for pass in 0..<passes {
-                let step = pow(4, Float(pass))
-                let last = pass == passes - 1
-                var p = base
-                p.streak = SIMD4(dir.x * step, dir.y * step, attenuation, weight)
-                p.dispersion.x = last ? 0.012 : 0
-                p.tint = SIMD4(tint, last ? 1 : 0)
-                let dst = pass % 2 == 0 ? a : b
-                enc.setTexture(src, index: 0)
-                enc.setTexture(dst, index: 1)
-                enc.setTexture(star, index: 2)
-                enc.setValue(p, index: NFBufferIndex.pass)
-                streak.encode(enc, width: bright.width, height: bright.height)
-                src = dst
+            let weight = post.anamorphicStreak * 0.05
+            let tint = SIMD3<Float>(0.35, 0.55, 1.0)
+            let a = r.texture(Self.tempAKey), b = r.texture(Self.tempBKey)
+            for side in 0..<2 {
+                let angle = Float(side) * .pi
+                // Kawase streak: 4 taps per pass, step ×4 per pass, so each pass exactly covers the gaps of the
+                // next (no dashes). n passes reach 4^n − 1 texels.
+                let passes = length > 63 ? 4 : 3
+                let attenuation = exp(log(0.002) / length)   // 0.2 % left at the tip: steep, mostly near the lamp
+                let dir = SIMD2(cos(angle), sin(angle))
+                var src = bright
+                for pass in 0..<passes {
+                    let step = pow(4, Float(pass))
+                    let last = pass == passes - 1
+                    var p = base
+                    p.streak = SIMD4(dir.x * step, dir.y * step, attenuation, weight)
+                    p.dispersion.x = last ? 0.012 : 0
+                    p.tint = SIMD4(tint, last ? 1 : 0)
+                    let dst = pass % 2 == 0 ? a : b
+                    enc.setTexture(src, index: 0)
+                    enc.setTexture(dst, index: 1)
+                    enc.setTexture(star, index: 2)
+                    enc.setValue(p, index: NFBufferIndex.pass)
+                    streak.encode(enc, width: bright.width, height: bright.height)
+                    src = dst
+                }
             }
         }
 
@@ -127,7 +127,9 @@ public final class LensPass: RenderPass {
         enc.setValue(base, index: NFBufferIndex.pass)
         ghosts.encode(enc, width: ghostTex.width, height: ghostTex.height)
         let out = r.texture(.lensFlare)
-        enc.setTextures([star, ghostTex, out], startingAt: 0)
+        enc.setTexture(star, index: 0)
+        enc.setTexture(ghostTex, index: 1)
+        enc.setTexture(out, index: 2)
         composite.encode(enc, width: out.width, height: out.height)
     }
 

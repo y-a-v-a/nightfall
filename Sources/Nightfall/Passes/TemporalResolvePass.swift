@@ -225,8 +225,13 @@ public final class TemporalResolvePass: RenderPass {
         let litBase = DistantLightsPass.litBaseTarget(frame)
         p.litBase = litBase != nil ? 1 : 0
         try resolve.dispatch(frame, width: out.width, height: out.height) { enc in
-            enc.setTextures([r.texture(.sceneColor), r.texture(.velocity), r.texture(.depth), r.texture(.sceneColorHistory),
-                             r.texture(Self.prevDepthKey), out, litBase ?? out], startingAt: 0)
+            enc.setTexture(r.texture(.sceneColor), index: 0)
+            enc.setTexture(r.texture(.velocity), index: 1)
+            enc.setTexture(r.texture(.depth), index: 2)
+            enc.setTexture(r.texture(.sceneColorHistory), index: 3)
+            enc.setTexture(r.texture(Self.prevDepthKey), index: 4)
+            enc.setTexture(out, index: 5)
+            enc.setTexture(litBase ?? out, index: 6)
             enc.setBuffer(r.buffer(.exposure), offset: 0, index: NFBufferIndex.pass)
             enc.setValue(p, index: NFBufferIndex.pass + 1)
         }
@@ -284,7 +289,8 @@ public final class TemporalResolvePass: RenderPass {
         let r = frame.resources
         let target = r.texture(.resolved)
         try passthrough.dispatch(frame, width: target.width, height: target.height) { enc in
-            enc.setTextures([r.texture(.sceneColor), target], startingAt: 0)
+            enc.setTexture(r.texture(.sceneColor), index: 0)
+            enc.setTexture(target, index: 1)
         }
         Self.aliasPostColor(frame)
         metalFXNeedsReset = true
