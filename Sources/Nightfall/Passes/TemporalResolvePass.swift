@@ -44,6 +44,8 @@ public final class TemporalResolvePass: RenderPass {
         var antiFlicker: Float
         var historyValid: Float
         var litBase: Float
+        var prevDepthValid: Float = 0
+        var pad0: Float = 0, pad1: Float = 0, pad2: Float = 0
     }
 
     private let resolve: ComputeKernel
@@ -57,7 +59,15 @@ public final class TemporalResolvePass: RenderPass {
 
     private var scaler: MTLFXTemporalScaler?
     private var scalerSizes: (SIMD2<Int>, SIMD2<Int>)?
-    private var scalerDynamic = false
+    /// The content-scale range the scaler was built for: nil without dynamic resolution, else the
+    /// smallest fraction of the input it accepts (after clamping to what the device supports).
+    private var scalerMinContentScale: Float?
+    /// The frame whose linear depth is in `depthKey` (only the TAA path writes it).
+    private var depthFrame = -2
+    /// Whether the last TAA frame had last frame's depth for its disocclusion test (tests).
+    private(set) var lastPrevDepthValid = false
+    /// The scaler's smallest accepted content scale (tests; nil without a scaler or dynamic resolution).
+    var metalFXContentMinScale: Float? { scalerMinContentScale.flatMap { _ in scaler?.inputContentMinScale } }
     private var exposureTexture: MTLTexture?
     /// MetalFX needs a fresh start after the in-house path ran (its history is stale).
     private var metalFXNeedsReset = true
@@ -90,13 +100,15 @@ public final class TemporalResolvePass: RenderPass {
             try resources.register(Self.sanitizedKey, TextureSpec(.rgba16Float, .render()))
             // Built for the allocated size; each frame says how much of it is used (inputContentWidth).
             let sizes = (resources.renderCapacity, resources.outputSize)
-            // With dynamic resolution the valid region moves inside the input textures.
-            let dynamic = resources.settings.dynamicResolution.enabled
-            if scaler == nil || scalerSizes.map({ $0.0 != sizes.0 || $0.1 != sizes.1 }) ?? true || scalerDynamic != dynamic {
-                scaler = try Self.makeScaler(device: context.device, render: sizes.0, output: sizes.1,
-                                             minContentScale: dynamic ? resources.settings.dynamicResolution.minScale
-                                                 / max(resources.settings.dynamicResolution.maxScale, 0.01) : nil)
-                scalerDynamic = dynamic
+            // With dynamic resolution the valid region moves inside the input textures: the scaler is
+            // built for the ladder's range, so a change of minScale (not only of the sizes) rebuilds it.
+            let dyn = resources.settings.dynamicResolution
+            let minContentScale = dyn.enabled
+                ? Self.contentMinScale(dyn, supported: MTLFXTemporalScalerDescriptor.supportedInputContentMinScale(device: context.device))
+                : nil
+            if scaler == nil || scalerSizes.map({ $0.0 != sizes.0 || $0.1 != sizes.1 }) ?? true || scalerMinContentScale != minContentScale {
+                scaler = try Self.makeScaler(device: context.device, render: sizes.0, output: sizes.1, minContentScale: minContentScale)
+                scalerMinContentScale = minContentScale
                 scalerSizes = sizes
                 metalFXNeedsReset = true
             }
@@ -104,7 +116,16 @@ public final class TemporalResolvePass: RenderPass {
             resources.unregister(Self.sanitizedKey)
             scaler = nil
             scalerSizes = nil
+            scalerMinContentScale = nil
         }
+    }
+
+    /// Smallest content scale (fraction of the input, which is allocated for `maxScale`) the
+    /// dynamic-resolution ladder renders at, clamped to [the device's supported minimum, 1].
+    static func contentMinScale(_ dyn: RenderSettings.DynamicResolution, supported: Float) -> Float {
+        let levels = DynamicResolutionController.levels(for: dyn)
+        let ratio = (levels.last ?? 1) / max(levels.first ?? 1, 0.01)
+        return min(max(ratio, supported), 1)
     }
 
     /// - Parameter minContentScale: when set, the scaler accepts input content
@@ -125,7 +146,7 @@ public final class TemporalResolvePass: RenderPass {
         if let minContentScale {
             d.isInputContentPropertiesEnabled = true
             let supported = MTLFXTemporalScalerDescriptor.supportedInputContentMinScale(device: device)
-            d.inputContentMinScale = max(min(minContentScale, 1), supported)
+            d.inputContentMinScale = min(max(minContentScale, supported), 1)
             d.inputContentMaxScale = 1
         } else {
             d.isInputContentPropertiesEnabled = false
@@ -155,7 +176,7 @@ public final class TemporalResolvePass: RenderPass {
             try writeNeutral(frame: frame)
             return
         }
-        if mode == .metalFX, let scaler {
+        if mode == .metalFX, let scaler, metalFXAccepts(frame) {
             activePath = .metalFX
             try encodeMetalFX(frame: frame, scaler: scaler)
         } else {
@@ -164,6 +185,15 @@ public final class TemporalResolvePass: RenderPass {
             try encodeTAA(frame: frame)
         }
         Self.aliasPostColor(frame)
+    }
+
+    /// False when this frame's render region is smaller than the scaler accepts (a rung below the
+    /// device's supported minimum content scale): that frame goes through the in-house TAA instead.
+    private func metalFXAccepts(_ frame: FrameContext) -> Bool {
+        let render = frame.renderSize, capacity = frame.renderCapacity
+        guard let minScale = scalerMinContentScale else { return render == capacity }
+        let scale = min(Float(render.x) / Float(max(capacity.x, 1)), Float(render.y) / Float(max(capacity.y, 1)))
+        return scale >= minScale - 1.0 / Float(max(capacity.x, capacity.y, 1))
     }
 
     /// Double exposure (`Post.farExposureOffset`): scales sceneColor by each pixel's far-field gain
@@ -187,6 +217,10 @@ public final class TemporalResolvePass: RenderPass {
         let r = frame.resources
         let out = r.texture(.resolved)
         var p = params(frame)
+        // taa.prevDepth holds last frame's depth only if last frame took this path.
+        p.prevDepthValid = depthFrame == frame.frameIndex - 1 && r.isHistoryValid(Self.depthKey) ? 1 : 0
+        depthFrame = frame.frameIndex
+        lastPrevDepthValid = p.prevDepthValid > 0
         // The city lights will be drawn onto a copy of the result: write it here, in the same pass.
         let litBase = DistantLightsPass.litBaseTarget(frame)
         p.litBase = litBase != nil ? 1 : 0

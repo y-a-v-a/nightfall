@@ -1,5 +1,6 @@
 import XCTest
 import Metal
+import MetalFX
 import simd
 @testable import Nightfall
 
@@ -421,6 +422,64 @@ final class DepthOfFieldStabilityTests: XCTestCase {
         print("depth of field edges: flicker \(on.flicker) levels with (\(on.edges) px), \(off.flicker) without (\(off.edges) px)")
         XCTAssertGreaterThan(on.edges, 100)
         XCTAssertLessThan(on.flicker, max(2 * off.flicker, 0.3), "the depth-of-field matte flickers along the silhouettes")
+    }
+}
+
+// MARK: - Temporal resolve: MetalFX scaler and the TAA depth history
+
+final class TemporalResolvePathTests: XCTestCase {
+    private func renderer(_ configure: (inout RenderSettings) -> Void) throws -> (Renderer, MTLTexture) {
+        let context = try PostHarness.context()
+        var settings = RenderSettings.high
+        configure(&settings)
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        return (renderer, try ImageExport.makeTarget(context: context, width: 160, height: 90))
+    }
+
+    /// The MetalFX scaler is built for the dynamic-resolution range; changing only minScale must
+    /// rebuild it (its inputContentMinScale was left stale), clamped to what the device supports.
+    func testMetalFXScalerFollowsTheDynamicResolutionRange() throws {
+        let context = try PostHarness.context()
+        guard context.capabilities.supportsMetalFXTemporal else { throw XCTSkip("no MetalFX temporal scaler") }
+        let supported = MTLFXTemporalScalerDescriptor.supportedInputContentMinScale(device: context.device)
+        let (renderer, target) = try renderer {
+            $0.upscaling.mode = .metalFX
+            $0.dynamicResolution.minScale = 0.5
+            $0.dynamicResolution.maxScale = 0.67
+        }
+        let scene = PostHarness.emptyScene(), camera = PostHarness.camera()
+        try renderer.render(scene: scene, camera: camera, to: target)
+        let pass = try XCTUnwrap(renderer.pass(TemporalResolvePass.self))
+        XCTAssertEqual(try XCTUnwrap(pass.metalFXContentMinScale), max(0.5 / 0.67, supported), accuracy: 1e-3)
+        renderer.settings.dynamicResolution.minScale = 0.4
+        try renderer.render(scene: scene, camera: camera, to: target)
+        XCTAssertEqual(try XCTUnwrap(pass.metalFXContentMinScale), max(0.4 / 0.67, supported), accuracy: 1e-3)
+        renderer.settings.dynamicResolution.minScale = 0.1   // below anything a scaler supports
+        try renderer.render(scene: scene, camera: camera, to: target)
+        XCTAssertEqual(try XCTUnwrap(pass.metalFXContentMinScale), max(0.25 / 0.67, supported), accuracy: 1e-3)
+        renderer.waitUntilIdle()
+        XCTAssertEqual(TemporalResolvePass.contentMinScale(renderer.settings.dynamicResolution, supported: 0.6), 0.6, accuracy: 1e-6)
+    }
+
+    /// taa.prevDepth is only written by the TAA path: the first TAA frame after MetalFX (or native)
+    /// frames must not test disocclusion against that older depth.
+    func testFirstTAAFrameAfterAnotherPathDoesNotTrustOldDepth() throws {
+        let (renderer, target) = try renderer { $0.dynamicResolution.enabled = false }
+        let scene = PostHarness.emptyScene(), camera = PostHarness.camera()
+        let pass = try XCTUnwrap(renderer.pass(TemporalResolvePass.self))
+        for _ in 0..<3 { try renderer.render(scene: scene, camera: camera, to: target) }
+        XCTAssertTrue(pass.lastPrevDepthValid, "consecutive TAA frames")
+        for mode in [RenderSettings.Upscaling.Mode.metalFX, .native] {
+            renderer.settings.upscaling.mode = mode
+            for _ in 0..<3 { try renderer.render(scene: scene, camera: camera, to: target) }
+            renderer.settings.upscaling.mode = .taa
+            try renderer.render(scene: scene, camera: camera, to: target)
+            XCTAssertFalse(pass.lastPrevDepthValid, "first TAA frame after \(mode)")
+            try renderer.render(scene: scene, camera: camera, to: target)
+            XCTAssertTrue(pass.lastPrevDepthValid, "second TAA frame after \(mode)")
+        }
+        renderer.waitUntilIdle()
     }
 }
 

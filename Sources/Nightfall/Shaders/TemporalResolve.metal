@@ -42,6 +42,8 @@ struct TAAParams {
     float antiFlicker;    // clip-box widening for trusted pixels
     float historyValid;   // 0 on the first frame / after a cut
     float litBase;        // 1: also write the result, alpha 0, into litBase (DistantLightsPass draws onto it)
+    float prevDepthValid; // 1 when taa.prevDepth is last frame's (0 after MetalFX or native frames)
+    float _pad0, _pad1, _pad2;
 };
 
 constant float2 kOffsets[9] = {
@@ -119,8 +121,10 @@ kernel void taa_resolve(texture2d<float> sceneColor [[texture(0)]],
     bool offscreen = any(prevUV < 0.0f) || any(prevUV > 1.0f);
 
     // Disocclusion: does last frame's depth at the reprojected spot match where this surface was?
+    // Without last frame's depth (the first TAA frame after MetalFX or native frames: taa.prevDepth is
+    // older than that) nothing confirms the history, so it gets the cautious, untrusted treatment.
     float trust = 0.0f;
-    if (p.historyValid > 0.5f && !offscreen) {
+    if (p.historyValid > 0.5f && p.prevDepthValid > 0.5f && !offscreen) {
         float2 sampleUV = (float2(closestPixel) + 0.5f) / renderSize;   // jittered pixel centre, matches the jittered matrices
         float3 world = nf_world_position(sampleUV, closestDepth, frame);
         float expected = closestDepth > 0.0f ? -(frame.prevView * float4(world, 1.0f)).z : NF_SKY_LINEAR_DEPTH;
