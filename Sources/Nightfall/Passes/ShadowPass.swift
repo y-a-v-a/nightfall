@@ -106,6 +106,8 @@ public final class ShadowPass: RenderPass {
         var lastDrawnFrame = -1
     }
     private var records: [Int: Record] = [:]
+    /// `scene.areaLights.count` last frame: a change may have shifted indices.
+    private var lastLightCount = 0
     private var allocator: ShadowAtlasAllocator?
     private weak var cachedScene: SceneGPU?
     private var casterCache: CasterCache?
@@ -733,10 +735,57 @@ public final class ShadowPass: RenderPass {
         var sphere: (SIMD3<Float>, Float)
     }
 
+    /// Frees a record's atlas tiles.
+    private func release(_ rec: Record, _ allocator: ShadowAtlasAllocator) {
+        for o in rec.origins { allocator.free(origin: o, tile: rec.tile) }
+    }
+
+    /// `scene.areaLights` may change from frame to frame, and records are
+    /// keyed by index. When the count changed (a light was removed or
+    /// inserted, shifting the ones after it), a record drawn for a light
+    /// that is now at another index moves there with it (matched by
+    /// `lightKey`: transform and shape), so its map stays valid. Records of
+    /// lights that are gone are freed.
+    private func followLights(_ lights: [AreaLight], _ allocator: ShadowAtlasAllocator) {
+        defer { lastLightCount = lights.count }
+        if lights.count != lastLightCount && !records.isEmpty {
+            var keys: [Int: [Float]] = [:]
+            var lost: [[Float]: Int] = [:]   // key -> index of a record that no longer matches its light
+            for (k, rec) in records {
+                if k < lights.count {
+                    let key = Self.lightKey(lights[k])
+                    keys[k] = key
+                    if key == rec.lightKey { continue }
+                }
+                lost[rec.lightKey] = k
+            }
+            var moves: [(from: Int, to: Int)] = []
+            if !lost.isEmpty {
+                for (i, l) in lights.enumerated() where l.shadowMode != .none {
+                    let key = keys[i] ?? Self.lightKey(l)
+                    if let rec = records[i], rec.lightKey == key { continue }
+                    if let from = lost.removeValue(forKey: key), from != i { moves.append((from, i)) }
+                }
+            }
+            var moved: [Int: Record] = [:]
+            for m in moves { moved[m.to] = records.removeValue(forKey: m.from) }
+            for (to, rec) in moved {
+                // Whatever is left at the destination was drawn for another light.
+                if let displaced = records.removeValue(forKey: to) { release(displaced, allocator) }
+                records[to] = rec
+            }
+        }
+        for (k, rec) in records where k >= lights.count {
+            release(rec, allocator)
+            records[k] = nil
+        }
+    }
+
     private func renderLocalLights(_ frame: FrameContext, casters: [Caster], changes: Changes) throws {
         guard let allocator else { return }
         let s = frame.settings.shadows
         let lights = frame.sceneModel.areaLights
+        followLights(lights, allocator)
         let atlasSize = allocator.size
         let cameraPos = frame.camera.position
         let frustum = frame.visibility.frustum
@@ -799,7 +848,7 @@ public final class ShadowPass: RenderPass {
         // Keep, resize or allocate tiles.
         let candidateSet = Set(candidates.map(\.index))
         for (k, rec) in records where !candidateSet.contains(k) && frame.frameIndex - rec.lastSeenFrame > 120 {
-            for o in rec.origins { allocator.free(origin: o, tile: rec.tile) }
+            release(rec, allocator)
             records[k] = nil
         }
         for cand in candidates {
@@ -830,7 +879,7 @@ public final class ShadowPass: RenderPass {
                 origins = []
                 // Make room: drop lights that are not in view this frame, then try smaller.
                 if let victim = records.filter({ !candidateSet.contains($0.key) }).min(by: { $0.value.lastSeenFrame < $1.value.lastSeenFrame }) {
-                    for o in victim.value.origins { allocator.free(origin: o, tile: victim.value.tile) }
+                    release(victim.value, allocator)
                     records[victim.key] = nil
                     continue
                 }
