@@ -45,6 +45,13 @@ public final class DiffuseGIPass: RenderPass {
     private var statsBuffers: [MTLBuffer] = []
     /// Render pixels per trace pixel along x and y (from settings.gi.traceFraction).
     private var block = SIMD2<Int>(2, 2)
+    /// The trace grid the histories were written with (see `resize`).
+    private var historyBlock: SIMD2<Int>?
+    /// The history pairs. Registered with `explicitWrites`: a pair becomes
+    /// valid history only in a frame that wrote it (`markHistoryWritten`), so
+    /// the paths that skip the denoiser (denoise off, the raw / cache /
+    /// reference debug modes) cannot leave an old frame marked valid.
+    static let historyKeys: [TextureKey] = ["gi.guide", "gi.accum", "gi.fast", "gi.moments"]
 
     /// Fixed tuning (metres, nits, frames).
     /// GI ray length (m). Beyond it the cache (seen from the ray's end) or the sky.
@@ -80,10 +87,16 @@ public final class DiffuseGIPass: RenderPass {
         let size = block.x == block.y ? TextureSize.render(1 / Float(block.x)) : TextureSize.render(1)
         try resources.register("gi.raw", TextureSpec(.rgba16Float, size))
         try resources.register("gi.temporal", TextureSpec(.rgba16Float, size))
-        try resources.registerHistory("gi.guide", history: "gi.guidePrev", TextureSpec(.rgba16Float, size))
-        try resources.registerHistory("gi.accum", history: "gi.accumPrev", TextureSpec(.rgba16Float, size))
-        try resources.registerHistory("gi.fast", history: "gi.fastPrev", TextureSpec(.rgba16Float, size))
-        try resources.registerHistory("gi.moments", history: "gi.momentsPrev", TextureSpec(.rgba32Float, size))
+        try resources.registerHistory("gi.guide", history: "gi.guidePrev", TextureSpec(.rgba16Float, size), explicitWrites: true)
+        try resources.registerHistory("gi.accum", history: "gi.accumPrev", TextureSpec(.rgba16Float, size), explicitWrites: true)
+        try resources.registerHistory("gi.fast", history: "gi.fastPrev", TextureSpec(.rgba16Float, size), explicitWrites: true)
+        try resources.registerHistory("gi.moments", history: "gi.momentsPrev", TextureSpec(.rgba32Float, size), explicitWrites: true)
+        // A different trace grid in the same textures (2x1 and 1x1 blocks both
+        // use render-size ones): last frame's texels sit at other pixels.
+        if let old = historyBlock, old != block {
+            for key in Self.historyKeys { resources.invalidateHistory(key) }
+        }
+        historyBlock = block
         try resources.registerPingPong("gi.filter", TextureSpec(.rgba16Float, size))
         try resources.registerPingPong("gi.variance", TextureSpec(.r16Float, size))
         if resources.diagnostics.giReference {
@@ -172,6 +185,7 @@ public final class DiffuseGIPass: RenderPass {
             enc.setBuffer(cacheVisibility, offset: 0, index: NFBufferIndex.pass + 3)
             enc.setBuffer(lighting ?? cacheParams, offset: 0, index: NFBufferIndex.pass + 4)
         }
+        r.markHistoryWritten("gi.guide")
 
         var result = traceTexture
         if settings.denoise && debugMode != .raw {
@@ -184,6 +198,8 @@ public final class DiffuseGIPass: RenderPass {
                 enc.setValue(params, index: NFBufferIndex.pass)
             }
             variance.swap()
+            r.markHistoryWritten("gi.fast")
+            r.markHistoryWritten("gi.moments")
             result = temporalOut
             if debugMode != .temporal {
                 let filter = r.pair("gi.filter")
@@ -206,6 +222,7 @@ public final class DiffuseGIPass: RenderPass {
             } else {
                 try copy(frame: frame, from: temporalOut, to: r.texture("gi.accum"))   // whole texture: cheap enough for a debug view
             }
+            r.markHistoryWritten("gi.accum")
         }
 
         let target = r.texture(.giDiffuse)
@@ -273,7 +290,7 @@ public final class DiffuseGIPass: RenderPass {
 
     public func writeNeutral(frame: FrameContext) throws {
         IrradianceCache.writeDisabled(frame.resources)
-        for key: TextureKey in ["gi.guide", "gi.accum", "gi.fast", "gi.moments"] { frame.resources.discardHistory(key) }
+        for key in Self.historyKeys { frame.resources.discardHistory(key) }
         let target = frame.texture(.giDiffuse)
         try neutral.dispatch(frame, width: frame.renderSize.x, height: frame.renderSize.y) { enc in
             enc.setTexture(target, index: 0)

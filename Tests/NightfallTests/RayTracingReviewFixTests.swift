@@ -595,4 +595,131 @@ final class RayTracingReviewFixTests: XCTestCase {
         XCTAssertTrue(IrradianceCache.fitsSIMDGroups(pipeline),
                       "width \(pipeline.threadExecutionWidth), max \(pipeline.maxTotalThreadsPerThreadgroup)")
     }
+
+    // MARK: - History validity
+
+    private func makeHistoryRenderer() throws -> (Renderer, Scene, Camera, MTLTexture) {
+        let context = try RenderContext()
+        var settings = RenderSettings.high
+        settings.upscaling.mode = .native
+        settings.gi.halfResolution = true
+        settings.gi.traceFraction = .half
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let scene = RenderSmokeTests().makeScene()
+        let camera = Camera.lookingAt(eye: SIMD3(0, 1.5, 5), target: SIMD3(0, 0.5, 0))
+        let target = try ImageExport.makeTarget(context: context, width: 64, height: 36)
+        return (renderer, scene, camera, target)
+    }
+
+    /// With the denoisers off (or a GI debug view that skips them) the
+    /// accumulation histories are not written, so they must not be valid
+    /// when the denoisers come back: they would blend in a frame from
+    /// before they were switched off.
+    func testHistoriesTheDenoisersSkipAreNotValid() throws {
+        let (renderer, scene, camera, target) = try makeHistoryRenderer()
+        func frames(_ n: Int) throws { for _ in 0..<n { try renderer.render(scene: scene, camera: camera, to: target) } }
+        let gi: [TextureKey] = ["gi.accum", "gi.fast", "gi.moments"]
+        let refl: [TextureKey] = ["refl.accum", "refl.meta"]
+        try frames(2)
+        for key in gi + refl + ["gi.guide", "refl.guide"] { XCTAssertTrue(renderer.resources.isHistoryValid(key), "\(key) after normal frames") }
+
+        renderer.settings.gi.denoise = false
+        renderer.settings.reflections.denoise = false
+        try frames(2)
+        for key in gi + refl { XCTAssertFalse(renderer.resources.isHistoryValid(key), "\(key) with the denoiser off") }
+        // The trace still writes the guides.
+        for key: TextureKey in ["gi.guide", "refl.guide"] { XCTAssertTrue(renderer.resources.isHistoryValid(key), "\(key)") }
+
+        renderer.settings.gi.denoise = true
+        renderer.settings.reflections.denoise = true
+        try frames(1)
+        for key in gi + refl { XCTAssertTrue(renderer.resources.isHistoryValid(key), "\(key) once written again") }
+
+        // GI debug views that skip the denoiser, and the reference path tracer.
+        for mode in [RenderDiagnostics.GIDebug.raw, .cache] {
+            renderer.diagnostics.giDebug = mode
+            try frames(2)
+            for key in gi { XCTAssertFalse(renderer.resources.isHistoryValid(key), "\(key) in GI debug \(mode)") }
+            renderer.diagnostics.giDebug = .none
+            try frames(1)
+            for key in gi { XCTAssertTrue(renderer.resources.isHistoryValid(key), "\(key) after GI debug \(mode)") }
+        }
+        renderer.diagnostics.giDebug = .temporal
+        try frames(2)
+        for key in gi { XCTAssertTrue(renderer.resources.isHistoryValid(key), "\(key): the temporal view still writes them") }
+        renderer.diagnostics.giDebug = .none
+        if renderer.context.capabilities.supportsRayTracing {
+            renderer.diagnostics.giReference = true
+            try frames(2)
+            for key in gi + ["gi.guide"] { XCTAssertFalse(renderer.resources.isHistoryValid(key), "\(key) with the GI reference") }
+            renderer.diagnostics.giReference = false
+            try frames(1)
+            for key in gi { XCTAssertTrue(renderer.resources.isHistoryValid(key), "\(key) after the GI reference") }
+        }
+        renderer.waitUntilIdle()
+    }
+
+    /// Half (2x1 blocks) and full (1x1) GI traces both use render-size
+    /// textures, so switching between them keeps the textures: the pairs must
+    /// still be invalidated (last frame's texels lie on another grid).
+    func testSwitchingTheGITraceGridInvalidatesItsHistory() throws {
+        let (renderer, scene, camera, target) = try makeHistoryRenderer()
+        let pass = try XCTUnwrap(renderer.pass(DiffuseGIPass.self))
+        for _ in 0..<2 { try renderer.render(scene: scene, camera: camera, to: target) }
+        XCTAssertTrue(renderer.resources.isHistoryValid("gi.accum"))
+        let before = renderer.resources.texture("gi.accum")
+
+        // What the renderer does when the settings change: new settings, resize.
+        func apply(_ change: (inout RenderSettings) -> Void) throws {
+            var s = renderer.settings
+            change(&s)
+            renderer.settings = s
+            renderer.resources.settings = s
+            try pass.resize(context: renderer.context, resources: renderer.resources)
+        }
+        try apply { $0.gi.maxHistory = 16 }          // same grid: history stays
+        for key in DiffuseGIPass.historyKeys { XCTAssertTrue(renderer.resources.isHistoryValid(key), "\(key), same grid") }
+        try apply { $0.gi.traceFraction = .full }    // 2x1 -> 1x1 in the same textures
+        XCTAssertTrue(renderer.resources.texture("gi.accum") === before || renderer.resources.texture("gi.accumPrev") === before,
+                      "the premise: the textures were kept")
+        for key in DiffuseGIPass.historyKeys { XCTAssertFalse(renderer.resources.isHistoryValid(key), "\(key) after 2x1 -> 1x1") }
+        try renderer.render(scene: scene, camera: camera, to: target)
+        XCTAssertTrue(renderer.resources.isHistoryValid("gi.accum"), "valid again once written on the new grid")
+        try apply { $0.gi.traceFraction = .half }
+        for key in DiffuseGIPass.historyKeys { XCTAssertFalse(renderer.resources.isHistoryValid(key), "\(key) after 1x1 -> 2x1") }
+        renderer.waitUntilIdle()
+    }
+
+    /// `explicitWrites` pairs become valid only in frames marked written;
+    /// default pairs keep the old rule (valid unless discarded).
+    func testExplicitWriteHistoriesAreOptIn() throws {
+        let context = try RenderContext()
+        let resources = FrameResources(context: context, settings: .high)
+        try resources.setSizes(render: SIMD2(8, 8), capacity: SIMD2(8, 8), output: SIMD2(8, 8))
+        try resources.registerHistory("t.explicit", history: "t.explicitPrev", TextureSpec(.r16Float), explicitWrites: true)
+        try resources.registerHistory("t.plain", history: "t.plainPrev", TextureSpec(.r16Float))
+        resources.swapHistory()
+        XCTAssertFalse(resources.isHistoryValid("t.explicit"), "not written")
+        XCTAssertTrue(resources.isHistoryValid("t.plain"), "default rule")
+        resources.markHistoryWritten("t.explicit")
+        resources.swapHistory()
+        XCTAssertTrue(resources.isHistoryValid("t.explicit"), "written")
+        resources.swapHistory()
+        XCTAssertFalse(resources.isHistoryValid("t.explicit"), "the mark lasts one frame")
+        resources.markHistoryWritten("t.explicit")
+        resources.swapHistory()
+        resources.invalidateHistory("t.explicit")
+        resources.invalidateHistory("t.plain")
+        XCTAssertFalse(resources.isHistoryValid("t.explicit"))
+        XCTAssertFalse(resources.isHistoryValid("t.plain"))
+        resources.markHistoryWritten("t.explicit")
+        resources.swapHistory()
+        XCTAssertTrue(resources.isHistoryValid("t.explicit"), "invalidating does not discard this frame's write")
+        XCTAssertTrue(resources.isHistoryValid("t.plain"))
+        // Recreating the pairs on resize keeps the rule.
+        try resources.setSizes(render: SIMD2(16, 16), capacity: SIMD2(16, 16), output: SIMD2(16, 16))
+        resources.swapHistory()
+        XCTAssertFalse(resources.isHistoryValid("t.explicit"), "still explicit after a resize")
+    }
 }
