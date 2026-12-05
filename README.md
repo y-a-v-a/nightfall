@@ -1,8 +1,9 @@
 # Nightfall
 
 Nightfall is a reusable macOS Metal renderer written in Swift. Its pass list
-follows the stages of Ben Houston's "GTA 6 graphics rendering: what we know so
-far": deferred opaque pass, clustered area lights, shadow maps, ray-traced
+follows the stages of Ben Houston's
+["GTA 6 graphics rendering: what we know so far"](https://ben3d.ca/blog/gta-6-graphics-rendering-what-we-know-so-far):
+deferred opaque pass, clustered area lights, shadow maps, ray-traced
 diffuse GI, hybrid reflections, volumetric fog, water and a temporal resolve.
 `StahlHouse` is the demo app that uses it.
 
