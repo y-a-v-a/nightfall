@@ -261,6 +261,40 @@ final class AtmosphereReviewFixTests: XCTestCase {
         }
     }
 
+    /// A surface at the end of a geometry segment, beside sky: the far fog in front of it is the geometry
+    /// segment's. The stored values of the four texels used to be filtered first and then scaled by the
+    /// geometry texel's end depth, which gave the surface part of the 40 km sky segment's fog.
+    func testFarFogKeepsEachSegmentWithItsOwnEndDepth() throws {
+        let context = try RenderContext()
+        // Sky texels (0,0) and (1,1): 40 km, nearly opaque, bright. Geometry texels: 1 km, half transparent.
+        let sky = SIMD4<Float>(5, 5, 5, -40_000), geometry = SIMD4<Float>(1, 1, 1, 1000)
+        let scatter = try texture(context, [sky, geometry, geometry, sky], width: 2, height: 2)
+        let skyT = SIMD4<Float>(1e-6, 1e-6, 1e-6, 1e-6), geometryT = SIMD4<Float>(0.5, 0.5, 0.5, 0.5)
+        let tr = try texture(context, [skyT, geometryT, geometryT, skyT], width: 2, height: 2)
+        let volume = try texture(context, Array(repeating: SIMD4(0, 0, 0, 1), count: 8), width: 2, height: 2, depth: 2)
+        var su = NFSceneUniforms()
+        su.fogAlbedo.w = 160
+        // (uv, linear depth): between the four texels, and nearer a sky texel.
+        let cases: [(SIMD2<Float>, Float)] = [(SIMD2(0.5, 0.5), 1000), (SIMD2(0.35, 0.4), 1000), (SIMD2(0.5, 0.5), 580)]
+        var inputs: [Float] = []
+        for c in cases { inputs += [c.0.x, c.0.y, c.1] }
+        let out = try runProbe(context, includes: ["Atmosphere.h", "ForwardFog.h"],
+                               extraParams: "texture2d<float> farS [[texture(0)]], texture2d<float> farT [[texture(1)]], texture3d<float> vol [[texture(2)]], ",
+                               body: """
+            for (uint i = 0; i < \(cases.count)u; ++i) {
+                FWFog f = fw_fog_sample(vol, farS, farT, float2(in[3 * i], in[3 * i + 1]), float2(2.0f), in[3 * i + 2], su);
+                out[2 * i] = f.scatter.r; out[2 * i + 1] = f.transmittance.r;
+            }
+            """, inputs: inputs, outputs: cases.count * 2, textures: [scatter, tr, volume], sceneUniforms: su)
+        for (i, c) in cases.enumerated() {
+            let f = (c.1 - 160) / (1000 - 160)
+            let expectedT = powf(0.5, f), expectedScatter = (1 - powf(0.5, f)) / 0.5
+            print("far fog at a sky edge, case \(i): transmittance \(out[2 * i + 1]) (geometry segment \(expectedT)), scatter \(out[2 * i]) (\(expectedScatter))")
+            XCTAssertEqual(out[2 * i + 1], expectedT, accuracy: 0.01, "case \(i): transmittance")
+            XCTAssertEqual(out[2 * i], expectedScatter, accuracy: 0.02, "case \(i): scatter")
+        }
+    }
+
     // MARK: Finding 8: frosted glass is fogged once
 
     /// A fully frosted clear pane in front of a uniform glowing wall, in fog, must show about the wall as seen

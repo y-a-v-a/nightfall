@@ -80,38 +80,63 @@ inline float3 nf_apply_fog(float3 color, float4 fog) {
 // `transmittance` receives the chromatic transmittance. Assumes uniform
 // extinction along the segment to scale the stored full segment.
 //
-// The segment's end depth (scatter alpha, negated for sky) is selected, not
-// filtered: across a sky/geometry edge a bilinear mix of -40 km and +1 km is
-// no depth at all. Of the four texels around uv, the shortest segment that
-// still reaches `linearDepth` is used: the stored segment is scaled down to
-// the surface assuming uniform extinction, which holds best for the segment
-// that ends nearest behind it (geometry rather than a 40 km sky segment).
-// When none reaches, the nearest texel's.
-inline float nf_fog_far_end_depth(texture2d<float> farScatter, float2 tuv, float linearDepth) {
-    float4 ends = abs(farScatter.gather(nf_fog_sampler, tuv, int2(0), component::w));   // (u0,v1) (u1,v1) (u1,v0) (u0,v0)
-    float4 reaching = select(float4(3e38f), ends, ends >= linearDepth);   // no inf: fast math
-    float shortest = min(min(reaching.x, reaching.y), min(reaching.z, reaching.w));
-    if (shortest < 1e38f) return shortest;
-    float2 size = float2(farScatter.get_width(), farScatter.get_height());
-    float2 f = fract(tuv * size - 0.5f);
-    return f.y >= 0.5f ? (f.x >= 0.5f ? ends.y : ends.x) : (f.x >= 0.5f ? ends.z : ends.w);
-}
-
+// Each of the four texels around uv is a whole segment with its own end depth
+// (scatter alpha, negated for sky). A texel is scaled down to the surface by
+// its own end depth first, and the four results are then filtered: scatter,
+// transmittance and end depth always stay those of one segment. Filtering the
+// stored values first and scaling by one depth does not work across a
+// sky/geometry edge, where a 1 km and a 40 km segment meet.
+//
+// Bilinear weights, except that a segment much longer than the shortest one
+// that reaches the surface counts for little: scaling down assumes uniform
+// extinction, which holds best for the segment that ends nearest behind the
+// surface, and a 40 km segment's transmittance is too small to scale at all.
+// Segments that end in front of the surface count only when none reaches.
 inline float4 nf_sample_fog_far(texture2d<float> farScatter, texture2d<float> farTransmittance, float2 uv, float2 farValid,
                                 float linearDepth, float range, thread float3& transmittance) {
     transmittance = float3(1.0f);
     if (linearDepth <= range) return float4(0.0f, 0.0f, 0.0f, 1.0f);
-    float2 tuv = nf_region_uv(uv, farValid, farScatter);
-    float4 s = farScatter.sample(nf_fog_sampler, tuv, level(0));
-    float4 t = farTransmittance.sample(nf_fog_sampler, tuv, level(0));
-    float end = max(nf_fog_far_end_depth(farScatter, tuv, linearDepth), range + 1.0f);
-    float f = saturate((linearDepth - range) / (end - range));
-    float3 T = clamp(t.rgb, float3(1e-4f), float3(1.0f));
-    float3 Tf = pow(T, float3(f));
-    float g = max(1.0f - t.a, 1e-4f);
-    float scale = 1.0f - t.a > 1e-3f ? (1.0f - pow(max(t.a, 1e-4f), f)) / g : f;
+    float2 size = float2(farScatter.get_width(), farScatter.get_height());
+    float2 p = nf_region_uv(uv, farValid, size) * size - 0.5f;
+    float2 base = floor(p);
+    float2 fr = p - base;
+    // Never a texel outside this frame's region: it holds another frame's fog.
+    int2 hi = int2(min(farValid, size)) - 1;
+    float4 s[4];
+    float4 t[4];
+    float bilinear[4];
+    float shortest = 3e38f;   // no inf: fast math
+    for (int i = 0; i < 4; ++i) {
+        int2 o = int2(i & 1, i >> 1);
+        uint2 c = uint2(clamp(int2(base) + o, int2(0), hi));
+        s[i] = farScatter.read(c, 0);
+        t[i] = farTransmittance.read(c, 0);
+        s[i].a = max(abs(s[i].a), range + 1.0f);
+        bilinear[i] = (o.x == 1 ? fr.x : 1.0f - fr.x) * (o.y == 1 ? fr.y : 1.0f - fr.y) + 1e-4f;
+        if (s[i].a >= linearDepth) shortest = min(shortest, s[i].a);
+    }
+    bool anyReaches = shortest < 1e38f;
+    float3 scatter = float3(0.0f);
+    float3 Tsum = float3(0.0f);
+    float wsum = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        float end = s[i].a;
+        float w = bilinear[i];
+        if (anyReaches) {
+            float r = shortest / end;
+            w *= end >= linearDepth ? r * r : 0.0f;
+        }
+        float f = saturate((linearDepth - range) / (end - range));
+        float3 T = clamp(t[i].rgb, float3(1e-4f), float3(1.0f));
+        float g = max(1.0f - t[i].a, 1e-4f);
+        float scale = 1.0f - t[i].a > 1e-3f ? (1.0f - pow(max(t[i].a, 1e-4f), f)) / g : f;
+        scatter += w * s[i].rgb * scale;
+        Tsum += w * pow(T, float3(f));
+        wsum += w;
+    }
+    float3 Tf = Tsum / wsum;
     transmittance = Tf;
-    return float4(s.rgb * scale, dot(Tf, float3(0.2126f, 0.7152f, 0.0722f)));
+    return float4(scatter / wsum, dot(Tf, float3(0.2126f, 0.7152f, 0.0722f)));
 }
 
 // Transmittance (rgb) of the whole fog, near froxels times far raymarch,
