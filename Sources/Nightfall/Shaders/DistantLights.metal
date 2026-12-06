@@ -230,24 +230,6 @@ static float3 dl_unpack_unorm10(uint w) {
     return float3(float(w & 1023u), float((w >> 10) & 1023u), float((w >> 20) & 1023u)) * (1.0f / 1023.0f);
 }
 
-// Mean transmittance of the cloud deck (CloudPass's slab, Environment.clouds) along the segment
-// from -> to, for the panorama and the mirrors, whose directions the screen-space cloud layer does
-// not cover: a fraction `coverage` of the lines of sight through the slab meet cloud, at about half
-// the dense extinction (Cloud.metal: 0.12 /m x density) on average over the slab. Flat slab (the
-// curvature offset is ignored). 1 when the segment does not reach the slab, which is the usual case
-// of a camera and lights below the deck.
-static float dl_cloud_mean_transmittance(constant AtmosphereParams& a, float3 from, float3 to) {
-    if (a.clouds.x <= 0.0f || a.clouds.w <= 0.0f) return 1.0f;
-    float base = a.clouds.y, top = a.clouds.y + a.clouds.z;
-    float lo = min(from.y, to.y), hi = max(from.y, to.y);
-    float crossed = min(hi, top) - max(lo, base);          // vertical extent inside the slab
-    if (crossed <= 0.0f) return 1.0f;
-    float len = length(to - from);
-    float rise = hi - lo;
-    float path = rise > 1e-3f * len ? crossed * len / rise : len;
-    return 1.0f - saturate(a.clouds.x) * (1.0f - exp(-0.06f * a.clouds.w * path));
-}
-
 // tileInfo[i] = (lights to draw incl. the partial one, weight of the last one, energy boost,
 //                view: 0, panorama: transmittance to the tile packed by dl_pack_unorm10).
 kernel void dl_cull_tiles(constant DLParams& p [[buffer(NFBufferIndexPass)]],
@@ -291,7 +273,7 @@ kernel void dl_cull_tiles(constant DLParams& p [[buffer(NFBufferIndexPass)]],
         float mDistance = max(length(centre - mc), range.x);
         float keep = dl_tile_keep(tile, mc, mDistance, p.thinning.w, mirrorPerUnit, p.thinning.x, p.thinning.y);
         uint count = uint(ceil(keep));
-        float3 t = atmo_view_transmittance(atmo, mc, centre) * dl_cloud_mean_transmittance(atmo, mc, centre);
+        float3 t = atmo_view_transmittance(atmo, mc, centre) * nf_cloud_deck_mean_transmittance(atmo, mc, centre);
         mirrorTileInfo[m * p.counts.x + tid] = float4(float(count), keep - float(count - 1u), n / keep,
                                                       as_type<float>(dl_pack_unorm10(t)));
         dl_emit_lights(args, DL_ARG_MIRROR, DL_STAT_MIRROR, mirrorWork, p.counts.w, tid | (m << 24), count);
@@ -310,7 +292,7 @@ kernel void dl_cull_tiles(constant DLParams& p [[buffer(NFBufferIndexPass)]],
             uint count = uint(ceil(keep));
             // Fog and air between the camera and the tile centre (the same medium the fog pass
             // integrates); it hardly changes across a 250 m tile, so it is worked out once here.
-            float3 t = atmo_view_transmittance(atmo, pc, 0.5f * (lo + hi)) * dl_cloud_mean_transmittance(atmo, pc, 0.5f * (lo + hi));
+            float3 t = atmo_view_transmittance(atmo, pc, 0.5f * (lo + hi)) * nf_cloud_deck_mean_transmittance(atmo, pc, 0.5f * (lo + hi));
             panoTileInfo[tid] = float4(float(count), keep - float(count - 1u), n / keep, as_type<float>(dl_pack_unorm10(t)));
             dl_emit_chunks(args, DL_ARG_PANO, DL_STAT_PANO, panoWork, p.counts.y, tid, count);
         }

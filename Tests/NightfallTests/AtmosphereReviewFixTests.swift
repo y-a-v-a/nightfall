@@ -559,6 +559,29 @@ final class AtmosphereReviewFixTests: XCTestCase {
         XCTAssertEqual(cloudyBelow / clearBelow, 1, accuracy: 0.05, "lights under the deck are dimmed by cloud behind them")
     }
 
+    /// A level line of sight inside the slab runs through cloud all the way. It used to count as clear,
+    /// because it crosses no height: a light at the camera's height inside the deck shone through it.
+    func testCloudDeckDimsALevelPathInsideTheSlab() throws {
+        let context = try RenderContext()
+        var atmo = AtmosphereParams()
+        atmo.clouds = SIMD4(1, 1500, 800, 0.5)   // coverage, base, thickness, density
+        // (from height, to height) of a 1 km segment: level inside, 1 mm of rise, level below, level above,
+        // steep through the whole slab.
+        let cases: [(Float, Float)] = [(1800, 1800), (1800, 1800.001), (1000, 1000), (3000, 3000), (1000, 3000)]
+        var inputs: [Float] = []
+        for c in cases { inputs += [c.0, c.1] }
+        let out = try runProbe(context, includes: ["Atmosphere.h"], body: """
+            for (uint i = 0; i < \(cases.count)u; ++i)
+                out[i] = nf_cloud_deck_mean_transmittance(a, float3(0.0f, in[2 * i], 0.0f), float3(1000.0f, in[2 * i + 1], 0.0f));
+            """, inputs: inputs, outputs: cases.count, atmosphere: atmo)
+        print("cloud deck transmittance: level inside \(out[0]), 1 mm rise \(out[1]), below \(out[2]), above \(out[3]), through \(out[4])")
+        XCTAssertLessThan(out[0], 1e-3, "a level path inside the slab is clear")
+        XCTAssertEqual(out[0], out[1], accuracy: 1e-3, "a level path and one rising 1 mm differ")
+        XCTAssertEqual(out[2], 1, "below the deck")
+        XCTAssertEqual(out[3], 1, "above the deck")
+        XCTAssertLessThan(out[4], 1e-3, "through the deck")
+    }
+
     // MARK: Finding 12: work done once
 
     /// The fog volume and the panorama are cleared once when the fog or the lights go off, and must still be

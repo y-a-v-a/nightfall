@@ -439,4 +439,30 @@ inline float2 atmo_r2(uint n) {
     return fract(float2(0.7548776662f, 0.5698402910f) * float(n & 1023u) + 0.5f);
 }
 
+// Mean transmittance of the cloud deck (CloudPass's slab, Environment.clouds) along the segment
+// from -> to, for the distant lights' panorama and mirrors, whose directions the screen-space
+// cloud layer does not cover: a fraction `coverage` of the lines of sight through the slab meet
+// cloud, at about half the dense extinction (Cloud.metal: 0.12 /m x density) on average over the
+// slab. Flat slab (the curvature offset is ignored). 1 when the segment does not reach the slab,
+// which is the usual case of a camera and lights below the deck.
+inline float nf_cloud_deck_mean_transmittance(constant AtmosphereParams& a, float3 from, float3 to) {
+    if (a.clouds.x <= 0.0f || a.clouds.w <= 0.0f) return 1.0f;
+    float base = a.clouds.y, top = a.clouds.y + a.clouds.z;
+    float lo = min(from.y, to.y), hi = max(from.y, to.y);
+    float len = length(to - from);
+    float rise = hi - lo;
+    float path;
+    if (rise > 1e-3f * len) {
+        float crossed = min(hi, top) - max(lo, base);      // vertical extent inside the slab
+        if (crossed <= 0.0f) return 1.0f;
+        path = crossed * len / rise;
+    } else {
+        // Level, or nearly: the whole segment is inside the slab or outside it.
+        float mid = 0.5f * (lo + hi);
+        if (mid <= base || mid >= top) return 1.0f;
+        path = len;
+    }
+    return 1.0f - saturate(a.clouds.x) * (1.0f - exp(-0.06f * a.clouds.w * path));
+}
+
 #endif // NF_ATMOSPHERE_H
