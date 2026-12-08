@@ -6,8 +6,8 @@
 // numbers the opaque scene behind them was fogged with:
 //
 //   fw_fog_sample(fogVolume, farScatter, farTransmittance, uv, linearDepth, su)
-//       in-scattered radiance (rgb) and grey transmittance (a) from the camera
-//       to a point at `linearDepth` along pixel `uv`.
+//       in-scattered radiance and transmittance (both rgb, FWFog) from the camera
+//       to a point at `linearDepth` along pixel `uv`; fw_apply_fog applies them.
 //   fw_height_fog_transmittance(a, b, su)
 //       transmittance of the Environment's exponential height fog between two
 //       world points (NFSceneUniforms.fogParams). A cheap stand-in for short
@@ -33,16 +33,30 @@ inline float fw_height_fog_transmittance(float3 a, float3 b, constant NFSceneUni
     return exp(-fw_height_fog_optical_depth(a, b, su));
 }
 
+// Fog between a point and the camera: in-scattered radiance (nits) and transmittance per channel
+// (the far part is chromatic: it includes the air's aerial perspective, as in the opaque composite).
+struct FWFog {
+    float3 scatter;
+    float3 transmittance;
+};
+
+inline float3 fw_apply_fog(float3 color, FWFog fog) {
+    return color * fog.transmittance + fog.scatter;
+}
+
 // Fog between the camera and a point at `linearDepth` (−z_view, m) seen through pixel `uv`:
-// near froxels and far raymarch. rgb = in-scatter (nits), a = grey transmittance.
+// near froxels and far raymarch, the same terms fog_composite applies to the opaque scene.
 // `farValid`: valid region of the far textures, nf_render_valid(0.5f, frame).
-inline float4 fw_fog_sample(texture3d<float> fogVolume, texture2d<float> farScatter, texture2d<float> farTransmittance,
-                            float2 uv, float2 farValid, float linearDepth, constant NFSceneUniforms& su) {
+inline FWFog fw_fog_sample(texture3d<float> fogVolume, texture2d<float> farScatter, texture2d<float> farTransmittance,
+                           float2 uv, float2 farValid, float linearDepth, constant NFSceneUniforms& su) {
     float range = su.fogAlbedo.w;
     float4 near = nf_sample_fog(fogVolume, uv, linearDepth, range);
     float3 farT;
     float4 far = nf_sample_fog_far(farScatter, farTransmittance, uv, farValid, linearDepth, range, farT);
-    return float4(near.rgb + near.a * far.rgb, near.a * far.a);
+    FWFog o;
+    o.scatter = near.rgb + near.a * far.rgb;
+    o.transmittance = near.a * farT;
+    return o;
 }
 
 #endif // NF_FORWARD_FOG_H

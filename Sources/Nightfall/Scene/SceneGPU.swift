@@ -96,6 +96,16 @@ public final class SceneGPU {
     private let resourceBuffers: [MTLBuffer]
     private var slotNeedsFullWrite: [Bool]
     private var refitScratch: MTLBuffer?
+    /// Scratch for rebuilding the TLAS in place (scenes with dynamic instances).
+    private var rebuildScratch: MTLBuffer?
+    /// Where each instance's bounds were centred, and their size, when the
+    /// TLAS was last built (refits keep the tree built for those positions).
+    private var buildCentres: [SIMD3<Float>] = []
+    private var buildSizes: [Float] = []
+    /// Refits since the TLAS was last built.
+    private var refitsSinceBuild = 0
+    /// How many times the TLAS was rebuilt after the first build (tests, diagnostics).
+    public private(set) var tlasRebuildCount = 0
     private let logRayTracingStats: Bool
     private var tlasDescriptor: MTLInstanceAccelerationStructureDescriptor?
     private var residency: MTLResidencySet?
@@ -106,6 +116,9 @@ public final class SceneGPU {
     private var worldBounds: [AABB]
     private var hasDynamicInstances = false
     private var firstFrame = true
+    /// `cull`'s lists from its last call, kept for their storage.
+    private var cullOpaque: [DrawItem] = []
+    private var cullTransparent: [DrawItem] = []
 
     public private(set) var frameSlot = 0
     public private(set) var areaLightCount = 0
@@ -292,38 +305,50 @@ public final class SceneGPU {
         let descriptors = instanceDescriptorBuffers.isEmpty ? nil :
             instanceDescriptorBuffers[slot].contents().bindMemory(to: MTLAccelerationStructureInstanceDescriptor.self, capacity: max(1, instanceCount))
         var anyDynamicMoved = false
-        for i in 0..<instanceCount {
-            let inst = scene.instances[i]
-            let isStatic = inst.flags.contains(.isStatic)
-            if isStatic && !full { continue }
-            guard meshes.indices.contains(inst.mesh.index) else {
-                throw NightfallError.invalidScene("instance \(i) now uses mesh \(inst.mesh.index); call markStructureChanged() after changing an instance's mesh")
+        // How far a dynamic instance has moved from where the TLAS was built,
+        // in units of its own size (see the rebuild below).
+        var maxDrift: Float = 0
+        let trackDrift = !buildCentres.isEmpty
+        // Borrowed access: copying an Instance (name, material overrides)
+        // retains and releases its storage, for every instance every frame.
+        // Static instances are skipped on their flags alone once written.
+        try scene.instances.withUnsafeBufferPointer { instances in
+            for i in 0..<instanceCount {
+                let flags = instances[i].flags
+                let isStatic = flags.contains(.isStatic)
+                if isStatic && !full { continue }
+                let meshIndex = instances[i].mesh.index
+                guard meshes.indices.contains(meshIndex) else {
+                    throw NightfallError.invalidScene("instance \(i) now uses mesh \(meshIndex); call markStructureChanged() after changing an instance's mesh")
+                }
+                let transform = instances[i].transform
+                let lod0 = meshes[meshIndex].lods[0]
+                let prev = firstFrame ? transform : lastTransforms[i]
+                if !isStatic {
+                    worldBounds[i] = meshes[meshIndex].bounds.transformed(by: transform)
+                    if prev != transform { anyDynamicMoved = true }
+                    lastTransforms[i] = transform
+                    if trackDrift {
+                        maxDrift = max(maxDrift, simd_length(worldBounds[i].center - buildCentres[i]) / buildSizes[i])
+                    }
+                }
+                var g = NFInstance()
+                g.modelMatrix = transform
+                g.prevModelMatrix = isStatic ? transform : prev
+                g.normalMatrix = transform.normalMatrix
+                g.boundsMin = SIMD4(worldBounds[i].min, 0)
+                g.boundsMax = SIMD4(worldBounds[i].max, 0)
+                g.firstSubmesh = UInt32(lod0.firstSubmesh)
+                g.submeshCount = UInt32(lod0.submeshCount)
+                g.materialOffset = instanceMaterialOffsets[i]
+                g.flags = flags.rawValue
+                ptr[i] = g
+                if let descriptors {
+                    descriptors[i] = Self.instanceDescriptor(instances[i], blasIndex: meshes[meshIndex].blasIndex, mask: instanceRayMasks[i],
+                                                             options: instanceOpacityOptions[i],
+                                                             excludedPrefixes: rayTracingExcludedPrefixes)
+                }
             }
-            let mesh = meshes[inst.mesh.index]
-            let prev = firstFrame ? inst.transform : lastTransforms[i]
-            if !isStatic {
-                worldBounds[i] = mesh.bounds.transformed(by: inst.transform)
-                if prev != inst.transform { anyDynamicMoved = true }
-            }
-            var g = NFInstance()
-            g.modelMatrix = inst.transform
-            g.prevModelMatrix = isStatic ? inst.transform : prev
-            g.normalMatrix = inst.transform.normalMatrix
-            g.boundsMin = SIMD4(worldBounds[i].min, 0)
-            g.boundsMax = SIMD4(worldBounds[i].max, 0)
-            g.firstSubmesh = UInt32(mesh.lods[0].firstSubmesh)
-            g.submeshCount = UInt32(mesh.lods[0].submeshCount)
-            g.materialOffset = instanceMaterialOffsets[i]
-            g.flags = inst.flags.rawValue
-            ptr[i] = g
-            if let descriptors {
-                descriptors[i] = Self.instanceDescriptor(inst, blasIndex: mesh.blasIndex, mask: instanceRayMasks[i],
-                                                         options: instanceOpacityOptions[i],
-                                                         excludedPrefixes: rayTracingExcludedPrefixes)
-            }
-        }
-        for i in 0..<instanceCount where !scene.instances[i].flags.contains(.isStatic) {
-            lastTransforms[i] = scene.instances[i].transform
         }
         slotNeedsFullWrite[slot] = false
 
@@ -335,8 +360,26 @@ public final class SceneGPU {
             guard let encoder = commandBuffer.makeAccelerationStructureCommandEncoder() else {
                 throw NightfallError.resourceCreationFailed("acceleration structure encoder for the TLAS refit")
             }
-            encoder.label = "SceneUpdate.refitTLAS"
-            encoder.refit(sourceAccelerationStructure: tlas, descriptor: desc, destinationAccelerationStructure: nil, scratchBuffer: scratch, scratchBufferOffset: 0)
+            // A refit keeps the tree that was built for the old positions and
+            // only grows its boxes: once instances have travelled far from
+            // there (or after many refits) the boxes overlap and traversal
+            // slows down. Then rebuild instead, in place: same descriptor and
+            // instance count, so the same allocation and resource ID (the
+            // argument buffers and the residency set stay valid). Like the
+            // refit, the build is ordered after earlier frames' reads of the
+            // TLAS by Metal's hazard tracking, so frames in flight are safe.
+            let rebuild = (maxDrift > Self.tlasRebuildDrift || refitsSinceBuild >= Self.tlasRebuildInterval) && rebuildScratch != nil
+            if rebuild, let buildScratch = rebuildScratch {
+                encoder.label = "SceneUpdate.rebuildTLAS"
+                encoder.build(accelerationStructure: tlas, descriptor: desc, scratchBuffer: buildScratch, scratchBufferOffset: 0)
+                refitsSinceBuild = 0
+                tlasRebuildCount += 1
+                recordBuildPositions(scene)
+            } else {
+                encoder.label = "SceneUpdate.refitTLAS"
+                encoder.refit(sourceAccelerationStructure: tlas, descriptor: desc, destinationAccelerationStructure: nil, scratchBuffer: scratch, scratchBufferOffset: 0)
+                refitsSinceBuild += 1
+            }
             encoder.endEncoding()
         }
 
@@ -381,6 +424,27 @@ public final class SceneGPU {
         firstFrame = false
     }
 
+    /// Rebuild the TLAS when a dynamic instance's bounds centre has moved more
+    /// than this many times its own size (at least 0.5 m) from where it was
+    /// at the last build.
+    static let tlasRebuildDrift: Float = 4
+    /// ... or after this many refits (slow drift of many instances).
+    static let tlasRebuildInterval = 600
+
+    /// Remembers the dynamic instances' bounds as of a TLAS build.
+    private func recordBuildPositions(_ scene: Scene) {
+        if buildCentres.count != instanceCount {
+            buildCentres = Array(repeating: .zero, count: instanceCount)
+            buildSizes = Array(repeating: 1, count: instanceCount)
+        }
+        scene.instances.withUnsafeBufferPointer { instances in
+            for i in 0..<instanceCount where !instances[i].flags.contains(.isStatic) {
+                buildCentres[i] = worldBounds[i].center
+                buildSizes[i] = max(simd_length(worldBounds[i].extent) * 2, 0.5)
+            }
+        }
+    }
+
     /// Makes acceleration-structure reads in `encoder` wait for this frame's
     /// refit. `FrameContext.bindCommon` calls this.
     public func useAccelerationStructure(_ encoder: MTLComputeCommandEncoder) {
@@ -400,41 +464,51 @@ public final class SceneGPU {
     /// chosen by projected size. `projectionScaleY` is `proj[1][1]` (cot(fovY/2)).
     public func cull(scene: Scene, frustum: Frustum, viewMatrix: simd_float4x4, projectionScaleY: Float,
                      requireFlags: InstanceFlags = .visible) -> (opaque: [DrawItem], transparent: [DrawItem], visibleInstances: Int) {
-        var opaque: [DrawItem] = []
-        var transparent: [DrawItem] = []
+        // Reuse last call's storage: once the caller has dropped last frame's
+        // lists they are uniquely referenced again, so nothing is allocated.
+        var opaque = cullOpaque, transparent = cullTransparent
+        cullOpaque = []; cullTransparent = []
+        opaque.removeAll(keepingCapacity: true)
+        transparent.removeAll(keepingCapacity: true)
         opaque.reserveCapacity(instanceCount)
         var visible = 0
-        for i in 0..<instanceCount {
-            let inst = scene.instances[i]
-            guard inst.flags.isSuperset(of: requireFlags) else { continue }
-            let box = worldBounds[i]
-            guard frustum.intersects(box) else { continue }
-            visible += 1
-            let mesh = meshes[inst.mesh.index]
-            let centerView = viewMatrix.transformPoint(box.center)
-            let depth = -centerView.z
-            var lod = mesh.lods[0]
-            if mesh.lods.count > 1 {
-                let radius = simd_length(box.extent)
-                let fraction = depth > radius ? radius * projectionScaleY / depth : .infinity
-                for candidate in mesh.lods.dropFirst() where fraction < candidate.screenFraction { lod = candidate }
-            }
-            let mirrored = simd_determinant(inst.transform.upperLeft3x3) < 0
-            let isDynamic = !inst.flags.contains(.isStatic)
-            for k in 0..<lod.submeshCount {
-                let sub = lod.firstSubmesh + k
-                let materialIndex: Int
-                if let o = inst.materials, k < o.count { materialIndex = o[k].index } else { materialIndex = Int(submeshes[sub].materialIndex) }
-                let m = materials[materialIndex]
-                let item = DrawItem(instanceIndex: UInt32(i), submeshIndex: UInt32(sub), materialIndex: UInt32(materialIndex),
-                                    alphaMode: AlphaMode(rawValue: m.alphaMode) ?? .opaque,
-                                    shadingModel: ShadingModel(rawValue: m.shadingModel) ?? .defaultLit,
-                                    doubleSided: (m.flags & 1) != 0, mirrored: mirrored, isDynamic: isDynamic, viewDepth: depth)
-                if item.alphaMode == .blend { transparent.append(item) } else { opaque.append(item) }
+        scene.instances.withUnsafeBufferPointer { instances in
+            for i in 0..<instanceCount {
+                let flags = instances[i].flags
+                guard flags.isSuperset(of: requireFlags) else { continue }
+                let box = worldBounds[i]
+                guard frustum.intersects(box) else { continue }
+                visible += 1
+                let meshIndex = instances[i].mesh.index
+                let centerView = viewMatrix.transformPoint(box.center)
+                let depth = -centerView.z
+                var lod = meshes[meshIndex].lods[0]
+                let lodCount = meshes[meshIndex].lods.count
+                if lodCount > 1 {
+                    let radius = simd_length(box.extent)
+                    let fraction = depth > radius ? radius * projectionScaleY / depth : .infinity
+                    for l in 1..<lodCount where fraction < meshes[meshIndex].lods[l].screenFraction { lod = meshes[meshIndex].lods[l] }
+                }
+                let mirrored = simd_determinant(instances[i].transform.upperLeft3x3) < 0
+                let isDynamic = !flags.contains(.isStatic)
+                let overrides = instances[i].materials
+                for k in 0..<lod.submeshCount {
+                    let sub = lod.firstSubmesh + k
+                    let materialIndex: Int
+                    if let o = overrides, k < o.count { materialIndex = o[k].index } else { materialIndex = Int(submeshes[sub].materialIndex) }
+                    let m = materials[materialIndex]
+                    let item = DrawItem(instanceIndex: UInt32(i), submeshIndex: UInt32(sub), materialIndex: UInt32(materialIndex),
+                                        alphaMode: AlphaMode(rawValue: m.alphaMode) ?? .opaque,
+                                        shadingModel: ShadingModel(rawValue: m.shadingModel) ?? .defaultLit,
+                                        doubleSided: (m.flags & 1) != 0, mirrored: mirrored, isDynamic: isDynamic, viewDepth: depth)
+                    if item.alphaMode == .blend { transparent.append(item) } else { opaque.append(item) }
+                }
             }
         }
         opaque.sort { $0.viewDepth < $1.viewDepth }
         transparent.sort { $0.viewDepth > $1.viewDepth }
+        cullOpaque = opaque
+        cullTransparent = transparent
         return (opaque, transparent, visible)
     }
 
@@ -525,8 +599,11 @@ public final class SceneGPU {
         // Queries that use force_opacity(opaque) still see everything as before.
         // The instance mask (NF_RT_MASK_*) selects by kind; see RayTracing.h.
         d.options = options
-        let excluded = excludedPrefixes.contains { inst.name.hasPrefix($0) }
-        d.mask = (inst.flags.contains(.rayTraced) && blasIndex != nil && !excluded) ? mask : 0
+        let excluded = !excludedPrefixes.isEmpty && excludedPrefixes.contains { inst.name.hasPrefix($0) }
+        // Not in the shadow maps, so not in ray-traced shadows either: the
+        // kind bits move to the no-shadow nibble (ShaderTypes.h).
+        let kinds = inst.flags.contains(.castsShadow) ? mask : mask << NFConstants.rtMaskNoShadowShift
+        d.mask = (inst.flags.contains(.rayTraced) && blasIndex != nil && !excluded) ? kinds : 0
         d.intersectionFunctionTableOffset = 0
         d.accelerationStructureIndex = UInt32(blasIndex ?? 0)
         return d
@@ -646,6 +723,8 @@ public final class SceneGPU {
         tlasDescriptor = tdesc
         if hasDynamicInstances {
             refitScratch = try context.makeBuffer(length: max(tsizes.refitScratchBufferSize, 16), label: "TLAS refit scratch", options: .storageModePrivate)
+            rebuildScratch = tscratch
+            recordBuildPositions(scene)
         }
         meshes = mutableMeshes
     }
@@ -654,49 +733,68 @@ public final class SceneGPU {
 
     static func uploadTextures(_ assets: [TextureAsset], context: RenderContext) throws -> [MTLTexture] {
         guard !assets.isEmpty else { return [] }
+        // Check every asset before encoding anything. Pixel uploads take
+        // uncompressed colour formats only: anything else (block compressed,
+        // packed, integer, depth) has no simple row layout here, or cannot be
+        // sampled as float by the shaders.
+        for asset in assets {
+            guard case .pixels(let bytes) = asset.source else { continue }
+            guard let bpp = Self.bytesPerPixel(asset.format) else {
+                throw NightfallError.unsupported("texture '\(asset.name)': pixel format \(asset.format.rawValue) cannot be uploaded from pixels")
+            }
+            let rowBytes = asset.width * bpp
+            guard bytes.count >= rowBytes * asset.height else {
+                throw NightfallError.invalidScene("texture '\(asset.name)' has \(bytes.count) bytes, needs \(rowBytes * asset.height)")
+            }
+        }
         var result: [MTLTexture] = []
+        var staging: [MTLBuffer] = []
         let cb = try context.makeCommandBuffer(label: "Upload textures")
         guard let blit = cb.makeBlitCommandEncoder() else { throw NightfallError.resourceCreationFailed("blit encoder") }
-        var staging: [MTLBuffer] = []
-        for asset in assets {
-            switch asset.source {
-            case .texture(let t):
-                result.append(t)
-            case .pixels(let bytes):
-                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: asset.format, width: asset.width, height: asset.height,
-                                                                 mipmapped: asset.generateMipmaps)
-                d.storageMode = .private
-                d.usage = [.shaderRead]
-                let t = try context.makeTexture(d, label: asset.name)
-                let bpp = Self.bytesPerPixel(asset.format)
-                let rowBytes = asset.width * bpp
-                guard bytes.count >= rowBytes * asset.height else {
-                    throw NightfallError.invalidScene("texture '\(asset.name)' has \(bytes.count) bytes, needs \(rowBytes * asset.height)")
+        do {
+            for asset in assets {
+                switch asset.source {
+                case .texture(let t):
+                    result.append(t)
+                case .pixels(let bytes):
+                    let rowBytes = asset.width * (Self.bytesPerPixel(asset.format) ?? 0)
+                    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: asset.format, width: asset.width, height: asset.height,
+                                                                     mipmapped: asset.generateMipmaps)
+                    d.storageMode = .private
+                    d.usage = [.shaderRead]
+                    let t = try context.makeTexture(d, label: asset.name)
+                    let b = try context.makeBuffer(array: bytes, label: "staging \(asset.name)")
+                    staging.append(b)
+                    blit.copy(from: b, sourceOffset: 0, sourceBytesPerRow: rowBytes, sourceBytesPerImage: rowBytes * asset.height,
+                              sourceSize: MTLSize(width: asset.width, height: asset.height, depth: 1),
+                              to: t, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+                    if asset.generateMipmaps && t.mipmapLevelCount > 1 { blit.generateMipmaps(for: t) }
+                    result.append(t)
                 }
-                let b = try context.makeBuffer(array: bytes, label: "staging \(asset.name)")
-                staging.append(b)
-                blit.copy(from: b, sourceOffset: 0, sourceBytesPerRow: rowBytes, sourceBytesPerImage: rowBytes * asset.height,
-                          sourceSize: MTLSize(width: asset.width, height: asset.height, depth: 1),
-                          to: t, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
-                if asset.generateMipmaps && t.mipmapLevelCount > 1 { blit.generateMipmaps(for: t) }
-                result.append(t)
             }
+        } catch {
+            blit.endEncoding()
+            throw error
         }
         blit.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
         _ = staging
+        if let error = cb.error { throw NightfallError.resourceCreationFailed("texture upload: \(error)") }
         return result
     }
 
-    static func bytesPerPixel(_ f: MTLPixelFormat) -> Int {
+    /// Bytes per pixel of the formats `uploadTextures` accepts from pixels
+    /// (uncompressed, filterable colour formats); nil for any other.
+    static func bytesPerPixel(_ f: MTLPixelFormat) -> Int? {
         switch f {
-        case .r8Unorm, .r8Unorm_srgb: return 1
-        case .rg8Unorm, .r16Float: return 2
-        case .rgba8Unorm, .rgba8Unorm_srgb, .bgra8Unorm, .bgra8Unorm_srgb, .r32Float, .rg16Float: return 4
-        case .rgba16Float, .rg32Float: return 8
+        case .r8Unorm, .r8Unorm_srgb, .r8Snorm: return 1
+        case .rg8Unorm, .rg8Unorm_srgb, .rg8Snorm, .r16Unorm, .r16Snorm, .r16Float: return 2
+        case .rgba8Unorm, .rgba8Unorm_srgb, .rgba8Snorm, .bgra8Unorm, .bgra8Unorm_srgb,
+             .rg16Unorm, .rg16Snorm, .rg16Float, .r32Float, .rgb10a2Unorm, .rg11b10Float: return 4
+        case .rgba16Unorm, .rgba16Snorm, .rgba16Float, .rg32Float: return 8
         case .rgba32Float: return 16
-        default: return 4
+        default: return nil
         }
     }
 

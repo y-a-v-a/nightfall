@@ -73,11 +73,24 @@ enum NFBufferIndex {
 // with NF_RT_MASK_OPAQUE also sees the cutout instances.
 //
 // Use 2 to see through glass; use 1 to leave out whole kinds of instances.
+//
+// Shadows: an instance that is ray traced but does not cast shadows
+// (InstanceFlags without .castsShadow; it is absent from the shadow maps too)
+// carries its kind bits shifted up by NF_RT_MASK_NO_SHADOW_SHIFT (opaque 0x10,
+// glass 0x20, water 0x40, cutout 0x80). Callers keep passing the kind bits
+// above: the trace helpers widen them to both nibbles, except for shadow and
+// visibility queries (nf_trace_occluded, rt_occluded, rt_visibility, or any
+// helper given NF_RT_MASK_SHADOW_RAY), which see shadow casters only.
 #define NF_RT_MASK_OPAQUE 0x01u   // opaque submeshes
 #define NF_RT_MASK_GLASS  0x02u   // alpha-blend submeshes (glass, transmission tint)
 #define NF_RT_MASK_WATER  0x04u   // water-proxy geometry (shading model water)
 #define NF_RT_MASK_CUTOUT 0x08u   // instances with alpha-tested submeshes (only this bit)
 #define NF_RT_MASK_ALL    0xFFu   // everything (the default of every trace helper)
+#define NF_RT_MASK_KINDS  0x0Fu   // the kind bits of shadow-casting instances
+#define NF_RT_MASK_NO_SHADOW_SHIFT 4u
+#define NF_RT_MASK_NO_SHADOW 0xF0u   // the kind bits of instances that cast no shadow
+// Not an instance bit: a trace-helper flag for shadow / visibility queries.
+#define NF_RT_MASK_SHADOW_RAY 0x100u
 
 // NFSceneUniforms.flags
 #define NF_SCENE_FLAG_RAY_TRACING 1u   // the acceleration structure is bound

@@ -57,7 +57,7 @@ public struct Environment: Sendable {
         public var baseAltitude: Float = 1500
         /// Vertical extent of the layer (m).
         public var thickness: Float = 800
-        /// Extinction scale, 0…1 (1 ≈ 0.06 /m inside dense cloud).
+        /// Extinction scale, 0…1 (1 = 0.12 /m inside fully dense cloud).
         public var density: Float = 0.5
         /// Shape, 0…1: 0 = flat stratus deck, 1 = heaped cumulus (added by the atmosphere group).
         public var type: Float = 0.3

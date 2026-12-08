@@ -151,20 +151,25 @@ public enum GlareModel {
     /// lens scatter (`strength`, falling like r^-`tail`), diffraction from the curved part of
     /// the aperture (r^-3, from the f-number), and halation (a glow of `halationRadius` mm).
     /// Their sum per channel is the share of light the glare takes from the image.
+    /// `optics` gives the pixel pitch (needed for halation) and the aperture; `diffraction`
+    /// false leaves out only the aperture's diffraction (`Post.diffractionGlare`), not the
+    /// film's halation.
     public static func bloomWeights(levels: Int, strength: Float, tail: Float, halation: Float, halationRadius: Float,
-                                    optics o: Optics?) -> [SIMD3<Float>] {
+                                    optics o: Optics?, diffraction includeDiffraction: Bool = true) -> [SIMD3<Float>] {
         guard levels > 0 else { return [] }
         var w = [SIMD3<Float>](repeating: .zero, count: levels)
         // Lens scatter.
         let scatter = powerLawWeights(levels: levels, tail: tail)
         for i in 0..<levels { w[i] += SIMD3(repeating: max(strength, 0) * scatter[i]) }
         if let o {
-            // Diffraction from the curved part of the edge (all of it for a round aperture), beyond
-            // the smallest level's radius. The straight part is drawn as spikes.
-            let round = 1 - o.straightFraction
-            let diffraction = round * diffractedBeyond(radius: bloomLevelRadius(0), o)
-            let cubic = powerLawWeights(levels: levels, tail: 3)
-            for i in 0..<levels { w[i] += diffraction * cubic[i] }
+            if includeDiffraction {
+                // Diffraction from the curved part of the edge (all of it for a round aperture), beyond
+                // the smallest level's radius. The straight part is drawn as spikes.
+                let round = 1 - o.straightFraction
+                let diffraction = round * diffractedBeyond(radius: bloomLevelRadius(0), o)
+                let cubic = powerLawWeights(levels: levels, tail: 3)
+                for i in 0..<levels { w[i] += diffraction * cubic[i] }
+            }
             // Halation: a Gaussian in log-radius around the glow's size in pixels.
             if halation > 0, halationRadius > 0 {
                 let target = log2(max(halationRadius / o.pixelPitch, 1))

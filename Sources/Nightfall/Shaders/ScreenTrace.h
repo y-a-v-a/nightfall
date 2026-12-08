@@ -95,7 +95,12 @@ inline RTScreenTraceResult rt_screen_trace(texture2d<float> hiz, constant NFFram
         float zmin = hiz.read(uint2(cell), uint(level)).r;
 
         float2 cellLo = float2(cell) * cellSize;
-        float2 bound = select(cellLo, cellLo + cellSize, ds > 0.0f);
+        // The last cell of a level also covers the odd rows and columns folded
+        // in below it (DepthPyramid.metal): it reaches the edge of the valid
+        // region, not cellLo + cellSize. Using the nominal size there gave
+        // tExit = t in that strip and the ray crept on by tEps per iteration.
+        float2 cellHi = select(cellLo + cellSize, size, cell == levelSize - 1);
+        float2 bound = select(cellLo, cellHi, ds > 0.0f);
         float2 tb = (bound - s0) / select(ds, float2(1e-12f), abs(ds) < 1e-12f);
         tb = select(tb, float2(INFINITY), abs(ds) < 1e-12f);
         float tExit = min(min(tb.x, tb.y), tEnd);

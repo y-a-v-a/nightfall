@@ -30,6 +30,9 @@ import Nightfall
 //   --quit-after seconds              window: quit after this long
 //   --fly-at seconds                  headless: follow the flythrough path, the last frame at this
 //                                     time (frames are 1/35 s apart, as in the window)
+//   --video file.mov|file.mp4 [--fps 60] [--seconds s] [--warmup n]
+//                                     render the flythrough path off-screen and encode it (HEVC), one
+//                                     loop by default; 1920x1080 unless --width/--height (VideoExport.swift)
 //   --drawable WxH                    window: render and present at this size whatever the window
 //                                     size (e.g. 2560x1440 on a smaller display)
 //   --stability n --stability-out dir [--crop name=x,y,w,h ...] [--stability-dump]
@@ -80,6 +83,11 @@ struct Options {
     var drawableSize: SIMD2<Int>?
     /// Headless: render the flythrough path, ending at this time (s).
     var flyAt: Double?
+    // Video mode (VideoExport.swift).
+    var video: String?
+    var fps = 60
+    var seconds: Double?
+    var sizeGiven = false
     // Stability mode (Stability.swift).
     var stability: Int?
     var stabilityOut = "stability"
@@ -110,8 +118,8 @@ func parseOptions(_ args: [String]) -> Options {
         switch a {
         case "--headless": o.headless = true
         case "--out": o.out = value(a)
-        case "--width": o.width = int(a)
-        case "--height": o.height = int(a)
+        case "--width": o.width = int(a); o.sizeGiven = true
+        case "--height": o.height = int(a); o.sizeGiven = true
         case "--frames": o.frames = int(a)
         case "--view":
             let v = value(a)
@@ -147,6 +155,11 @@ func parseOptions(_ args: [String]) -> Options {
         case "--fly-at":
             guard let t = Double(value(a)), t >= 0 else { fail("--fly-at expects seconds") }
             o.flyAt = t
+        case "--video": o.video = value(a)
+        case "--fps": o.fps = int(a)
+        case "--seconds":
+            guard let t = Double(value(a)), t > 0 else { fail("--seconds expects seconds") }
+            o.seconds = t
         case "--quit-after":
             guard let t = Double(value(a)), t > 0 else { fail("--quit-after expects seconds") }
             o.quitAfter = t
@@ -164,6 +177,7 @@ func parseOptions(_ args: [String]) -> Options {
         }
         i += 1
     }
+    if o.video != nil, !o.sizeGiven { o.width = 1920; o.height = 1080 }
     return o
 }
 
@@ -265,6 +279,8 @@ if options.list {
 }
 if options.bench {
     runBenchmark(options)
+} else if options.video != nil {
+    runVideo(options)
 } else if options.headless {
     runHeadless(options)
 } else {

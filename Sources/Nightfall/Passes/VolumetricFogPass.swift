@@ -48,6 +48,8 @@ public final class VolumetricFogPass: RenderPass {
     private let ambientBuffer: MTLBuffer
 
     private var farNeutral = false
+    /// fogVolume holds (0,0,0,1) (cleared by writeNeutral, nothing integrated since).
+    private var volumeNeutral = false
 
     private static let inject: TextureKey = "fog.inject"
     private static let injectHistory: TextureKey = "fog.injectHistory"
@@ -103,6 +105,7 @@ public final class VolumetricFogPass: RenderPass {
         try resources.registerHistory(.fogFarScatter, history: Self.farScatterHistory, TextureSpec(.rgba16Float, half))
         try resources.registerHistory(.fogFarTransmittance, history: Self.farTransmittanceHistory, TextureSpec(.rgba16Float, half, clear: .one))
         farNeutral = false
+        volumeNeutral = false
     }
 
     private func passParams(_ frame: FrameContext, flags: Flags) -> PassParams {
@@ -118,7 +121,7 @@ public final class VolumetricFogPass: RenderPass {
                           jitter: jitter,
                           sizes: SIMD4(Float(half.x), Float(half.y), Float(frame.renderSize.x), Float(frame.renderSize.y)),
                           far: SIMD4(Float(max(4, v.farSteps)), 0.85, v.froxelRange,
-                                     frame.settings.clouds.quarterResolution ? 4 : 2))
+                                     Float(CloudPass.traceScale(frame.settings))))
     }
 
     /// The lighting argument buffer DeferredLightingPass fills every frame
@@ -158,6 +161,7 @@ public final class VolumetricFogPass: RenderPass {
             enc.setAtmosphere(atmo)
             enc.setValue(params, index: NFBufferIndex.pass + 1)
         }
+        volumeNeutral = false
         try integrateKernel.dispatch(frame, width: g.x, height: g.y, label: "integrate") { enc in
             enc.setTextures([frame.texture(Self.inject), frame.texture(.fogVolume)], startingAt: 0)
             enc.setValue(params, index: NFBufferIndex.pass + 1)
@@ -219,9 +223,13 @@ public final class VolumetricFogPass: RenderPass {
     /// runs so clouds in front of opaque surfaces are applied.
     public func writeNeutral(frame: FrameContext) throws {
         for key in [Self.inject, .fogFarScatter, .fogFarTransmittance] { frame.resources.discardHistory(key) }
-        let volume = frame.texture(.fogVolume)
-        try clearKernel.dispatch(frame, width: volume.width, height: volume.height, depth: volume.depth, label: "clear") { enc in
-            enc.setTexture(volume, index: 0)
+        // The froxel volume (1.8 M cells by default) is cleared once, then left alone while the fog stays off.
+        if !volumeNeutral {
+            let volume = frame.texture(.fogVolume)
+            try clearKernel.dispatch(frame, width: volume.width, height: volume.height, depth: volume.depth, label: "clear") { enc in
+                enc.setTexture(volume, index: 0)
+            }
+            volumeNeutral = true
         }
         try clearFar(frame)
         var flags: Flags = []

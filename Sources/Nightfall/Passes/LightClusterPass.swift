@@ -40,6 +40,24 @@ public final class LightClusterPass: RenderPass {
         assign = try ComputeKernel(context, file: "LightCluster.metal", function: "light_cluster_assign")
         all = try ComputeKernel(context, file: "LightCluster.metal", function: "light_cluster_all")
         debug = try ComputeKernel(context, file: "LightCluster.metal", function: "light_cluster_debug")
+        // light_cluster_assign runs one cluster per SIMD group and strides
+        // its lanes by 32 (simd_prefix_exclusive_sum, simd_sum and the list
+        // writes assume all 32 lanes), with 4 clusters per threadgroup.
+        try Self.checkAssignPipeline(threadExecutionWidth: assign.pipeline.threadExecutionWidth,
+                                     maxThreads: assign.pipeline.maxTotalThreadsPerThreadgroup)
+    }
+
+    static let simdWidth = 32
+    static let clustersPerGroup = 4
+
+    /// Throws when the GPU cannot run `light_cluster_assign` as written.
+    static func checkAssignPipeline(threadExecutionWidth: Int, maxThreads: Int) throws {
+        guard threadExecutionWidth == simdWidth else {
+            throw NightfallError.unsupported("LightClusterPass needs a SIMD group width of \(simdWidth), the GPU has \(threadExecutionWidth)")
+        }
+        guard maxThreads >= simdWidth * clustersPerGroup else {
+            throw NightfallError.unsupported("LightClusterPass needs \(simdWidth * clustersPerGroup) threads per threadgroup, the pipeline allows \(maxThreads)")
+        }
     }
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
@@ -85,9 +103,9 @@ public final class LightClusterPass: RenderPass {
         enc.setBuffer(counter, offset: 0, index: NFBufferIndex.pass + 4)
         enc.setBuffer(candidates, offset: 0, index: NFBufferIndex.pass + 5)
         enc.setComputePipelineState(assign.pipeline)
-        let clustersPerGroup = 4
-        enc.dispatchThreadgroups(MTLSize(width: NFConstants.clusterCount / clustersPerGroup, height: 1, depth: 1),
-                                 threadsPerThreadgroup: MTLSize(width: 32 * clustersPerGroup, height: 1, depth: 1))
+        let clustersPerGroup = Self.clustersPerGroup   // NF_CLUSTERS_PER_GROUP
+        enc.dispatchThreadgroups(MTLSize(width: (NFConstants.clusterCount + clustersPerGroup - 1) / clustersPerGroup, height: 1, depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: Self.simdWidth * clustersPerGroup, height: 1, depth: 1))
         enc.endEncoding()
 
         if frame.debugView == .clusters { try drawDebug(frame) }

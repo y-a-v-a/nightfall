@@ -147,12 +147,19 @@ public final class ShadowAtlasAllocator {
     // Full quadtree stored by level: level 0 is the whole atlas.
     private var levels: [[Node]]
 
+    /// The quadtree halves exactly, so `size` and `minTile` are rounded down
+    /// to powers of two (at least 1; `minTile` at most `size`).
     public init(size: Int, minTile: Int = 64) {
-        self.size = size
-        self.minTile = min(minTile, size)
+        func powerOfTwo(atMost n: Int) -> Int {
+            var p = 1
+            while p <= n / 2 { p *= 2 }
+            return p
+        }
+        self.size = powerOfTwo(atMost: size)
+        self.minTile = powerOfTwo(atMost: min(minTile, self.size))
         var levels: [[Node]] = []
         var n = 1
-        var s = size
+        var s = self.size
         while s >= self.minTile {
             levels.append(Array(repeating: .free, count: n * n))
             n *= 2
@@ -162,6 +169,7 @@ public final class ShadowAtlasAllocator {
     }
 
     private func level(forTile tile: Int) -> Int? {
+        guard tile > 0 else { return nil }
         var s = size, l = 0
         while s > tile { s /= 2; l += 1 }
         return s == tile && l < levels.count ? l : nil

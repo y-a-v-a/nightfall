@@ -48,10 +48,10 @@ public final class CloudPass: RenderPass {
 
     /// Render pixels per trace pixel along each axis: a quarter of the
     /// resolution (1/16 of the pixels) by default, half otherwise.
-    private func traceScale(_ settings: RenderSettings) -> Int { settings.clouds.quarterResolution ? 4 : 2 }
+    static func traceScale(_ settings: RenderSettings) -> Int { settings.clouds.quarterResolution ? 4 : 2 }
 
     public func resize(context: RenderContext, resources: FrameResources) throws {
-        let scale = 1 / Float(traceScale(resources.settings))
+        let scale = 1 / Float(Self.traceScale(resources.settings))
         try resources.register(Self.trace, TextureSpec(.rgba16Float, .render(scale), clear: .color(0, 0, 0, 1)))
         try resources.register(.cloudLayerDepth, TextureSpec(.rg32Float, .render(scale)))
         try resources.registerHistory(.cloudLayer, history: Self.historyPrev,
@@ -73,12 +73,13 @@ public final class CloudPass: RenderPass {
         }
         neutralWritten = false
         let params = AtmosphereModel.params(frame: frame)
-        let scale = traceScale(frame.settings)
+        let scale = Self.traceScale(frame.settings)
         let trace = frame.texture(Self.trace)
         let s = frame.settings.clouds
         let valid = frame.validSize(Self.trace)
         var tp = TraceParams(sizes: SIMD4(Float(valid.x), Float(valid.y), Float(frame.renderSize.x), Float(frame.renderSize.y)),
-                             maxSteps: UInt32(max(8, s.maxSteps)), lightSteps: UInt32(max(1, s.lightSteps)),
+                             // Cloud.metal clamps the step count to [12, maxSteps]: maxSteps must not be below 12.
+                             maxSteps: UInt32(max(12, s.maxSteps)), lightSteps: UInt32(max(1, s.lightSteps)),
                              temporalBlend: simd_clamp(s.temporalBlend, 0, 0.98), traceScale: UInt32(scale))
         try traceKernel.dispatch(frame, width: valid.x, height: valid.y, label: "trace") { enc in
             enc.setTextures([frame.texture(.depth), noise.base, noise.detail, noise.weather, frame.texture(.skyViewLUT),

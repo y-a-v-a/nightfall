@@ -36,14 +36,20 @@ final class DistantLightTests: XCTestCase {
         }
     }
 
-    /// The point-sprite footprint must deposit the same total weight wherever the light falls
-    /// within a pixel and for any footprint size at or above the minimum.
+    /// The point-sprite footprint (view and panorama: the Gaussian integrated over each pixel) must deposit
+    /// the same total weight wherever the light falls within a pixel and for any footprint size at or above
+    /// the minimum, including the default minimum (`minFootprintPixels` 1.05: sigma 0.446, which the
+    /// panorama always uses). A Gaussian sampled at pixel centres summed to 0.916 to 1.086 at that sigma.
     func testFootprintWeightsSumToOne() {
+        let defaultSigma = RenderSettings.DistantLights().minFootprintPixels / DistantLightMath.fwhmPerSigma
+        XCTAssertEqual(defaultSigma, 0.446, accuracy: 0.001)
         let minimumSigma = 1.5 / DistantLightMath.fwhmPerSigma
-        for sigma in [minimumSigma, 1, 2.5, 6] {
-            for centre in [SIMD2<Float>(10.5, 10.5), SIMD2(10.0, 10.0), SIMD2(10.13, 10.77), SIMD2(10.9, 10.02)] {
+        for sigma in [defaultSigma, minimumSigma, 1, 2.5, 6] {
+            for centre in [SIMD2<Float>(10.5, 10.5), SIMD2(10.0, 10.0), SIMD2(10.13, 10.77), SIMD2(10.9, 10.02),
+                           SIMD2(10.0, 10.5), SIMD2(10.25, 10.25)] {
                 let total = DistantLightMath.footprintWeights(centre: centre, sigma: sigma).reduce(0) { $0 + $1.weight }
-                XCTAssertEqual(total, 1, accuracy: 0.03, "sigma \(sigma) centre \(centre)")
+                // Only the Gaussian beyond 3 sigma is lost: at most 1 - 0.9973^2.
+                XCTAssertEqual(total, 0.9973, accuracy: 0.003, "sigma \(sigma) centre \(centre)")
             }
         }
     }

@@ -42,6 +42,8 @@ struct TAAParams {
     float antiFlicker;    // clip-box widening for trusted pixels
     float historyValid;   // 0 on the first frame / after a cut
     float litBase;        // 1: also write the result, alpha 0, into litBase (DistantLightsPass draws onto it)
+    float prevDepthValid; // 1 when taa.prevDepth is last frame's (0 after MetalFX or native frames)
+    float _pad0, _pad1, _pad2;
 };
 
 constant float2 kOffsets[9] = {
@@ -50,8 +52,9 @@ constant float2 kOffsets[9] = {
     float2(-1,  1), float2(0,  1), float2(1,  1),
 };
 
+// Finite and positive whatever the camera or ExposurePass produced (nf_exposure_value).
 static inline float taa_exposure(constant NFExposure& e, constant NFFrameUniforms& frame) {
-    return e.exposure > 0.0f ? e.exposure : frame.exposure;
+    return nf_exposure_value(e, frame);
 }
 
 kernel void taa_resolve(texture2d<float> sceneColor [[texture(0)]],
@@ -118,8 +121,10 @@ kernel void taa_resolve(texture2d<float> sceneColor [[texture(0)]],
     bool offscreen = any(prevUV < 0.0f) || any(prevUV > 1.0f);
 
     // Disocclusion: does last frame's depth at the reprojected spot match where this surface was?
+    // Without last frame's depth (the first TAA frame after MetalFX or native frames: taa.prevDepth is
+    // older than that) nothing confirms the history, so it gets the cautious, untrusted treatment.
     float trust = 0.0f;
-    if (p.historyValid > 0.5f && !offscreen) {
+    if (p.historyValid > 0.5f && p.prevDepthValid > 0.5f && !offscreen) {
         float2 sampleUV = (float2(closestPixel) + 0.5f) / renderSize;   // jittered pixel centre, matches the jittered matrices
         float3 world = nf_world_position(sampleUV, closestDepth, frame);
         float expected = closestDepth > 0.0f ? -(frame.prevView * float4(world, 1.0f)).z : NF_SKY_LINEAR_DEPTH;
@@ -151,7 +156,10 @@ kernel void taa_resolve(texture2d<float> sceneColor [[texture(0)]],
         float4 hist = history.sample(nf_linear_clamp, prevUV, level(0));
         float3 histC = max(nf_sample_catmull_rom(history, prevUV, outputSize), 0.0f);
         histC = nf_sanitize(histC);
-        float histWeight = hist.a;
+        // The accumulated weight is history too: a NaN or inf in it (from any one bad frame) would
+        // otherwise stay in the history for good. Bit-pattern test: fast math folds isnan().
+        float maxWeight = 1.0f / max(p.minBlend, 1e-3f);
+        float histWeight = nf_sanitize_range(hist.a, 0.0f, maxWeight, 0.0f);
         float3 histT = nf_perceptual(histC, e);
         float3 histY = nf_rgb_to_ycocg(histT);
 
@@ -197,15 +205,14 @@ kernel void taa_resolve(texture2d<float> sceneColor [[texture(0)]],
         float motionish = 1.0f - still;
         float lumaWeightCur = 1.0f / (1.0f + motionish * currentY.x * 4.0f);
         float lumaWeightHist = 1.0f / (1.0f + motionish * keptY.x * 4.0f);
-        float maxWeight = 1.0f / max(p.minBlend, 1e-3f);
-        histWeight = min(histWeight, maxWeight);
+        histWeight = nf_sanitize_range(histWeight, 0.0f, maxWeight, 0.0f);
         float a = curWeight * lumaWeightCur;
         float b = histWeight * lumaWeightHist;
         // Blend in linear light (energy-correct for lamps sampled on only some frames).
         // Untouched history goes through as is (the perceptual inverse is ill-conditioned for lamps).
         float3 keptC = all(abs(keptY - histY) < 1e-5f) ? histC : nf_perceptual_inverse(max(nf_ycocg_to_rgb(keptY), 0.0f), e);
         outC = (currentC * a + keptC * b) / max(a + b, 1e-6f);
-        outWeight = min(histWeight + curWeight, maxWeight);
+        outWeight = nf_sanitize_range(histWeight + curWeight, 0.0f, maxWeight, 0.0f);
     }
     float3 result = nf_sanitize(outC);
     resolved.write(float4(result, outWeight), gid);

@@ -259,7 +259,7 @@ public struct RenderSettings: Equatable, Sendable {
         public var mode: Mode = .taa
         /// Internal render size relative to output size (contract default 0.67).
         public var renderScale: Float = 0.67
-        /// Length of the Halton(2,3) jitter sequence.
+        /// Length of the Halton(2,3) jitter sequence at render scale 1.
         public var jitterSequenceLength = 8
         /// Output sharpening after the temporal resolve (0 = off, 1 = strong).
         public var sharpness: Float = 0.2
@@ -349,9 +349,15 @@ public struct RenderSettings: Equatable, Sendable {
         public var rayTracedReflections = true
         /// Unused since glass reflections moved to ForwardReflectionsPass (the pane
         /// is a thin slab; its back surface is in the slab's total reflectance).
+        @available(*, deprecated, message: "Unused; has no effect.")
         public var secondSurfaceReflection = true
         /// Unused; see `secondSurfaceReflection`.
-        public var glassThickness: Float = 0.012
+        @available(*, deprecated, message: "Unused; has no effect.")
+        public var glassThickness: Float {
+            get { unusedGlassThickness }
+            set { unusedGlassThickness = newValue }
+        }
+        fileprivate var unusedGlassThickness: Float = 0.012
     }
 
     /// SkinPass.
@@ -410,6 +416,175 @@ public struct RenderSettings: Equatable, Sendable {
     public var debug = Debug()
 
     public init() {}
+
+    /// Returns validated settings without changing the caller's values.
+    /// Every non-finite Float is replaced by that field's default before clamping.
+    public func sanitized() -> RenderSettings {
+        var s = self
+        let defaults = RenderSettings()
+        let floatFields: [WritableKeyPath<RenderSettings, Float>] = [
+            \.shadows.maxDistance,
+            \.shadows.contactShadowLength,
+            \.reflections.maxRoughness,
+            \.reflections.mirrorRayLength,
+            \.volumetrics.froxelRange,
+            \.volumetrics.temporalBlend,
+            \.clouds.temporalBlend,
+            \.post.adaptationSpeed,
+            \.post.adaptationSpeedUp,
+            \.post.exposureCompensation,
+            \.post.minEV100,
+            \.post.maxEV100,
+            \.post.meteringLowPercentile,
+            \.post.meteringHighPercentile,
+            \.post.meteringCentreWeight,
+            \.post.apertureRotation,
+            \.post.apertureRoundness,
+            \.post.bokehCatsEye,
+            \.post.maxBokehRadius,
+            \.post.bloomStrength,
+            \.post.bloomTail,
+            \.post.halation,
+            \.post.halationRadius,
+            \.post.bloomThreshold,
+            \.post.bloomDirt,
+            \.post.bloomFireflyReduction,
+            \.post.lensThreshold,
+            \.post.starIntensity,
+            \.post.starLength,
+            \.post.starMinimumLength,
+            \.post.ghostIntensity,
+            \.post.haloIntensity,
+            \.post.anamorphicStreak,
+            \.post.chromaticAberration,
+            \.post.distortion,
+            \.post.toneContrast,
+            \.post.toneShoulder,
+            \.post.hueRestore,
+            \.post.toneInset,
+            \.post.whiteBalance,
+            \.post.whiteBalanceTint,
+            \.post.farExposureOffset,
+            \.post.farExposureStart,
+            \.post.farExposureEnd,
+            \.post.gradeIntensity,
+            \.post.vignette,
+            \.post.grain,
+            \.post.edrHeadroom,
+            \.upscaling.renderScale,
+            \.upscaling.sharpness,
+            \.upscaling.taaMinBlend,
+            \.upscaling.taaAntiFlicker,
+            \.dynamicResolution.targetFrameMilliseconds,
+            \.dynamicResolution.minScale,
+            \.dynamicResolution.maxScale,
+            \.dynamicResolution.step,
+            \.distantLights.minFootprintPixels,
+            \.distantLights.maxPointSizePixels,
+            \.distantLights.nearFadeStart,
+            \.distantLights.nearFadeEnd,
+            \.distantLights.maxDistance,
+            \.distantLights.thinningStartDistance,
+            \.distantLights.maxLightsPerPixel,
+            \.distantLights.twinkle,
+            \.distantLights.twinkleStartDistance,
+            \.distantLights.twinkleFullDistance,
+            \.distantLights.flickerFraction,
+            \.distantLights.haloStrength,
+            \.distantLights.aureole,
+            \.distantLights.mirrorDensity,
+            \.water.shorelineSoftness,
+            \.transparents.unusedGlassThickness,
+            \.skin.defaultScatterWidth,
+        ]
+        for field in floatFields where !s[keyPath: field].isFinite {
+            s[keyPath: field] = defaults[keyPath: field]
+        }
+        func clamp<T: Comparable>(_ value: T, _ low: T, _ high: T) -> T {
+            min(high, max(low, value))
+        }
+
+        // Local atlas: nearest power of two in 512...8192 (ties round up).
+        let atlas = clamp(s.shadows.localAtlasResolution, 512, 8192)
+        let powers = [512, 1024, 2048, 4096, 8192]
+        s.shadows.localAtlasResolution = powers.min {
+            let a = abs($0 - atlas), b = abs($1 - atlas)
+            return a == b ? $0 > $1 : a < b
+        }!
+        // Froxel dimensions: (8, 8, 8)...(512, 512, 256), componentwise.
+        s.volumetrics.froxelGrid = SIMD3(clamp(s.volumetrics.froxelGrid.x, 8, 512),
+                                       clamp(s.volumetrics.froxelGrid.y, 8, 512),
+                                       clamp(s.volumetrics.froxelGrid.z, 8, 256))
+        // Cascade count: 1...4.
+        s.shadows.cascadeCount = clamp(s.shadows.cascadeCount, 1, 4)
+        // Cascade resolution: 256...8192.
+        s.shadows.cascadeResolution = clamp(s.shadows.cascadeResolution, 256, 8192)
+        // Local updates per frame: at least 1.
+        s.shadows.localUpdatesPerFrame = max(1, s.shadows.localUpdatesPerFrame)
+        // Shadow distance: strictly positive (at least the smallest positive Float).
+        s.shadows.maxDistance = max(Float.leastNonzeroMagnitude, s.shadows.maxDistance)
+        // Contact shadow length: at least 0.
+        s.shadows.contactShadowLength = max(0, s.shadows.contactShadowLength)
+        // GI rays per pixel: 1...16.
+        s.gi.raysPerPixel = clamp(s.gi.raysPerPixel, 1, 16)
+        // GI history: 1...1024 frames.
+        s.gi.maxHistory = clamp(s.gi.maxHistory, 1, 1024)
+        // Reflection roughness: 0...1.
+        s.reflections.maxRoughness = clamp(s.reflections.maxRoughness, 0, 1)
+        // Mirror ray length: 1...400 metres.
+        s.reflections.mirrorRayLength = clamp(s.reflections.mirrorRayLength, 1, 400)
+        // Froxel range: at least 1 metre.
+        s.volumetrics.froxelRange = max(1, s.volumetrics.froxelRange)
+        // Froxel temporal blend: 0...0.98.
+        s.volumetrics.temporalBlend = clamp(s.volumetrics.temporalBlend, 0, 0.98)
+        // Far raymarch steps: 1...256.
+        s.volumetrics.farSteps = clamp(s.volumetrics.farSteps, 1, 256)
+        // Cloud march steps: 12...512.
+        s.clouds.maxSteps = clamp(s.clouds.maxSteps, 12, 512)
+        // Cloud light steps: 1...32.
+        s.clouds.lightSteps = clamp(s.clouds.lightSteps, 1, 32)
+        // Cloud temporal blend: 0...0.98.
+        s.clouds.temporalBlend = clamp(s.clouds.temporalBlend, 0, 0.98)
+        // Render scale: 0.25...1.
+        s.upscaling.renderScale = clamp(s.upscaling.renderScale, 0.25, 1)
+        // Base jitter sequence: 1...1024 frames.
+        s.upscaling.jitterSequenceLength = clamp(s.upscaling.jitterSequenceLength, 1, 1024)
+        // Sharpness: 0...1.
+        s.upscaling.sharpness = clamp(s.upscaling.sharpness, 0, 1)
+        // Minimum TAA blend: 0.01...1.
+        s.upscaling.taaMinBlend = clamp(s.upscaling.taaMinBlend, 0.01, 1)
+        // Skin samples: 3...63, rounded up to an odd count.
+        s.skin.samples = clamp(s.skin.samples, 3, 63) | 1
+        // Dynamic minimum scale: 0.25...1.
+        s.dynamicResolution.minScale = clamp(s.dynamicResolution.minScale, 0.25, 1)
+        // Dynamic maximum scale: minimum scale...1 (raises a reversed maximum).
+        s.dynamicResolution.maxScale = clamp(s.dynamicResolution.maxScale, s.dynamicResolution.minScale, 1)
+        // Dynamic scale step: 0.005...0.5.
+        s.dynamicResolution.step = clamp(s.dynamicResolution.step, 0.005, 0.5)
+        // Target frame time: at least 1 ms.
+        s.dynamicResolution.targetFrameMilliseconds = max(1, s.dynamicResolution.targetFrameMilliseconds)
+        // EDR headroom: at least 1.
+        s.post.edrHeadroom = max(1, s.post.edrHeadroom)
+        // Maximum EV100: at least minimum EV100.
+        s.post.maxEV100 = max(s.post.minEV100, s.post.maxEV100)
+        // Metering low percentile: 0...the Float immediately below 1.
+        s.post.meteringLowPercentile = clamp(s.post.meteringLowPercentile, 0, Float(1).nextDown)
+        // Metering high percentile: strictly above low, at most 1.
+        s.post.meteringHighPercentile = clamp(s.post.meteringHighPercentile, s.post.meteringLowPercentile.nextUp, 1)
+        // Aperture blades: at least 0.
+        s.post.apertureBlades = max(0, s.post.apertureBlades)
+        // Maximum bokeh radius: 0...0.25.
+        s.post.maxBokehRadius = clamp(s.post.maxBokehRadius, 0, 0.25)
+        // Mirror plane count: at least 0.
+        s.distantLights.maxMirrorPlanes = max(0, s.distantLights.maxMirrorPlanes)
+        // Minimum light footprint: at least 0.5 pixels.
+        s.distantLights.minFootprintPixels = max(0.5, s.distantLights.minFootprintPixels)
+        // Maximum light point size: at least 1 pixel.
+        s.distantLights.maxPointSizePixels = max(1, s.distantLights.maxPointSizePixels)
+        // Lights per pixel: strictly positive (at least the smallest positive Float).
+        s.distantLights.maxLightsPerPixel = max(Float.leastNonzeroMagnitude, s.distantLights.maxLightsPerPixel)
+        return s
+    }
 
     /// The settings to use on this device. Presets assume hardware ray tracing
     /// (the article's settings: GI on 1/4 of the pixels, half-resolution
@@ -480,7 +655,6 @@ public struct RenderSettings: Equatable, Sendable {
             s.water.rayTracedReflections = false
             s.transparents.reflectionSteps = 20
             s.transparents.rayTracedReflections = false
-            s.transparents.secondSurfaceReflection = false
             s.skin.samples = 7
         case .medium:
             s.shadows.cascadeCount = 3

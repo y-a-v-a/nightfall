@@ -2,7 +2,8 @@
 //
 // final = encode(dither(grain(LUT(display(vignette(WB(exposure ·
 //                (keep·postColor + bloom + lensFlare))))))))
-// where bloom is the light the glare moved (BloomPass) and keep = 1 - its share, per channel.
+// where bloom is the light the glare moved (BloomPass) and keep·postColor stands for
+// postColor − share·taken (taken = postColor, or its part over the bloom threshold), per channel.
 //
 // Display transforms (scene-linear Rec.709 in, display-linear out):
 //   agx   — AgX-style: inset matrix (pulls saturated colours slightly towards
@@ -23,7 +24,8 @@
 // clean), triangular dither whose amplitude never exceeds the distance to 0 or
 // 1 (so blacks are not lifted), and output encoding: sRGB targets get linear
 // values (hardware encodes), rgba16Float + EDR gets extended linear values up
-// to the EDR headroom.
+// to the EDR headroom (1.0 = SDR white; middle grey at the same level as in
+// SDR; ACES stays within SDR white, see output_bake_lut).
 //
 // Inputs:  postColor, bloomPyramid (mip 0), lensFlare, exposure buffer, grade
 //          LUT, and for debug views the G-buffer, lighting terms and `debug`.
@@ -42,9 +44,10 @@ struct OutputParams {
     float4 film;       // x 1 = add the glare (bloom), y vignette, z grain amplitude, w EDR headroom (0 = SDR)
     float4 lens;       // x chromatic aberration (output px at the corner), y distortion, z aspect, w AgX inset strength
     float4 sharpen;    // x RCAS sharpness (0 = off), y/z log2 range of the baked LUT, w its size
-    float4 bloomKeep;  // rgb = share of the image the glare leaves in place (1 - its strength per channel)
+    float4 bloomKeep;  // rgb = 1 - the share the glare took per channel, w = its threshold (0 = it took from all of the image)
     uint flags;        // see OutputFlag
-    uint _pad0, _pad1, _pad2;
+    float ditherLSB;   // one step of the target's encoding (1/255 for 8-bit, 1/1023 for 10-bit unorm, …)
+    uint _pad1, _pad2;
 };
 
 enum OutputFlag : uint {
@@ -162,6 +165,13 @@ static float3 rcas(texture2d<float> src, uint2 gid, float e, float sharpness) {
     return rcas_unmap(max(r, 0.0f), e);
 }
 
+// RCAS's change at the pixel nearest to `uv` (for the lens path, which samples between pixels).
+static float3 rcas_delta(texture2d<float> src, float2 uv, float e, float sharpness) {
+    int2 mx = int2(src.get_width(), src.get_height()) - 1;
+    uint2 p = uint2(clamp(int2(floor(uv * float2(src.get_width(), src.get_height()))), int2(0), mx));
+    return rcas(src, p, e, sharpness) - nf_sanitize(src.read(p).rgb);
+}
+
 static float3 heat(float t) {
     t = saturate(t);
     return saturate(float3(1.5f - abs(4.0f * t - 3.0f), 1.5f - abs(4.0f * t - 2.0f), 1.5f - abs(4.0f * t - 1.0f)));
@@ -197,22 +207,37 @@ kernel void output_bake_lut(texture3d<float, access::write> baked [[texture(0)]]
     float3 c = exp2(mix(float3(params.sharpen.y), float3(params.sharpen.z), x));
     bool edr = (params.flags & OutputFlagEDR) != 0u;
     float headroom = edr ? params.film.w : 1.0f;
-    float3 lin;   // display-linear, 0…headroom
+    // Display-linear with 1.0 = SDR white, and middle grey (0.18 scene) at the same absolute
+    // level in SDR and EDR for every display transform.
+    float3 lin;
     if ((params.flags & OutputFlagClamp) != 0u) {
         lin = min(c, headroom);
+    } else if ((params.flags & OutputFlagACES) != 0u) {
+        // Hill's fit is the ACES RRT with the 100-nit sRGB output transform: an SDR curve. Scaling
+        // its output by the headroom would put middle grey `headroom` times too bright, and scaling
+        // its input as well would change its contrast; an extended-range ACES needs the HDR output
+        // transforms, which are a different curve. So in EDR it stays SDR (0…1, highlights do not
+        // use the headroom); AgX is the tone mapper with an extended-range shoulder.
+        lin = restore_hue(aces_display(c), c, params.curveC.y);
+        lin = gamut_compress(lin, 1.0f);
     } else {
-        lin = (params.flags & OutputFlagACES) != 0u ? aces_display(c) : agx_display(c, params);
-        lin = restore_hue(lin, c, params.curveC.y);
+        // The EDR AgX curve is solved for the headroom (ColorGrading.toneCurve): its 0…1 output
+        // times the headroom keeps middle grey where SDR has it.
+        lin = restore_hue(agx_display(c, params), c, params.curveC.y);
         lin = gamut_compress(lin, 1.0f);
         lin *= headroom;
     }
-    // Grade LUT, in gamma-2.2 encoding of the (headroom-normalised) display colour.
+    // Grade LUT, in gamma-2.2 encoding of the display colour with 1.0 = SDR white, so a colour in
+    // the SDR range is graded the same in SDR and EDR. EDR colours above SDR white are graded as
+    // the same colour scaled down to fit (by its largest channel) and scaled back up: continuous
+    // at white, and the hue of a highlight follows the grade's highlight tint.
     if ((params.flags & OutputFlagLUT) != 0u) {
         float g = params.curveC.w;
-        float3 enc = pow(saturate(lin / headroom), 1.0f / 2.2f);
+        float m = max(max(lin.r, max(lin.g, lin.b)), 1.0f);
+        float3 enc = pow(saturate(lin / m), 1.0f / 2.2f);
         float3 graded = gradeLUT.sample(nf_linear_clamp, enc * ((g - 1.0f) / g) + 0.5f / g).rgb;
         enc = mix(enc, graded, params.curveC.z);
-        lin = pow(saturate(enc), 2.2f) * headroom;
+        lin = pow(saturate(enc), 2.2f) * m;
     }
     float3 outV = edr ? lin : nf_linear_to_srgb(saturate(lin));
     baked.write(float4(outV, 1.0f), gid);
@@ -242,7 +267,7 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
                                 texture2d<float> aureole [[texture(17)]]) {
     float2 uv = in.uv;
     float2 ruv = nf_render_uv(uv, frame);   // for the render-size debug textures
-    float exposureValue = exposure.exposure > 0.0f ? exposure.exposure : frame.exposure;
+    float exposureValue = nf_exposure_value(exposure, frame);
     // `display` holds display-referred values in [0, 1] (sRGB-encoded meaning) for SDR.
     float3 display = float3(0.0f);
     float3 edrLinear = float3(0.0f);
@@ -263,13 +288,24 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
             c.r = postColor.sample(nf_linear_clamp, suv + dir).r;
             c.g = postColor.sample(nf_linear_clamp, suv).g;
             c.b = postColor.sample(nf_linear_clamp, suv - dir).b;
+            // Output sharpening still applies: each channel gets RCAS's change at the pixel nearest
+            // to where it was sampled (the bilinear sample keeps the sub-pixel position).
+            if (params.sharpen.x > 0.0f) {
+                c.r += rcas_delta(postColor, suv + dir, exposureValue, params.sharpen.x).r;
+                c.g += rcas_delta(postColor, suv, exposureValue, params.sharpen.x).g;
+                c.b += rcas_delta(postColor, suv - dir, exposureValue, params.sharpen.x).b;
+                c = max(c, 0.0f);
+            }
         } else {
             c = rcas(postColor, uint2(in.position.xy), exposureValue, params.sharpen.x);
         }
         c = nf_sanitize(c);
-        // Glare: bloom holds the light the glare moved (already weighted); the image keeps the rest.
+        // Glare: bloom holds the light the glare moved (already weighted); the image gives up the same
+        // share of what BloomPass took from it: all of it, or with a threshold the part over it (the
+        // same per-pixel soft knee), so light under the threshold stays where it is.
         if (params.film.x > 0.0f) {
-            c = c * params.bloomKeep.rgb + nf_sanitize(bloom.sample(nf_linear_clamp, suv, level(0)).rgb);
+            float3 taken = params.bloomKeep.w > 0.0f ? nf_bloom_knee(c, exposureValue, params.bloomKeep.w) : c;
+            c = c - (1.0f - params.bloomKeep.rgb) * taken + nf_sanitize(bloom.sample(nf_linear_clamp, suv, level(0)).rgb);
         }
         c += nf_sanitize(lensFlare.sample(nf_linear_clamp, suv).rgb);
         // The haze aureole around the city lights (a smooth glow, quarter size). Added here rather than
@@ -294,19 +330,24 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
         float nb = params.sharpen.w;
         float3 baked = bakedLUT.sample(nf_linear_clamp, saturate(v) * ((nb - 1.0f) / nb) + 0.5f / nb).rgb;
         float3 lin = baked;
+        // Film grain: clumped zero-mean noise, ∝ l(1-l) on the sRGB-encoded value so pure black and
+        // white stay clean. In EDR it grains the SDR range the same way (in sRGB encoding) and leaves
+        // what is at or above SDR white alone.
+        float grain = 0.0f;
+        if (params.film.z > 0.0f) {
+            uint seed = frame.frameIndex;
+            float2 px = in.position.xy;
+            grain = ((nf_random(nf_hash(uint3(uint2(px), seed))) - 0.5f) * 0.55f
+                   + (value_noise(px * 0.55f, seed * 3u + 1u) - 0.5f) * 0.9f) * params.film.z * 4.0f;
+        }
         if (edr) {
-            edrLinear = lin;
+            float3 l = nf_linear_to_srgb(saturate(lin));
+            float3 grained = saturate(l + grain * l * (1.0f - l));
+            edrLinear = max(lin + nf_srgb_to_linear(grained) - nf_srgb_to_linear(l), 0.0f);
         } else {
             display = saturate(baked);
-            // Film grain: clumped zero-mean noise, ∝ l(1-l) so pure black and white stay clean.
-            if (params.film.z > 0.0f) {
-                uint seed = frame.frameIndex;
-                float2 px = in.position.xy;
-                float n = (nf_random(nf_hash(uint3(uint2(px), seed))) - 0.5f) * 0.55f
-                        + (value_noise(px * 0.55f, seed * 3u + 1u) - 0.5f) * 0.9f;
-                float3 l = display;
-                display += n * params.film.z * 4.0f * l * (1.0f - l);
-            }
+            float3 l = display;
+            display += grain * l * (1.0f - l);
         }
     } else if (view == NFDebugViewAlbedo) {
         display = nf_linear_to_srgb(gAlbedo.sample(nf_point_clamp, ruv).rgb);
@@ -349,12 +390,12 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
     if (edr) return float4(nf_srgb_to_linear(saturate(display)), 1.0f);
 
     if ((params.flags & OutputFlagDither) != 0u) {
-        // Triangular dither of ±1 LSB in display space before 8-bit quantisation. In the final image the
-        // amplitude never exceeds the distance to 0 or 1, so the noise is never clipped and black stays
-        // exactly black. Debug views get plain ±1 LSB dither.
+        // Triangular dither of ±1 LSB of the target's encoding (8- or 10-bit) in display space before
+        // quantisation. In the final image the amplitude never exceeds the distance to 0 or 1, so the
+        // noise is never clipped and black stays exactly black. Debug views get plain ±1 LSB dither.
         float n1 = nf_ign(in.position.xy, frame.frameIndex);
         float n2 = nf_ign(in.position.xy + 17.0f, frame.frameIndex + 7u);
-        float3 amp = float3(1.0f / 255.0f);
+        float3 amp = float3(params.ditherLSB);
         if (view == NFDebugViewFinal) amp = min(amp, min(max(display, 0.0f), max(1.0f - display, 0.0f)));
         display += (n1 + n2 - 1.0f) * amp;
     }

@@ -27,7 +27,12 @@ import simd
 /// atlas (the cache); when a dynamic caster moves inside a cached light's
 /// range, the static tile is copied back and only the dynamic casters are
 /// drawn on top. Lights with `.dynamic` are fully redrawn. At most
-/// `localUpdatesPerFrame` lights are (re)drawn per frame, most important first.
+/// `localUpdatesPerFrame` lights are (re)drawn per frame: first lights with
+/// no map yet (most important first), then lights whose map is out of date
+/// (longest waiting first), then moving casters and dynamic lights. A light
+/// keeps its last complete map, with the matrices it was drawn with, until
+/// the new one is drawn: after it moved, and after its tile was reallocated
+/// (the old tile stays allocated until then, unless the atlas is too full).
 ///
 /// Translucent casters (glass) go into half-resolution tint maps: the product
 /// of their transmission tints plus the depth of the one nearest the light
@@ -72,8 +77,10 @@ public final class ShadowPass: RenderPass {
         /// Cascades redrawn this frame: all casters / only the moving ones.
         public var cascadeStaticRedraws = 0
         public var cascadeDynamicRedraws = 0
+        /// Bit i set: cascade i's static casters were redrawn this frame.
+        public var cascadeStaticRedrawMask: UInt32 = 0
     }
-    private struct CascadeStats { var staticRedraws = 0; var dynamicRedraws = 0 }
+    private struct CascadeStats { var staticRedraws = 0; var dynamicRedraws = 0; var staticMask: UInt32 = 0 }
     private var lastCascadeStats = CascadeStats()
     private var cascadeRecords: [CascadeRecord?] = []
 
@@ -104,9 +111,29 @@ public final class ShadowPass: RenderPass {
         var tintDirty = false            // ...and it was translucent (glass): redraw the tint tile too
         var lastSeenFrame = 0
         var lastDrawnFrame = -1
+        /// The last complete map, which the shaders read until the tile is
+        /// (re)drawn: after a move it holds the light where it was, after a
+        /// reallocation it lives in `oldTile`. nil: nothing drawn yet.
+        var shown: Shown?
+        /// The previous allocation, kept (and `shown`) until the new tile
+        /// has been drawn, then freed.
+        var oldTile: (tile: Int, origins: [SIMD2<Int>])?
+    }
+    /// A complete map: where it is and the face matrices it was drawn with.
+    private struct Shown {
+        var tile: Int
+        var origins: [SIMD2<Int>]
+        var viewProj: [simd_float4x4]
     }
     private var records: [Int: Record] = [:]
+    /// `scene.areaLights.count` last frame: a change may have shifted indices.
+    private var lastLightCount = 0
     private var allocator: ShadowAtlasAllocator?
+    /// The atlas and cache textures the records' contents live in.
+    private var atlasTextures: [ObjectIdentifier] = []
+    private var published: [Int: Int] = [:]
+    /// Tests: caps the tile size (forces reallocations).
+    var maxTileForTesting: Int?
     private weak var cachedScene: SceneGPU?
     private var casterCache: CasterCache?
     private var cascadeTintDirty = false
@@ -178,9 +205,24 @@ public final class ShadowPass: RenderPass {
         depthNone = try depthState(.always, write: false, "Shadow.noWrite")
     }
 
+    /// The shadow settings this pass uses: `cascadeCount` in 1...4,
+    /// `cascadeResolution` in 256...16384, `localAtlasResolution` rounded down
+    /// to a power of two in 256...16384 (the atlas is a quadtree of
+    /// power-of-two tiles; any other size could place no tile at all).
+    public static func sanitized(_ settings: RenderSettings.Shadows) -> RenderSettings.Shadows {
+        var s = settings
+        s.cascadeCount = min(max(s.cascadeCount, 1), NFConstants.maxShadowCascades)
+        s.cascadeResolution = min(max(s.cascadeResolution, 256), 16384)
+        var atlas = 256
+        while atlas * 2 <= min(s.localAtlasResolution, 16384) { atlas *= 2 }
+        s.localAtlasResolution = atlas
+        s.localUpdatesPerFrame = max(s.localUpdatesPerFrame, 1)
+        return s
+    }
+
     public func resize(context: RenderContext, resources: FrameResources) throws {
-        let s = resources.settings.shadows
-        let layers = max(1, s.cascadeCount)
+        let s = Self.sanitized(resources.settings.shadows)
+        let layers = s.cascadeCount
         let half = max(1, s.cascadeResolution / 2)
         try resources.register(.shadowCascades, TextureSpec(.depth32Float, .fixed(width: s.cascadeResolution, height: s.cascadeResolution),
                                                             kind: .texture2DArray(layers: layers),
@@ -206,12 +248,13 @@ public final class ShadowPass: RenderPass {
                                                                    usage: [.shaderRead, .renderTarget], clear: .depth(0)))
         try resources.register(.shadowData, BufferSpec(length: MemoryLayout<NFShadowData>.stride, perFrame: true))
         try resources.register(.localShadows, BufferSpec(length: Self.maxLocalShadows * MemoryLayout<NFLocalShadow>.stride, perFrame: true))
-        // The atlas textures were (possibly) recreated: start the cache over.
+        // A new atlas size: start the cache over. The same size keeps the
+        // textures (FrameResources keeps a texture whose spec is unchanged)
+        // and with them every map; renderLocalLights notices if they were
+        // recreated anyway.
         if allocator?.size != atlas {
             allocator = ShadowAtlasAllocator(size: atlas, minTile: 64)
             records.removeAll()
-        } else {
-            for k in records.keys { records[k]?.rendered = false; records[k]?.cacheValid = false }
         }
     }
 
@@ -244,6 +287,7 @@ public final class ShadowPass: RenderPass {
         data.params = SIMD4(0, 0, 0, 0)   // w = 0: disabled
         frame.buffer(.shadowData).contents().storeBytes(of: data, as: NFShadowData.self)
         lastStats = Stats()
+        published.removeAll()
     }
 
     // MARK: - Casters
@@ -289,6 +333,8 @@ public final class ShadowPass: RenderPass {
         var staticWorld: [Int: (opaque: [ChunkDraw], masked: [ChunkDraw])] = [:]
         var lastLOD: [Int: Int] = [:]
         var lastDynamic: [Int: (transform: simd_float4x4, bounds: AABB, translucent: Bool)] = [:]
+        /// Static instances that cast last frame (to notice `.castsShadow` being toggled).
+        var staticCasting: [Bool] = []
         init(scene: SceneGPU, geometry: ShadowGeometry) { self.scene = scene; self.geometry = geometry }
     }
 
@@ -349,7 +395,25 @@ public final class ShadowPass: RenderPass {
         func toWorld(_ list: [ChunkDraw], _ m: simd_float4x4) -> [ChunkDraw] {
             list.map { var c = $0; c.bounds = $0.bounds.transformed(by: m); return c }
         }
-        for (i, inst) in sceneModel.instances.enumerated() where inst.flags.contains(.castsShadow) {
+        // Shadows follow `.castsShadow` only: an instance hidden with
+        // `.visible` still casts (a shadow-only stand-in). An instance that
+        // did not cast when the scene was uploaded has no caster geometry
+        // and is skipped until the next upload (markStructureChanged).
+        // A static instance that starts or stops casting changes the cached
+        // static maps around it.
+        if cache.staticCasting.count != cache.perInstance.count {
+            cache.staticCasting = cache.perInstance.indices.map {
+                !cache.perInstance[$0].isEmpty && $0 < sceneModel.instances.count && sceneModel.instances[$0].flags.contains(.isStatic)
+            }
+        }
+        for (i, inst) in sceneModel.instances.enumerated() where i < cache.perInstance.count {
+            let casts = inst.flags.contains(.castsShadow) && !cache.perInstance[i].isEmpty
+            let staticCaster = casts && inst.flags.contains(.isStatic)
+            if staticCaster != cache.staticCasting[i] {
+                changes.staticGeometry.append(gpu.worldBounds(ofInstance: i))
+                cache.staticCasting[i] = staticCaster
+            }
+            guard casts else { continue }
             let box = gpu.worldBounds(ofInstance: i)
             let mesh = gpu.meshes[inst.mesh.index]
             // Same LOD as the camera sees, so receivers and casters match.
@@ -515,21 +579,25 @@ public final class ShadowPass: RenderPass {
         /// Moving casters were drawn on top last time.
         var hadDynamic = false
         var tintValid = false
+        /// A static caster changed inside the cascade since it was drawn.
+        var staticPending = false
+        /// Frame the static casters were last drawn (far cascades take turns by it).
+        var lastStaticFrame = -1
     }
 
     /// Cascade centres snap to a grid of this fraction of their radius (see
     /// `CascadeFitting.fit`). Larger: fewer redraws, slightly coarser texels.
     public var cascadeSnapFraction: Float = 0.125
-    /// At most this many of the far cascades (index 2 and up) are redrawn in
-    /// one frame when they already hold a usable map. The others keep their
-    /// old matrix; points they no longer cover fall through to the next
-    /// cascade in the shader.
+    /// At most this many (at least 1) of the far cascades (index 2 and up)
+    /// are redrawn in one frame when they already hold a usable map, the one
+    /// that waited longest first. The others keep their old matrix; points
+    /// they no longer cover fall through to the next cascade in the shader.
     public var farCascadeUpdatesPerFrame = 1
 
     private func renderCascades(_ frame: FrameContext, casters: [Caster], changes: Changes) throws {
-        let s = frame.settings.shadows
+        let s = Self.sanitized(frame.settings.shadows)
         let light = frame.sceneModel.environment.directionalLight(cameraPosition: frame.uniforms.cameraPosition.xyz)
-        let count = min(max(s.cascadeCount, 1), NFConstants.maxShadowCascades)
+        let count = s.cascadeCount
         var data = NFShadowData()
         guard light.illuminance > 0 else {
             frame.buffer(.shadowData).contents().storeBytes(of: data, as: NFShadowData.self)
@@ -548,7 +616,6 @@ public final class ShadowPass: RenderPass {
         let tint = frame.texture(Self.cascadeTintKey)
         let tintDepth = frame.texture(Self.cascadeTintDepthKey)
         let translucent = casters.contains { !$0.translucent.isEmpty }
-        var farUpdates = 0
         var stats = CascadeStats()
 
         func depthPass(_ target: MTLTexture, slice: Int, clear: Bool, _ label: String, _ body: (MTLRenderCommandEncoder) -> Void) throws {
@@ -570,17 +637,31 @@ public final class ShadowPass: RenderPass {
             blit.endEncoding()
         }
 
+        // Which cascades need their static casters redrawn. A static caster
+        // that changed inside a cascade marks it until it is redrawn, so a
+        // far cascade that has to wait its turn does not lose the change.
+        var wantsStatic = [Bool](repeating: false, count: count)
+        for i in 0..<count {
+            var rec = cascadeRecords[i] ?? CascadeRecord(cascade: fitted[i])
+            let oldFrustum = Frustum(viewProjection: rec.cascade.viewProj)
+            if changes.staticGeometry.contains(where: { oldFrustum.intersects($0) }) { rec.staticPending = true }
+            wantsStatic[i] = !rec.valid || rec.cascade.viewProj != fitted[i].viewProj || rec.staticPending
+            cascadeRecords[i] = rec
+        }
+        // Far cascades that hold a usable map take turns, longest waiting first.
+        let waiting = (min(2, count)..<count).filter { wantsStatic[$0] && cascadeRecords[$0]!.valid }
+            .sorted { (cascadeRecords[$0]!.lastStaticFrame, $0) < (cascadeRecords[$1]!.lastStaticFrame, $1) }
+        for i in waiting.dropFirst(max(farCascadeUpdatesPerFrame, 1)) { wantsStatic[i] = false }
+
         for i in 0..<count {
             let new = fitted[i]
-            var rec = cascadeRecords[i] ?? CascadeRecord(cascade: new)
-            let oldFrustum = Frustum(viewProjection: rec.cascade.viewProj)
-            var staticDirty = !rec.valid || rec.cascade.viewProj != new.viewProj
-                || changes.staticGeometry.contains { oldFrustum.intersects($0) }
-            // Far cascades take turns, unless they hold nothing usable.
-            if staticDirty && rec.valid && i >= 2 {
-                if farUpdates >= farCascadeUpdatesPerFrame { staticDirty = false } else { farUpdates += 1 }
+            var rec = cascadeRecords[i]!
+            let staticDirty = wantsStatic[i]
+            if staticDirty {
+                rec.cascade = new
+                rec.staticPending = false
+                rec.lastStaticFrame = frame.frameIndex
             }
-            if staticDirty { rec.cascade = new }
             let frustum = Frustum(viewProjection: rec.cascade.viewProj)
             let hasDynamic = anyCaster(casters, frustum: frustum, sphere: nil, layer: .dynamicOnly)
             let dynamicDirty = (hasDynamic || rec.hadDynamic) && changes.dynamic.contains { frustum.intersects($0) }
@@ -590,6 +671,7 @@ public final class ShadowPass: RenderPass {
 
             if staticDirty {
                 stats.staticRedraws += 1
+                stats.staticMask |= 1 << UInt32(i)
                 if hasDynamic {
                     // Static casters into the cache, copy, moving casters on top.
                     try depthPass(cache, slice: i, clear: true, "cascadeStatic\(i)") { enc in
@@ -733,16 +815,84 @@ public final class ShadowPass: RenderPass {
         var sphere: (SIMD3<Float>, Float)
     }
 
+    /// Frees a record's atlas tiles.
+    private func release(_ rec: Record, _ allocator: ShadowAtlasAllocator) {
+        for o in rec.origins { allocator.free(origin: o, tile: rec.tile) }
+        if let old = rec.oldTile { for o in old.origins { allocator.free(origin: o, tile: old.tile) } }
+    }
+
+    /// The first entry in `localShadows` published for area light `light`
+    /// last frame (its `shadowIndex`), nil when it was published unshadowed.
+    public func publishedShadowIndex(light: Int) -> Int? { published[light] }
+
+    /// `scene.areaLights` may change from frame to frame, and records are
+    /// keyed by index. When the count changed (a light was removed or
+    /// inserted, shifting the ones after it), a record drawn for a light
+    /// that is now at another index moves there with it (matched by
+    /// `lightKey`: transform and shape), so its map stays valid. Records of
+    /// lights that are gone are freed.
+    private func followLights(_ lights: [AreaLight], _ allocator: ShadowAtlasAllocator) {
+        defer { lastLightCount = lights.count }
+        if lights.count != lastLightCount && !records.isEmpty {
+            var keys: [Int: [Float]] = [:]
+            var lost: [[Float]: Int] = [:]   // key -> index of a record that no longer matches its light
+            for (k, rec) in records {
+                if k < lights.count {
+                    let key = Self.lightKey(lights[k])
+                    keys[k] = key
+                    if key == rec.lightKey { continue }
+                }
+                lost[rec.lightKey] = k
+            }
+            var moves: [(from: Int, to: Int)] = []
+            if !lost.isEmpty {
+                for (i, l) in lights.enumerated() where l.shadowMode != .none {
+                    let key = keys[i] ?? Self.lightKey(l)
+                    if let rec = records[i], rec.lightKey == key { continue }
+                    if let from = lost.removeValue(forKey: key), from != i { moves.append((from, i)) }
+                }
+            }
+            var moved: [Int: Record] = [:]
+            for m in moves { moved[m.to] = records.removeValue(forKey: m.from) }
+            for (to, rec) in moved {
+                // Whatever is left at the destination was drawn for another light.
+                if let displaced = records.removeValue(forKey: to) { release(displaced, allocator) }
+                records[to] = rec
+            }
+        }
+        for (k, rec) in records where k >= lights.count {
+            release(rec, allocator)
+            records[k] = nil
+        }
+    }
+
     private func renderLocalLights(_ frame: FrameContext, casters: [Caster], changes: Changes) throws {
         guard let allocator else { return }
-        let s = frame.settings.shadows
+        let s = Self.sanitized(frame.settings.shadows)
         let lights = frame.sceneModel.areaLights
+        followLights(lights, allocator)
+        let atlas = frame.texture(.shadowAtlas)
+        let cache = frame.texture(Self.atlasCacheKey)
+        let textureIDs = [ObjectIdentifier(atlas), ObjectIdentifier(cache)]
+        if textureIDs != atlasTextures {
+            // New (cleared) textures: no map survives.
+            for (k, var rec) in records {
+                if let old = rec.oldTile { for o in old.origins { allocator.free(origin: o, tile: old.tile) } }
+                rec.oldTile = nil
+                rec.shown = nil
+                rec.rendered = false
+                rec.cacheValid = false
+                records[k] = rec
+            }
+            atlasTextures = textureIDs
+        }
         let atlasSize = allocator.size
         let cameraPos = frame.camera.position
         let frustum = frame.visibility.frustum
         var stats = Stats()
         stats.cascadeStaticRedraws = lastCascadeStats.staticRedraws
         stats.cascadeDynamicRedraws = lastCascadeStats.dynamicRedraws
+        stats.cascadeStaticRedrawMask = lastCascadeStats.staticMask
         // Old and new boxes of moving casters: a caster that leaves a light's
         // range must clear its old shadow too.
         let moved = changes.dynamic
@@ -774,9 +924,9 @@ public final class ShadowPass: RenderPass {
         //    wide) while its importance asks for it (512 at 1, doubling per
         //    factor of 2) and the minimums of the lights after it still fit.
         // So lights near the camera get the resolution.
-        let maxTile = atlasSize / 4
+        let maxTile = max(allocator.minTile, min(atlasSize / 4, maxTileForTesting ?? .max))
         let texelBudget = Int(Double(atlasSize * atlasSize) * 0.85)
-        var floors = candidates.map { $0.inView ? 512 : 256 }
+        var floors = candidates.map { min($0.inView ? 512 : 256, maxTile) }
         func floorTexels(from start: Int) -> Int {
             (start..<candidates.count).reduce(0) { $0 + Self.faceCount(lights[candidates[$1].index]) * floors[$1] * floors[$1] }
         }
@@ -799,45 +949,93 @@ public final class ShadowPass: RenderPass {
         // Keep, resize or allocate tiles.
         let candidateSet = Set(candidates.map(\.index))
         for (k, rec) in records where !candidateSet.contains(k) && frame.frameIndex - rec.lastSeenFrame > 120 {
-            for o in rec.origins { allocator.free(origin: o, tile: rec.tile) }
+            release(rec, allocator)
             records[k] = nil
+        }
+        /// `faces` tiles of `wanted` texels or smaller. Makes room by dropping
+        /// lights that are not candidates this frame, then by trying smaller
+        /// tiles, and when even the smallest does not fit, by taking back an
+        /// old tile that a less important light still shows while its new
+        /// one waits to be drawn (never the one of light `sparing`).
+        func allocate(_ wanted: Int, faces: Int, sparing: Int) -> (tile: Int, origins: [SIMD2<Int>])? {
+            while true {
+                var tile = wanted
+                while tile >= allocator.minTile {
+                    var origins: [SIMD2<Int>] = []
+                    for _ in 0..<faces {
+                        if let o = allocator.allocate(tile) { origins.append(o) } else { break }
+                    }
+                    if origins.count == faces { return (tile, origins) }
+                    for o in origins { allocator.free(origin: o, tile: tile) }
+                    if let victim = records.filter({ !candidateSet.contains($0.key) }).min(by: { $0.value.lastSeenFrame < $1.value.lastSeenFrame }) {
+                        release(victim.value, allocator)
+                        records[victim.key] = nil
+                        continue
+                    }
+                    tile /= 2
+                }
+                guard let k = candidates.reversed().first(where: { $0.index != sparing && records[$0.index]?.oldTile != nil })?.index,
+                      let old = records[k]?.oldTile else { return nil }
+                for o in old.origins { allocator.free(origin: o, tile: old.tile) }
+                records[k]?.oldTile = nil
+                records[k]?.shown = nil
+            }
         }
         for cand in candidates {
             let l = lights[cand.index]
             let faces = Self.faceCount(l)
             let key = Self.lightKey(l)
-            if var rec = records[cand.index] {
-                rec.lastSeenFrame = frame.frameIndex
-                // Hysteresis: only reallocate when the size is off by more than 2x.
-                let ratio = Float(cand.tile) / Float(rec.tile)
-                if rec.faceCount == faces && ratio <= 2 && ratio >= 0.5 {
-                    if rec.lightKey != key { rec.lightKey = key; rec.cacheValid = false; rec.rendered = false }
-                    records[cand.index] = rec
-                    continue
+            guard var rec = records[cand.index] else {
+                if let (tile, origins) = allocate(cand.tile, faces: faces, sparing: cand.index) {
+                    records[cand.index] = Record(faceCount: faces, tile: tile, origins: origins, lightKey: key, lastSeenFrame: frame.frameIndex)
                 }
+                continue
+            }
+            rec.lastSeenFrame = frame.frameIndex
+            // Moved or reshaped: redraw. Until then the old map, with the
+            // matrices it was drawn with, stays in use.
+            if rec.lightKey != key { rec.lightKey = key; rec.cacheValid = false; rec.rendered = false }
+            // Hysteresis: only reallocate when the size is off by more than 2x.
+            let ratio = Float(cand.tile) / Float(rec.tile)
+            if rec.faceCount == faces && ratio <= 2 && ratio >= 0.5 {
+                records[cand.index] = rec
+                continue
+            }
+            // Reallocate. The tile with the map stays allocated, and in use,
+            // until the new one has been drawn (unless the face layout
+            // changed: the old map cannot be read with the new layout).
+            if let old = rec.oldTile {
+                // Reallocated before and not drawn since: the map is in the
+                // older tile and the current one holds nothing.
                 for o in rec.origins { allocator.free(origin: o, tile: rec.tile) }
-                records[cand.index] = nil
+                (rec.tile, rec.origins) = old
+                rec.oldTile = nil
             }
-            var tile = cand.tile
-            var origins: [SIMD2<Int>] = []
-            while tile >= 64 {
-                origins = []
-                for _ in 0..<faces {
-                    if let o = allocator.allocate(tile) { origins.append(o) } else { break }
-                }
-                if origins.count == faces { break }
-                for o in origins { allocator.free(origin: o, tile: tile) }
-                origins = []
-                // Make room: drop lights that are not in view this frame, then try smaller.
-                if let victim = records.filter({ !candidateSet.contains($0.key) }).min(by: { $0.value.lastSeenFrame < $1.value.lastSeenFrame }) {
-                    for o in victim.value.origins { allocator.free(origin: o, tile: victim.value.tile) }
-                    records[victim.key] = nil
+            let keepOld = rec.faceCount == faces && rec.shown != nil
+            records[cand.index] = keepOld ? rec : nil
+            if !keepOld { release(rec, allocator) }
+            var placed = allocate(cand.tile, faces: faces, sparing: cand.index)
+            if placed == nil && keepOld {
+                if cand.tile > rec.tile {
+                    // Growing, and no room: keep the smaller tile and its map.
                     continue
                 }
-                tile /= 2
+                // Shrinking, and no room even for the smaller tile beside the
+                // old one: give the old one up (the light is unshadowed until
+                // its new tile is drawn, with the first draws of the frame).
+                records[cand.index] = nil
+                release(rec, allocator)
+                rec.shown = nil
+                placed = allocate(cand.tile, faces: faces, sparing: cand.index)
             }
-            guard origins.count == faces else { continue }
-            records[cand.index] = Record(faceCount: faces, tile: tile, origins: origins, lightKey: key, lastSeenFrame: frame.frameIndex)
+            guard let (tile, origins) = placed else { records[cand.index] = nil; continue }
+            var new = Record(faceCount: faces, tile: tile, origins: origins, lightKey: key, lastSeenFrame: frame.frameIndex)
+            new.lastDrawnFrame = rec.lastDrawnFrame
+            if keepOld, let shown = rec.shown {
+                new.shown = shown
+                new.oldTile = (rec.tile, rec.origins)
+            }
+            records[cand.index] = new
         }
 
         // Mark cached lights whose range a moving caster touched (only the
@@ -863,13 +1061,22 @@ public final class ShadowPass: RenderPass {
         var updates: [(Int, Update)] = []
         let budget = max(s.localUpdatesPerFrame, 1)
         let order = candidates.map(\.index).filter { records[$0] != nil }
+        // First lights with nothing to show (no map yet), most important
+        // first; then lights showing an out-of-date map, longest waiting first.
         for k in order where updates.count < budget {
             let rec = records[k]!
-            if !rec.rendered { updates.append((k, .full)) }
+            if !rec.rendered && rec.shown == nil { updates.append((k, .full)) }
         }
+        let stale = order.filter { !records[$0]!.rendered && records[$0]!.shown != nil }
+            .sorted { records[$0]!.lastDrawnFrame < records[$1]!.lastDrawnFrame }
+        for k in stale where updates.count < budget { updates.append((k, .full)) }
         for k in order where updates.count < budget {
             let rec = records[k]!
-            if rec.rendered && lights[k].shadowMode == .cached && rec.dynamicDirty { updates.append((k, .dynamicOnly)) }
+            // Redrawing only the moving casters needs the static tile in the
+            // cache (not there for a light that was `.dynamic` until now).
+            if rec.rendered && lights[k].shadowMode == .cached && rec.dynamicDirty {
+                updates.append((k, rec.cacheValid ? .dynamicOnly : .full))
+            }
         }
         let dynamicLights = order.filter { records[$0]!.rendered && lights[$0].shadowMode == .dynamic }
             .sorted { records[$0]!.lastDrawnFrame < records[$1]!.lastDrawnFrame }
@@ -890,8 +1097,6 @@ public final class ShadowPass: RenderPass {
         let dynamicFullJobs = dynamicFull.flatMap(jobs)
         let dynamicOnlyJobs = dynamicOnly.flatMap(jobs)
 
-        let atlas = frame.texture(.shadowAtlas)
-        let cache = frame.texture(Self.atlasCacheKey)
         func viewport(_ enc: MTLRenderCommandEncoder, _ j: FaceJob, scale: Int = 1) {
             let o = j.origin / scale, t = j.tile / scale
             enc.setViewport(MTLViewport(originX: Double(o.x), originY: Double(o.y), width: Double(t), height: Double(t), znear: 0, zfar: 1))
@@ -975,6 +1180,12 @@ public final class ShadowPass: RenderPass {
 
         for k in cachedFull { records[k]?.cacheValid = true }
         for k in cachedFull + dynamicFull + dynamicOnly {
+            guard var rec = records[k] else { continue }
+            if let old = rec.oldTile { for o in old.origins { allocator.free(origin: o, tile: old.tile) } }
+            rec.oldTile = nil
+            rec.shown = Shown(tile: rec.tile, origins: rec.origins,
+                              viewProj: (0..<rec.faceCount).map { Self.faceViewProj(lights[k], face: $0, tile: rec.tile) })
+            records[k] = rec
             records[k]?.rendered = true
             records[k]?.dynamicDirty = false
             records[k]?.tintDirty = false
@@ -988,21 +1199,24 @@ public final class ShadowPass: RenderPass {
         let entries = frame.buffer(.localShadows).contents().bindMemory(to: NFLocalShadow.self, capacity: Self.maxLocalShadows)
         let gpuLights = frame.scene.areaLightBuffer.contents().bindMemory(to: NFAreaLight.self, capacity: max(1, frame.scene.areaLightCount))
         var next = 0
+        published.removeAll(keepingCapacity: true)
         for cand in candidates {
-            guard let rec = records[cand.index], rec.rendered, next + rec.faceCount <= Self.maxLocalShadows,
-                  cand.index < frame.scene.areaLightCount else { continue }
             let l = lights[cand.index]
-            for f in 0..<rec.faceCount {
+            let faces = Self.faceCount(l)
+            guard let rec = records[cand.index], let shown = rec.shown, shown.viewProj.count == faces,
+                  next + faces <= Self.maxLocalShadows, cand.index < frame.scene.areaLightCount else { continue }
+            for f in 0..<faces {
                 var e = NFLocalShadow()
-                e.viewProj = Self.faceViewProj(l, face: f, tile: rec.tile)
+                e.viewProj = shown.viewProj[f]
                 let scale = 1 / Float(atlasSize)
-                e.atlasRect = SIMD4(Float(rec.origins[f].x) * scale, Float(rec.origins[f].y) * scale,
-                                    Float(rec.tile) * scale, Float(rec.tile) * scale)
+                e.atlasRect = SIMD4(Float(shown.origins[f].x) * scale, Float(shown.origins[f].y) * scale,
+                                    Float(shown.tile) * scale, Float(shown.tile) * scale)
                 e.params = SIMD4(Self.localNear, localDepthBias, localNormalBias, Self.penumbraSize(l))
                 entries[next + f] = e
             }
             gpuLights[cand.index].shadowIndex = Int32(next)
-            next += rec.faceCount
+            published[cand.index] = next
+            next += faces
             stats.shadowedLights += 1
         }
         stats.faces = next

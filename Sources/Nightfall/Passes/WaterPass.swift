@@ -111,7 +111,7 @@ public final class WaterPass: RenderPass {
         rp.depthAttachment.loadAction = .load
         rp.depthAttachment.storeAction = .store
 
-        let p = Self.params(frame: frame, reflections: ForwardReflectionsPass.isActive(frame))
+        let p = Self.params(frame: frame, reflections: ForwardReflectionsPass.ranThisFrame(frame))
 
         let enc = try frame.makeRenderEncoder(rp)
         enc.setDepthStencilState(depthState)
@@ -144,13 +144,29 @@ public final class WaterPass: RenderPass {
         p.misc = SIMD4(u.time, Float(frame.frameIndex % 1024),
                        DistantLightMath.pixelAngle(tanHalfFovY: u.tanHalfFovY, renderHeight: Float(frame.renderSize.y)),
                        reflections ? 1 : 0)
-        let lamps = underwaterLamps(frame.sceneModel)
+        let lamps = underwaterLamps(frame: frame)
         p.settings.x = Float(lamps.count)
         for (k, i) in lamps.enumerated() {
             if k < 4 { p.lampsA[k] = UInt32(i) } else { p.lampsB[k - 4] = UInt32(i) }
         }
         return p
     }
+
+    /// `underwaterLamps` of the frame's scene, found once per frame (ForwardReflectionsPass's pre-pass and
+    /// WaterPass both build the water parameters; the scan covers every area light).
+    static func underwaterLamps(frame: FrameContext) -> [Int] {
+        lampsLock.lock()
+        defer { lampsLock.unlock() }
+        if let cached = lampsFrame, cached === frame { return lampsCache }
+        let lamps = underwaterLamps(frame.sceneModel)
+        lampsFrame = frame
+        lampsCache = lamps
+        return lamps
+    }
+
+    private static let lampsLock = NSLock()
+    private static weak var lampsFrame: FrameContext?
+    private static var lampsCache: [Int] = []
 
     /// Up to 8 lights under a water surface (the in-water glow is computed only for
     /// these): inside the surface's outline (plus 1 m) and below its top. For mesh

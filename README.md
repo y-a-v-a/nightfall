@@ -1,8 +1,9 @@
 # Nightfall
 
 Nightfall is a reusable macOS Metal renderer written in Swift. Its pass list
-follows the stages of Ben Houston's "GTA 6 graphics rendering: what we know so
-far": deferred opaque pass, clustered area lights, shadow maps, ray-traced
+follows the stages of Ben Houston's
+["GTA 6 graphics rendering: what we know so far"](https://ben3d.ca/blog/gta-6-graphics-rendering-what-we-know-so-far):
+deferred opaque pass, clustered area lights, shadow maps, ray-traced
 diffuse GI, hybrid reflections, volumetric fog, water and a temporal resolve.
 `StahlHouse` is the demo app that uses it.
 
@@ -180,6 +181,12 @@ Extra flags:
   standing still and panning (see docs/PERFORMANCE.md)
 - `--list`: print the debug view and camera names
 - `--fly-at seconds`: follow the flythrough path, ending at this time
+- `--video fly.mov` (or `.mp4`): render the flythrough path off-screen and
+  encode it as HEVC, one loop (42 s) at 1920x1080 and 60 frames per second
+  unless `--seconds`, `--fps`, `--width`, `--height` say otherwise. Every
+  frame is rendered at a fixed time step, so the film is smooth however
+  long a frame takes. The film preset takes about 0.4 s per frame on an M2;
+  `--preset high` is about ten times faster
 - `--bench`: time the cameras off-screen; `Scripts/benchmark.sh` runs the
   whole set and writes tables to `bench/` (see docs/PERFORMANCE.md)
 

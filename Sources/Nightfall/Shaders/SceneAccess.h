@@ -181,6 +181,12 @@ inline NFSurface nf_eval_material(constant NFSceneResources& scene, NFMaterial m
     return s;
 }
 
+// +1 for a transform that keeps handedness, -1 for a mirrored one (negative
+// determinant). Multiply bitangent signs and winding-derived normals by it.
+inline float nf_handedness(float3x3 m) {
+    return determinant(m) < 0.0f ? -1.0f : 1.0f;
+}
+
 // Interpolated vertex attributes of one triangle, in world space.
 struct NFSurfaceHit {
     float3 position;          // world
@@ -216,8 +222,12 @@ inline NFSurfaceHit nf_fetch_surface(constant NFSceneResources& scene, uint inst
     float3 gw0 = (inst.modelMatrix * float4(v0.position, 1.0f)).xyz;
     float3 gw1 = (inst.modelMatrix * float4(v1.position, 1.0f)).xyz;
     float3 gw2 = (inst.modelMatrix * float4(v2.position, 1.0f)).xyz;
-    hit.geometricNormal = normalize(cross(gw1 - gw0, gw2 - gw0));
-    hit.tangent = float4(normalize(model3 * t.xyz), t.w >= 0.0f ? 1.0f : -1.0f);
+    // A mirrored instance (negative determinant) reverses the winding in
+    // world space: flip the cross product back to the mesh's front side, and
+    // the bitangent sign with it (the G-buffer does the same, GBuffer.metal).
+    float mirror = nf_handedness(model3);
+    hit.geometricNormal = normalize(cross(gw1 - gw0, gw2 - gw0)) * mirror;
+    hit.tangent = float4(normalize(model3 * t.xyz), (t.w >= 0.0f ? 1.0f : -1.0f) * mirror);
     hit.uv = v0.uv0 * w.x + v1.uv0 * w.y + v2.uv0 * w.z;
     hit.color = nf_unpack_rgba8(v0.color) * w.x + nf_unpack_rgba8(v1.color) * w.y + nf_unpack_rgba8(v2.color) * w.z;
     hit.materialIndex = scene.instanceMaterials[inst.materialOffset + geometry];
@@ -226,8 +236,17 @@ inline NFSurfaceHit nf_fetch_surface(constant NFSceneResources& scene, uint inst
 }
 
 // Tangent-space normal -> world, given an interpolated normal and tangent.
+// A tangent (nearly) parallel to the normal, or zero, has no usable direction
+// once orthogonalised: an arbitrary basis around n is used instead of a NaN.
 inline float3 nf_apply_normal_map(float3 n, float4 tangent, float3 tangentNormal) {
-    float3 t = normalize(tangent.xyz - n * dot(n, tangent.xyz));
+    float3 t = tangent.xyz - n * dot(n, tangent.xyz);
+    float tl = dot(t, t);
+    if (!(tl > 1e-10f)) {
+        float3 b0;
+        nf_basis(n, t, b0);
+    } else {
+        t *= rsqrt(tl);
+    }
     float3 b = cross(n, t) * tangent.w;
     return normalize(t * tangentNormal.x + b * tangentNormal.y + n * tangentNormal.z);
 }
