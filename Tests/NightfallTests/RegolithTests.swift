@@ -82,8 +82,9 @@ final class RegolithTests: XCTestCase {
     }
 
     /// The opposition surge: light and view 30 degrees off the normal, phase 0 against phase 20
-    /// degrees (same incidence and emission angles). Designed value 1.796: (1 + B0)/(1 + B(20)) = 1.59
-    /// for the shadow hiding, times the backscatter lobe (1.08) and the lunar-Lambert weight (1.05).
+    /// degrees (same incidence and emission angles). Designed value 2.372: (1 + B0)/(1 + B(20)) = 1.59
+    /// for the shadow hiding, times the backscatter lobe (1.08), the lunar-Lambert weight (1.05) and
+    /// the narrow coherent peak (1 + C0)/(1 + C(20)) = 1.32.
     func testOppositionPeak() throws {
         let context = try RenderContext()
         let out = try runShaderProbe(context, includes: ["BRDF.h"], body: """
@@ -98,7 +99,7 @@ final class RegolithTests: XCTestCase {
           out[2] = acos(dot(L, V20)) * 180.0f / NF_PI;
         """, outputs: 3)
         XCTAssertEqual(out[2], 20, accuracy: 0.05)
-        XCTAssertEqual(out[0] / out[1], 1.796, accuracy: 0.01)
+        XCTAssertEqual(out[0] / out[1], 2.372, accuracy: 0.01)
     }
 
     /// A full moon looks flat: lit from the viewer, a flat disc's limb is nearly as bright as its

@@ -82,11 +82,14 @@ inline float3 nf_env_brdf_approx(float3 f0, float roughness, float NdotV) {
 #define NF_REGOLITH_XI 0.25f
 #define NF_REGOLITH_B0 1.0f
 #define NF_REGOLITH_H 0.06f
+// Coherent backscatter: a narrow second peak (half width about 1.4 degrees) on top of shadow hiding.
+#define NF_REGOLITH_C0 0.35f
+#define NF_REGOLITH_HC 0.012f
 
 // A(mu0) above.
 inline float nf_regolith_albedo_norm(float mu0) {
     float m = max(mu0, 1e-4f);
-    return 1.006f * (2.270701274548623f + 1.2289915749269054f * m - 0.40852054264109416f * m * m
+    return 1.018f * (2.270701274548623f + 1.2289915749269054f * m - 0.40852054264109416f * m * m
                      - 1.5965754683285716f * m * log(1.0f + 1.0f / m));
 }
 
@@ -106,7 +109,8 @@ inline float nf_regolith_factor(float3 N, float3 L, float3 V) {
     // surface's own horizon (and gives B = 0).
     float tanHalf = sqrt(max(1.0f - cg, 0.0f) / max(1.0f + cg, 1e-6f));
     float surge = NF_REGOLITH_B0 / (1.0f + tanHalf / NF_REGOLITH_H);
-    float s = phase * (2.0f * lunar / max(mu0 + mu, 1e-4f) + (1.0f - lunar)) * (1.0f + surge);
+    float narrow = NF_REGOLITH_C0 / (1.0f + tanHalf / NF_REGOLITH_HC);
+    float s = phase * (2.0f * lunar / max(mu0 + mu, 1e-4f) + (1.0f - lunar)) * (1.0f + surge) * (1.0f + narrow);
     return s / nf_regolith_albedo_norm(mu0);
 }
 

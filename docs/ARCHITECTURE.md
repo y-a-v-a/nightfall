@@ -527,21 +527,25 @@ the disc out so its light is not counted twice.
 **Regolith (shading model 6).** `BRDF.h nf_regolith_factor`:
 
     f_r = baseColor / pi · s(mu0, mu, g) / A(mu0)
-    s   = P(g) · [2 L(g) / (mu0 + mu) + 1 − L(g)] · (1 + B(g))
+    s   = P(g) · [2 L(g) / (mu0 + mu) + 1 − L(g)] · (1 + B(g)) · (1 + C(g))
     L(g) = clamp(1 − 0.019 g + 2.42e-4 g^2 − 1.46e-6 g^3, 0, 1)    (g in degrees)
     P(g) = (1 − xi^2) / (1 + xi^2 − 2 xi cos g)^1.5,  xi = 0.25
     B(g) = B0 / (1 + tan(g/2) / h),  B0 = 1,  h = 0.06
-    A(m) = 1.006 (2.2707 + 1.22899 m − 0.408521 m^2 − 1.596575 m ln(1 + 1/m))
+    C(g) = C0 / (1 + tan(g/2) / hc), C0 = 0.35, hc = 0.012
+    A(m) = 1.018 (2.2707 + 1.22899 m − 0.408521 m^2 − 1.596575 m ln(1 + 1/m))
 
 mu0 = N·L, mu = N·V, g the phase angle (cos g = L·V). L(g) is McEwen's
 lunar-Lambert weight (McEwen 1996, Clementine; L = 1 is Lommel-Seeliger, the
 flat full moon). P is a Henyey-Greenstein backscattering lobe in phase angle
 (Hapke's single-particle phase function; lunar b = 0.2-0.3, Hapke 2012). B is
 Hapke's shadow-hiding opposition surge (Hapke 1986); lunar fits give
-h = 0.05-0.07 and B0 near 1 (Helfenstein & Veverka 1987, Hapke 2012). A(mu0)
+h = 0.05-0.07 and B0 near 1 (Helfenstein & Veverka 1987, Hapke 2012). C is
+the coherent-backscatter peak, about 1.4° wide at half height: the bright
+halo round the shadow of your own head (heiligenschein) in the down-sun
+Apollo photographs. A(mu0)
 is a fit (within 0.6 %) of the shape's directional albedo (1/pi) ∫ s mu dω,
-raised 0.6 % so it is never below it: the directional-hemispherical
-reflectance is baseColor (−1.2 %, +0 %) at every incidence, so baseColor ≤ 1
+raised 1.8 % so it is never below it with C included: the directional-hemispherical
+reflectance is baseColor (−2 %, +0.2 %) at every incidence, so baseColor ≤ 1
 conserves energy and baseColor means the same albedo as for a Lambert surface.
 The hemispherical-directional reflectance (uniform light) is baseColor ± 4 %,
 so the bounce light is applied as Lambert's (GI times baseColor). No specular
