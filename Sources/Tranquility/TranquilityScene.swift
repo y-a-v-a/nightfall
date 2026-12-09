@@ -22,8 +22,9 @@ struct TranquilityScene: SceneProvider {
         self.config = config
     }
 
-    var cameras: [String: Camera] { TranquilityCameras.all }
+    var cameras: [String: Camera] { TranquilityCameras.all(for: config.time) }
     var flythroughStops: [Camera] { TranquilityCameras.flythrough }
+    var benchmarkCameras: [String] { ["hero", "lander.ladder", "easep", "ground.bootprint", "overview"] }
 
     func look(forCamera name: String) -> CameraLook { TranquilityCameras.look(for: name) }
 
