@@ -132,7 +132,9 @@ public final class VolumetricFogPass: RenderPass {
     }
 
     public func execute(frame: FrameContext) throws {
-        guard frame.settings.volumetrics.enabled else {
+        // Nothing in the air (an airless world, or fog and air both switched off): no froxels,
+        // no far march, and the composite runs only if there are clouds to blend.
+        guard frame.settings.volumetrics.enabled, !frame.sceneModel.environment.hasNoParticipatingMedium else {
             try writeNeutral(frame: frame)
             return
         }
@@ -234,6 +236,9 @@ public final class VolumetricFogPass: RenderPass {
         try clearFar(frame)
         var flags: Flags = []
         if frame.debugView == .fog { flags.insert(.debug) }
+        // With neutral fog and no cloud layer to blend the composite would copy every pixel
+        // onto itself: skip it (a full-screen pass saved in vacuum).
+        guard CloudPass.isActive(frame) || frame.debugView == .fog else { return }
         try composite(frame, params: passParams(frame, flags: flags))
     }
 }

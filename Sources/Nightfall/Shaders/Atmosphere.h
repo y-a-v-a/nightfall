@@ -52,6 +52,14 @@ struct AtmosphereParams {
     float4 misc;            // x time (s), y frame index, z = 1 when a sky-view LUT is valid, w = 0
     float4 citySide;        // x sideways lamp intensity per m² / map luminance (Environment.cityHorizontalEmission),
                             // y fraction of it with no upward cutoff (Environment.cityUnshieldedFraction), zw = 0
+    float4 horizon;         // x cos(zenith) of the planet's geometric horizon seen from the camera (<= 0),
+                            // y air amount [0, 1] (0 = vacuum: stars do not twinkle), z = 1 when the moon disc is drawn, w = 0
+    float4 sunDisc;         // rgb illuminance of the whole sun disc after the air along its direction (lux), w = 0
+    float4 planetDir;       // xyz unit vector towards the planet's centre, w = angular radius (rad)
+    float4 planetAxis;      // xyz unit north pole, w = rotation about it (rad)
+    float4 planetAlbedo;    // rgb mean albedo x scale, w = albedo texture index (-1 = none)
+    float4 planetLimb;      // rgb limb glow (fraction of a white disc's sunlit radiance), w = albedo scale for the texture
+    float4 planetSun;       // rgb sun illuminance on the planet (lux, no air), w = 1 when there is a planet
 };
 
 #define ATMO_TRANSMITTANCE_W 256
@@ -113,6 +121,19 @@ inline float atmo_ray_sphere(float r, float mu, float R) {
 
 inline bool atmo_hits_ground(constant AtmosphereParams& a, float r, float mu) {
     return mu < 0.0f && r * r * (mu * mu - 1.0f) + a.planet.x * a.planet.x >= 0.0f;
+}
+
+// Whether a direction from the camera (unit, world) lies above the planet's geometric
+// horizon. Uses the horizon worked out on the CPU in double precision (horizon.x): in float,
+// r^2 - R^2 for a camera a few metres up a 1737 km Moon is lost to rounding.
+inline bool atmo_above_horizon(constant AtmosphereParams& a, float3 dir) {
+    return dir.y > a.horizon.x;
+}
+
+// Fraction (0..1) of a pixel of angular size `pixelAngle` along `dir` that lies above the
+// geometric horizon (a soft edge one pixel wide, so the horizon is antialiased like any edge).
+inline float atmo_horizon_coverage(constant AtmosphereParams& a, float3 dir, float pixelAngle) {
+    return saturate((dir.y - a.horizon.x) / max(pixelAngle, 1e-6f) + 0.5f);
 }
 
 // MARK: - Medium (km)

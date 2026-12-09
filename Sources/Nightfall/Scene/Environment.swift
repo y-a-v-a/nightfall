@@ -14,7 +14,47 @@ public struct Environment: Sendable {
         public var color: SIMD3<Float> = SIMD3(0.85, 0.9, 1.0)
         /// Angular radius (radians). The real moon is ≈ 0.0045.
         public var angularRadius: Float = 0.0045
+        /// Draw the moon's disc in the sky (SkyPass). False keeps the moon as the night's
+        /// directional light only (its direction, colour, illuminance and angular radius light
+        /// surfaces and cast the shadows) without drawing it: for example the light of a
+        /// `Planet` in the sky, such as earthlight on the Moon.
+        public var discVisible = true
         public init() {}
+    }
+
+    /// A second body in the sky (the Earth seen from the Moon, a gas giant from its moon), drawn
+    /// by SkyPass as a sphere lit by `sunDirection` with `sunIlluminance` (no air on the way, at
+    /// the top of the atmosphere), so its phase follows from the geometry. It hides the stars
+    /// behind it, its dark side included. It does not light the scene by itself: to light the
+    /// ground with it (earthlight), point the `moon` at it with `moon.discVisible = false`.
+    public struct Planet: Sendable {
+        /// Unit vector towards the planet's centre.
+        public var direction: SIMD3<Float> = SIMD3(0, 1, 0)
+        /// Angular radius (radians). The Earth seen from the Moon: 0.0166.
+        public var angularRadius: Float = 0.0166
+        /// Optional equirectangular albedo map: u = longitude / 2π eastwards from the prime
+        /// meridian, v = 0 at the north pole and 1 at the south pole. Colour textures are read as
+        /// linear albedo (use an `_srgb` format for sRGB data). Multiplied by `albedoScale`.
+        public var albedoTexture: TextureID?
+        /// World direction of the planet's north pole.
+        public var poleAxis: SIMD3<Float> = SIMD3(0, 1, 0)
+        /// Rotation (radians) of the planet about `poleAxis`: which longitude faces the viewer.
+        /// At 0 the prime meridian faces the viewer when the pole is at right angles to `direction`.
+        public var rotation: Float = 0
+        /// Mean albedo (linear rgb). Used for the whole disc when there is no texture, and always
+        /// for the disc that ray-traced reflections and GI see (set it to the texture's mean).
+        public var color: SIMD3<Float> = SIMD3(0.30, 0.32, 0.36)
+        /// Multiplies the albedo (texture or colour).
+        public var albedoScale: Float = 1
+        /// A planet with air: colour × strength of a thin glow along the lit limb (scattered
+        /// sunlight in its atmosphere), as a fraction of the sunlit radiance of a white disc.
+        /// The Earth: about (0.25, 0.45, 1.0) × 0.15. Zero for an airless body.
+        public var limbGlow: SIMD3<Float> = .zero
+        public init() {}
+        public init(direction: SIMD3<Float>, angularRadius: Float) {
+            self.direction = direction
+            self.angularRadius = angularRadius
+        }
     }
 
     public struct Atmosphere: Sendable {
@@ -32,7 +72,14 @@ public struct Environment: Sendable {
         /// Ozone absorption multiplier (1 = Earth average). Ozone tints the
         /// twilight and the moonlit zenith slightly blue.
         public var ozoneScale: Float = 1
+        /// Albedo of the planet's surface where the sky shows it below the horizon (no
+        /// geometry there) and for the light it reflects back into the air. Earth: 0.1;
+        /// lunar regolith: about 0.12.
+        public var groundAlbedo: Float = 0.1
         public init() {}
+
+        /// True when there is nothing in the air to scatter or absorb light (all three scales 0).
+        public var isVacuum: Bool { rayleighScale <= 0 && mieScale <= 0 && ozoneScale <= 0 }
     }
 
     public struct StarField: Sendable {
@@ -181,8 +228,43 @@ public struct Environment: Sendable {
     /// they light the haze high above them too. 0 treats the whole city as
     /// shielded street lamps.
     public var cityUnshieldedFraction: Float = 0.4
+    /// A second body drawn in the sky (see `Planet`). Nil: none.
+    public var planet: Planet?
 
     public init() {}
+
+    /// An environment for a world without air (the Moon, Mercury, an asteroid): no Rayleigh,
+    /// Mie or ozone, no fog, haze, clouds, sky glow or city light, no ambient fallback, stars
+    /// that do not twinkle. The sky is black apart from the sun, the stars, the moon and the
+    /// planet; the sun is neither dimmed nor reddened and sets behind the horizon of a sphere of
+    /// `planetRadius` metres. Set `sunDirection` and `sunIlluminance` (top of atmosphere = at the
+    /// ground here) and, if wanted, `planet` and the `moon` as the night light.
+    public static func airless(planetRadius: Float) -> Environment {
+        var e = Environment()
+        e.atmosphere.planetRadius = planetRadius
+        e.atmosphere.rayleighScale = 0
+        e.atmosphere.mieScale = 0
+        e.atmosphere.ozoneScale = 0
+        e.atmosphere.skyGlow = .zero
+        e.atmosphere.groundAlbedo = 0.12
+        e.fog.density = 0
+        e.fog.marineLayerDensity = 0
+        e.clouds.coverage = 0
+        e.stars.twinkle = 0
+        e.ambient = .zero
+        e.cityEmissionMap = nil
+        e.cityGlowStrength = 0
+        e.cityHorizontalEmission = 0
+        e.moon.illuminance = 0
+        e.moon.discVisible = false
+        return e
+    }
+
+    /// True when no medium fills the air near the ground: no fog, no marine layer and no
+    /// Rayleigh or Mie scattering. VolumetricFogPass then has nothing to do and is skipped.
+    public var hasNoParticipatingMedium: Bool {
+        fog.density <= 0 && fog.marineLayerDensity <= 0 && atmosphere.rayleighScale <= 0 && atmosphere.mieScale <= 0
+    }
 
     /// The directional light seen from `cameraPosition` (the air between the
     /// camera and the sun depends a little on the camera's altitude): the sun
@@ -213,6 +295,11 @@ public struct Environment: Sendable {
         u.cityEmissionTexture = Int32(cityEmissionMap?.index ?? -1)
         u.moonAngularRadius = moon.angularRadius
         u.time = time
+        if let pl = planet, pl.angularRadius > 0 {
+            u.planetDirection = SIMD4(simd_normalize(pl.direction), pl.angularRadius)
+            u.planetRadiance = SIMD4(AtmosphereModel.planetMeanRadiance(self),
+                                     AtmosphereModel.raysSeePlanet(self, light: light) ? 1 : 0)
+        }
         return u
     }
 }

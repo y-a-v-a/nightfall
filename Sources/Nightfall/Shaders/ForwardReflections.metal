@@ -109,7 +109,7 @@ kernel void fwr_trace(texture2d<float> front [[texture(0)]],
     // of this sample missed (fw_front_miss_fraction). Stored here, each light would be blurred
     // by the block grid and the 3x3 filter below into a soft blob many pixels wide, which reads
     // as a grey veil over the glass and a smear on the water.
-    float3 skyOnly = hasSky ? nf_sample_sky(skyLUT, R) : float3(0.0f);
+    float3 skyOnly = (hasSky ? nf_sample_sky(skyLUT, R) : float3(0.0f)) + nf_sky_planet_disc(*scene.uniforms, R);
     float3 radiance = skyOnly;
     float distance = FW_MISS_DISTANCE;
     if (trace) {

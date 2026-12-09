@@ -59,12 +59,15 @@ struct RTLightingContext {
 
 // Sky radiance along `dir`: skyViewLUT through Sky.h when SkyPass has
 // registered it, otherwise a local gradient from the environment's sky glow.
+// The planet's disc (Environment.planet) is added where the ray points at it (Sky.h); the sun is
+// not: the directional light already accounts for it at every surface.
 inline float3 rt_sky_radiance(constant NFSceneResources& scene, RTLightingContext ctx, float3 dir) {
-    if (ctx.hasSkyLUT) return nf_sample_sky(ctx.skyLUT, dir);
     constant NFSceneUniforms& su = *scene.uniforms;
+    float3 planet = nf_sky_planet_disc(su, dir);
+    if (ctx.hasSkyLUT) return nf_sample_sky(ctx.skyLUT, dir) + planet;
     float e = max(dir.y, 0.0f);
     float3 glow = su.skyGlow.rgb * pow(1.0f - e, max(su.skyGlow.w, 1.0f));
-    return dir.y >= 0.0f ? glow + su.ambient.rgb : su.skyGlow.rgb * 0.3f;
+    return (dir.y >= 0.0f ? glow + su.ambient.rgb : su.skyGlow.rgb * 0.3f) + planet;
 }
 
 // MARK: - Tracing through glass
