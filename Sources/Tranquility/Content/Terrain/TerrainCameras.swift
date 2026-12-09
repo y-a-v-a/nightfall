@@ -9,8 +9,12 @@ import simd
 enum TerrainCameras {
     static var all: [String: Camera] {
         var c: [String: Camera] = [:]
-        // AS11-40-5878: one fresh right-boot print on pristine soil, looking down.
-        c["ground.bootprint"] = aimed(-10.4, -3.3, 1.0, 0, -65, 39, 5.6, 1.0 / 250, 160, 1.1)
+        // AS11-40-5878: one fresh right-boot print on pristine soil, looking down, the print centred
+        // (the camera stands 1/tan 65° south of `Traverses.famousPrint`, so the axis meets its middle),
+        // stopped down so the whole print, heel to toe, is sharp.
+        let print = Traverses.famousPrint
+        c["ground.bootprint"] = aimed(print.x, print.y + 1.0 / tan(65 * Float.pi / 180), 1.0, 0, -65, 39, 11, 1.0 / 60, 160,
+                                      1.0 / sin(65 * Float.pi / 180))
         // Eye level over the trampled core: down-sun (the opposition surge), up-sun, cross-sun.
         c["ground.downsun"] = aimed(-2.8, -3.6, 1.6, 266, -14, 35, 11, 1.0 / 250, 160, 4)
         c["ground.upsun"] = aimed(-8.8, -3.9, 1.6, 88, -16, 35, 5.6, 1.0 / 250, 160, 4)

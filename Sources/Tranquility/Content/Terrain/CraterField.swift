@@ -90,13 +90,20 @@ struct PopulationCrater: Sendable {
 /// octave lives on a grid of cells 8 D_k wide holding a Poisson number of
 /// craters (mean 0.034 · 0.75 · 64 = 1.63). A query visits only the cells
 /// whose craters can reach it.
+///
+/// Below ~10 m the octaves are thinned (`keep`): the equilibrium law counts every
+/// crater, but most small ones are degraded past seeing, and at full density the
+/// soil reads as a sponge. In AS11-40-5878, 5903 and 5961 the soil between the prints
+/// is powder with only an occasional small pit.
 struct CraterPopulation: Sendable {
     static let coefficient: Float = 0.034
     static let smallestOctave: Float = 0.075
     static let octaves = 11                     // 0.075 m … 153.6 m
     static let cellFactor: Float = 8
-    /// Mean craters per cell.
+    /// Mean craters per cell (before thinning).
     static let lambda: Float = coefficient * 0.75 * cellFactor * cellFactor
+    /// Fraction of each octave's craters kept: 7.5-15 cm … 4.8-9.6 m, then all.
+    static let keep: [Float] = [0.04, 0.07, 0.16, 0.35, 0.6, 0.7, 0.85, 1, 1, 1, 1]
     /// Ejecta reach of the freshest crater, in radii (bounds the query).
     static let maxReach: Float = 2.4
 
@@ -139,36 +146,39 @@ struct CraterPopulation: Sendable {
             let kind = TMath.next(&state)
             let a = TMath.next(&state), b = TMath.next(&state)
             let c = TMath.next(&state), e = TMath.next(&state)
+            if TMath.next(&state) >= Self.keep[k] { continue }
             let crater = Self.makeCrater(centre: SIMD2(cx, cz), diameter: diameter, kind: kind, a: a, b: b, c: c, e: e)
             if exclusions.allows(crater) { body(crater) }
         }
     }
 
-    /// Morphology by freshness (reference 3.4): ~10 % fresh (d/D 0.15-0.2, sharp
-    /// rims), ~40 % moderately degraded (0.08-0.15), ~50 % subdued (0.05-0.08,
-    /// barely rimmed). Craters wider than ~20 m reach the base of the regolith
-    /// (3-6 m) and get flat floors.
+    /// Morphology by freshness (reference 3.4, "most subdued, some sharp"): ~5 % fresh
+    /// (d/D 0.14-0.19, sharp rims), ~25 % moderately degraded (0.07-0.11, soft rims),
+    /// ~70 % subdued (0.035-0.06, barely rimmed shallow bowls). (The reference's 10/40/50
+    /// recipe is an estimate; at that mix the 1-10 m craters read as stamped dishes from
+    /// the overview, which the photographs do not show.) Craters wider than ~20 m reach
+    /// the base of the regolith (3-6 m) and get flat floors.
     static func makeCrater(centre: SIMD2<Float>, diameter: Float, kind: Float, a: Float, b: Float, c: Float, e: Float) -> PopulationCrater {
         var shape = CraterShape(depth: 0, rim: 0)
         var fresh: Float
-        if kind < 0.10 {
+        if kind < 0.05 {
             fresh = 0.75 + 0.25 * a
-            shape.depth = diameter * (0.15 + 0.05 * a)
-            shape.rim = diameter * (0.025 + 0.012 * b)
-            shape.crest = 0.06
-            shape.reach = 2.1 + 0.3 * b
-        } else if kind < 0.50 {
-            fresh = 0.3 + 0.3 * a
-            shape.depth = diameter * (0.08 + 0.07 * a)
-            shape.rim = diameter * (0.004 + 0.009 * a * b)
-            shape.crest = 0.5 + 0.4 * b
+            shape.depth = diameter * (0.14 + 0.05 * a)
+            shape.rim = diameter * (0.022 + 0.01 * b)
+            shape.crest = 0.12
+            shape.reach = 2.0 + 0.3 * b
+        } else if kind < 0.30 {
+            fresh = 0.25 + 0.25 * a
+            shape.depth = diameter * (0.07 + 0.04 * a)
+            shape.rim = diameter * (0.003 + 0.006 * a * b)
+            shape.crest = 0.8 + 0.4 * b
             shape.reach = 1.6 + 0.3 * b
             shape.wallPower = 1.8
         } else {
-            fresh = 0.15 * a
-            shape.depth = diameter * (0.05 + 0.03 * a)
-            shape.rim = diameter * 0.003 * b
-            shape.crest = 1.0 + 0.6 * b
+            fresh = 0.12 * a
+            shape.depth = diameter * (0.035 + 0.025 * a)
+            shape.rim = diameter * 0.002 * b
+            shape.crest = 1.3 + 0.6 * b
             shape.reach = 1.45 + 0.2 * b
             shape.wallPower = 1.7
         }
@@ -181,7 +191,7 @@ struct CraterPopulation: Sendable {
         }
         // Slight elongation and an uneven rim, so no two look stamped from one die.
         // Subdued ones merge into irregular shallow depressions: more elongated.
-        let elong: Float = kind < 0.5 ? 0.12 : 0.35
+        let elong: Float = kind < 0.3 ? 0.12 : 0.35
         let stretch = SIMD2<Float>(1 + elong * (c - 0.5), 1 - elong * (c - 0.5))
         let harmonic = SIMD4<Float>(0.25 * (e - 0.5) * 2, 0.25 * (a - 0.5) * 2, 0.18 * (b - 0.5) * 2, 0.18 * (c - 0.5) * 2)
         let angle = e * 6.2832 + a * 3.1

@@ -10,7 +10,7 @@ import simd
 /// Layers, in order (docs/reference/apollo-11-tranquility-base.md, sections 1 and 3):
 ///   1. the regional surface: undulation at 20-200 m and 0.6-1.4 km, low ridges that
 ///      break the near horizon at 100-400 m, the local 4.4° rise to the west under the
-///      lander blended out by 30 m, dm-scale undulation near the cameras;
+///      lander levelling out over ~10 m (never a ridge), dm-scale undulation near the cameras;
 ///   2. the mapped craters at their positions with morphology by freshness (Little West,
 ///      the overlapping Double Crater, α … ι), West Crater, C5, C7, the northern cluster
 ///      and Cat's Paw on the western skyline;
@@ -62,10 +62,10 @@ struct LunarTerrain: Sendable {
         regionalOffset = Self.regional(.zero)
         var mapped = Self.mappedCatalogue()
         // A younger crater cutting an older one replaces its interior: record the surface
-        // it was punched into (regional + older mapped craters) at its centre.
+        // it was punched into (the large-scale surface + older mapped craters) at its centre.
         for i in mapped.indices where mapped[i].replaces {
             let c = mapped[i].centre
-            var h = Self.regional(c) - regionalOffset
+            var h = Self.largeScale(c, d: simd_length(c), regionalOffset: regionalOffset)
             for j in 0..<i {
                 let r = mapped[j].normalisedDistance(c)
                 h += mapped[j].shape.profile(r)
@@ -183,7 +183,8 @@ struct LunarTerrain: Sendable {
         return u
     }
 
-    /// Low ridges 3-6 m high that break the near horizon (reference 3.7, "20, 30 feet").
+    /// Low ridges 3-6 m high that break the near horizon (reference 3.7, "20, 30 feet"), and the
+    /// broad rise of Cat's Paw's eastern rim on the western skyline.
     static let ridges: [(centre: SIMD2<Float>, length: Float, width: Float, height: Float, angle: Float)] = [
         (SIMD2(150, -175), 140, 38, 4.0, 0.5),
         (SIMD2(-165, 150), 110, 32, 3.2, -0.35),
@@ -191,12 +192,26 @@ struct LunarTerrain: Sendable {
         (SIMD2(-430, -250), 190, 55, 6.0, 0.15),
         (SIMD2(60, -330), 120, 35, 3.5, -0.9),
         (SIMD2(-300, 420), 160, 50, 4.5, 0.7),
+        // Cat's Paw (reference 3.7): a rounded rise ~2 km long N–S, ~70 m high, ~6.3 km out; from the
+        // site about 0.4° high (after the curvature drop) and ~18° wide, partly behind the nearer
+        // rises. (Its rim as a ring of equal height stood on the skyline as a flat-topped mesa:
+        // the near and far rims merge into one level line seen edge-on.)
+        (SIMD2(-6300, 350), 1000, 650, 72, 0.5 * Float.pi),
     ]
 
+    /// Distance (m) over which the local slope under the lander levels out. Far out the rise is a
+    /// constant ±0.077 L that depends on the direction only, which tilts the ground sideways by
+    /// 0.077 L / d: at L = 20 that was 2.8° E–W under the PSEP (28.5 m north), and its levelled
+    /// wings stood 6 cm too high on the downhill side. At 10 m it is 1.5° there, and the fitted
+    /// slope within 8 m of the lander is still ~4°.
+    static let localSlopeReach: Float = 10
+
+    /// The surface without its decimetre detail: the regional undulation, the ridges and the
+    /// local rise to the west.
     @inline(__always)
-    private func base(_ p: SIMD2<Float>, d: Float, footprint fp: Float) -> Float {
-        var u = Self.regional(p) - regionalOffset
-        for r in Self.ridges {
+    static func largeScale(_ p: SIMD2<Float>, d: Float, regionalOffset: Float) -> Float {
+        var u = regional(p) - regionalOffset
+        for r in ridges {
             let q = p - r.centre
             if abs(q.x) > r.length + r.width || abs(q.y) > r.length + r.width { continue }
             let c = cos(r.angle), s = sin(r.angle)
@@ -207,11 +222,21 @@ struct LunarTerrain: Sendable {
                 u += r.height * (1 - k) * (1 - k) * wobble
             }
         }
-        // The local 4.4° rise to the west under the lander (y = −0.077 x), blended out by 30 m;
-        // the regional surface fades in from 5 m so it does not tip the pads.
-        let wPlane = 1 - TMath.smoothstep(10, 30, d)
+        // The local 4.4° rise to the west under the lander (y = −0.077 x), levelling out with
+        // distance: −0.077 · (x / d) · L · tanh(d / L) is the plane near the lander and eases to a
+        // constant ±0.8 m far out, without turning back down. (The plane used to be faded out by
+        // a weight, which made it rise and fall again: a 1 m ridge 15 m west of the lander whose
+        // crest drew a straight line across every westward view, and which cut Double Crater's
+        // east wall into a cliff.) The regional surface fades in from 5 m so it does not tip the pads.
+        let L = localSlopeReach
+        let plane: Float = d > 1e-3 ? -0.077 * p.x / d * L * tanh(d / L) : -0.077 * p.x
         let wRegional = TMath.smoothstep(5, 24, d)
-        var h = -0.077 * p.x * wPlane + u * wRegional
+        return plane + u * wRegional
+    }
+
+    @inline(__always)
+    private func base(_ p: SIMD2<Float>, d: Float, footprint fp: Float) -> Float {
+        var h = Self.largeScale(p, d: d, regionalOffset: regionalOffset)
         // Decimetre undulation and lumps, subdued in the engine-swept zone.
         if fp < 0.4 {
             let swept: Float = 0.45 + 0.55 * TMath.smoothstep(3, 8, d)
@@ -252,8 +277,10 @@ struct LunarTerrain: Sendable {
                          freshness: fresh, replaces: replaces)
         }
         return [
-            // Far: Cat's Paw makes the low hills on the western skyline (~6 km, rim ~70 m).
-            crater("Cat's Paw", -7000, 350, 2000, depth: 150, rim: 70, crest: 0.4, reach: 2.2, fresh: 0.1, floor: 0.35, wall: 1.7),
+            // Far: Cat's Paw (~6 km, ~2 km across). The low hills it makes on the western skyline are
+            // the rounded rise in `ridges`; the crater itself keeps only a low, broad rim, so its
+            // rim does not stand on the skyline as a level-topped plateau.
+            crater("Cat's Paw", -7000, 350, 2000, depth: 120, rim: 4, crest: 1.5, reach: 2.2, fresh: 0.1, floor: 0.35, wall: 1.7),
             // The northern cluster: rims that show as flat domes to the north.
             crater("north cluster 1", -320, -1520, 420, depth: 32, rim: 11, crest: 0.45, reach: 2.0, fresh: 0.15, floor: 0.3, wall: 1.8),
             crater("north cluster 2", 260, -1820, 360, depth: 26, rim: 9, crest: 0.45, reach: 2.0, fresh: 0.15, floor: 0.3, wall: 1.8),
@@ -280,17 +307,18 @@ struct LunarTerrain: Sendable {
             // Double Crater: the older eastern component (subdued, 10–15° inner eastern wall, a lobe to the south)…
             crater("Double Crater east", -7.4, 12.9, 13, depth: 0.9, rim: 0.12, crest: 0.5, reach: 1.6, fresh: 0.2, wall: 1.6),
             crater("Double Crater lobe", -6.8, 18.2, 7, depth: 0.3, rim: 0.03, crest: 1.0, reach: 1.4, fresh: 0.1, rx: 3.2, rz: 4.4),
-            // … overlapped on its west by the younger, sharper western one.
-            crater("Double Crater west", -19.3, 9.6, 14, depth: 1.0, rim: 0.28, crest: 0.12, reach: 2.0, fresh: 0.55, replaces: true),
-            crater("α", -2.6, -16.8, 8, depth: 0.55, rim: 0.22, crest: 0.1, reach: 2.0, fresh: 0.6),
-            crater("β", 22.2, 0.7, 6.5, depth: 0.8, rim: 0.2, crest: 0.08, reach: 2.0, fresh: 0.7),
-            crater("γ", 7.2, 10.3, 3, depth: 0.42, rim: 0.1, crest: 0.08, reach: 2.0, fresh: 0.8),
+            // … overlapped on its west by the younger, sharper western one. Still a bowl: inner walls
+            // ≤ ~13°, so at the 14° Sun its east wall is dim rather than a pit of black shadow.
+            crater("Double Crater west", -19.3, 9.6, 14, depth: 0.9, rim: 0.18, crest: 0.3, reach: 2.0, fresh: 0.55, wall: 1.5, replaces: true),
+            crater("α", -2.6, -16.8, 8, depth: 0.55, rim: 0.22, crest: 0.18, reach: 2.0, fresh: 0.6),
+            crater("β", 22.2, 0.7, 6.5, depth: 0.8, rim: 0.2, crest: 0.16, reach: 2.0, fresh: 0.7),
+            crater("γ", 7.2, 10.3, 3, depth: 0.42, rim: 0.1, crest: 0.16, reach: 2.0, fresh: 0.8),
             crater("ζ", 3.6, -5.5, 4.4, depth: 0.25, rim: 0.04, crest: 0.6, reach: 1.6, fresh: 0.2),
-            crater("θ", -14.5, -24.5, 5.3, depth: 0.72, rim: 0.18, crest: 0.08, reach: 2.0, fresh: 0.7),
-            crater("η", -21.2, -21.5, 3.5, depth: 0.5, rim: 0.12, crest: 0.08, reach: 2.0, fresh: 0.7),
-            crater("δ", -1.5, 19.5, 2.3, depth: 0.34, rim: 0.08, crest: 0.08, reach: 2.0, fresh: 0.7),
-            crater("ε", -1.3, 22.9, 1.7, depth: 0.27, rim: 0.06, crest: 0.08, reach: 2.0, fresh: 0.7),
-            crater("ι", 12.5, 31.9, 6.4, depth: 0.85, rim: 0.2, crest: 0.08, reach: 2.0, fresh: 0.7),
+            crater("θ", -14.5, -24.5, 5.3, depth: 0.72, rim: 0.18, crest: 0.16, reach: 2.0, fresh: 0.7),
+            crater("η", -21.2, -21.5, 3.5, depth: 0.5, rim: 0.12, crest: 0.16, reach: 2.0, fresh: 0.7),
+            crater("δ", -1.5, 19.5, 2.3, depth: 0.34, rim: 0.08, crest: 0.16, reach: 2.0, fresh: 0.7),
+            crater("ε", -1.3, 22.9, 1.7, depth: 0.27, rim: 0.06, crest: 0.16, reach: 2.0, fresh: 0.7),
+            crater("ι", 12.5, 31.9, 6.4, depth: 0.85, rim: 0.2, crest: 0.16, reach: 2.0, fresh: 0.7),
             crater("NW horizon (fresh)", -40, -57, 5, depth: 0.9, rim: 0.18, crest: 0.06, reach: 2.2, fresh: 0.9),
         ]
     }

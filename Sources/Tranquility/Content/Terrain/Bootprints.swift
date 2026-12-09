@@ -137,8 +137,9 @@ struct Bootprint: Sendable {
         var cut: Float = 0, raised: Float = 0, inside: Float = 0
         if s < wall {
             inside = TMath.smoothstep(wall, -wall * 0.15, s)
-            // Ribs squeeze soil up to ~6 mm (a quarter of the depth, 3-7 mm).
-            let ribHeight = min(max(0.3 * floorDepth, 0.002), 0.007) * (1 - soft)
+            // Ribs squeeze soil up to ~6 mm (about 0.4 of the depth, 2-7.5 mm): enough relief that they read as
+            // ribs through the powder grain.
+            let ribHeight = min(max(0.38 * floorDepth, 0.002), 0.0075) * (1 - soft)
             let relief = tread(q, s, footprint: footprint) * ribHeight
             cut = -(floorDepth - relief) * inside
         }
@@ -149,15 +150,25 @@ struct Bootprint: Sendable {
             let lip = 0.22 * floorDepth * max(0, 1 - max(s, 0) / band) * TMath.smoothstep(-wall, 0, s)
             var slabs: Float = 0
             if footprint < 0.03 && s > 0.01 {
-                // Crust slabs: cells of ~4 cm tilted up by a millimetre or two.
+                // Crust slabs: irregular polygons of ~4 cm (cells round jittered points), each tilted
+                // up by a millimetre or two, cracked apart along the cell borders. (Square cells lined
+                // up with the print drew a ruled grid of streaks round it.)
                 let cell = SIMD2<Float>(q.x, q.y) / 0.04
                 let ci = SIMD2<Float>(floor(cell.x), floor(cell.y))
-                let f = cell - ci
-                var st = TMath.hash(Int32(ci.x), Int32(ci.y), UInt32(random * 65535))
-                let lift = TMath.next(&st)
-                let edge = min(min(f.x, 1 - f.x), min(f.y, 1 - f.y))
+                let seed = UInt32(random * 65535)
+                var d1: Float = 9, d2: Float = 9, lift: Float = 0
+                for oy in -1...1 {
+                    for ox in -1...1 {
+                        let c = ci + SIMD2(Float(ox), Float(oy))
+                        var st = TMath.hash(Int32(c.x), Int32(c.y), seed)
+                        let site = c + SIMD2(TMath.next(&st), TMath.next(&st))
+                        let dd = simd_distance_squared(cell, site)
+                        if dd < d1 { d2 = d1; d1 = dd; lift = TMath.next(&st) } else if dd < d2 { d2 = dd }
+                    }
+                }
+                let edge = sqrt(d2) - sqrt(d1)           // 0 on a crack
                 let fade = (1 - TMath.smoothstep(0.08, 0.14, s)) * (1 - TMath.smoothstep(0.012, 0.03, footprint))
-                slabs = floorDepth * 0.12 * lift * TMath.smoothstep(0, 0.2, edge) * fade
+                slabs = floorDepth * 0.12 * lift * TMath.smoothstep(0, 0.25, edge) * fade
             }
             raised = (lip + slabs) * (1 - soft)
         }

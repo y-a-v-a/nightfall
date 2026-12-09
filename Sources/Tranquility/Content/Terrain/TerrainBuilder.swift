@@ -131,10 +131,10 @@ enum TerrainBuilder {
             if let m = shapeMeshes[key] { return m }
             let s = shapes[shape % shapes.count]
             let mat = kind == .glass ? materials.glass : materials.rock
-            var mesh = RockMeshes.geometry(s, subdivisions: 4, kind: kind, colorScale: Materials.rockColorScale).mesh(name: "rock.\(shape).\(kind)", material: mat)
+            var mesh = RockMeshes.geometry(s, subdivisions: 5, kind: kind, colorScale: Materials.rockColorScale).mesh(name: "rock.\(shape).\(kind)", material: mat)
             mesh.lods = [
-                MeshLOD(mesh: RockMeshes.geometry(s, subdivisions: 3, kind: kind, colorScale: Materials.rockColorScale).mesh(name: "rock.\(shape).lod1", material: mat), screenFraction: 0.08),
-                MeshLOD(mesh: RockMeshes.geometry(s, subdivisions: 2, kind: kind, colorScale: Materials.rockColorScale).mesh(name: "rock.\(shape).lod2", material: mat), screenFraction: 0.02),
+                MeshLOD(mesh: RockMeshes.geometry(s, subdivisions: 4, kind: kind, colorScale: Materials.rockColorScale).mesh(name: "rock.\(shape).lod1", material: mat), screenFraction: 0.08),
+                MeshLOD(mesh: RockMeshes.geometry(s, subdivisions: 3, kind: kind, colorScale: Materials.rockColorScale).mesh(name: "rock.\(shape).lod2", material: mat), screenFraction: 0.02),
                 MeshLOD(mesh: RockMeshes.geometry(s, subdivisions: 1, kind: kind, colorScale: Materials.rockColorScale).mesh(name: "rock.\(shape).lod3", material: mat), screenFraction: 0.006),
             ]
             let id = scene.add(mesh)
@@ -143,10 +143,12 @@ enum TerrainBuilder {
         }
         // Small-rock geometry per shape and subdivision, reused when merging.
         var small: [Int: MeshGeometry] = [:]
-        func smallGeometry(_ shape: Int, sub: Int, kind: RockKind) -> MeshGeometry {
-            let key = (shape * 8 + Int(kind.rawValue)) * 8 + sub
+        func smallGeometry(_ shape: Int, sub: Int, kind: RockKind, pebble: Bool) -> MeshGeometry {
+            let key = ((shape * 8 + Int(kind.rawValue)) * 8 + sub) * 2 + (pebble ? 1 : 0)
             if let g = small[key] { return g }
-            let g = RockMeshes.geometry(shapes[shape % shapes.count], subdivisions: sub, kind: kind, colorScale: Materials.rockColorScale)
+            // Pebbles are coated in soil: nearly its tone, not pale lumps lying on it.
+            let g = RockMeshes.geometry(shapes[shape % shapes.count], subdivisions: sub, kind: kind, colorScale: Materials.rockColorScale,
+                                        tone: pebble && kind != .glass ? 0.85 : 1)
             small[key] = g
             return g
         }
@@ -174,13 +176,14 @@ enum TerrainBuilder {
             let far = simd_length(r.position) > 120
             let cs: Float = far ? 40 : 6
             let key = CellKey(i: Int(floor(r.position.x / cs)), j: Int(floor(r.position.y / cs)), big: far)
-            let sub = r.diameter < 0.05 ? 0 : (r.diameter < 0.15 ? 1 : 2)
+            let sub = r.diameter < 0.04 ? 0 : (r.diameter < 0.12 ? 1 : (r.diameter < 0.3 ? 2 : 3))
             let mat = r.kind == .glass ? materials.glass : materials.rock
             var entry = cells[key] ?? (MeshBatch(), MeshBatch())
-            entry.0.add(smallGeometry(r.shape, sub: sub, kind: r.kind), mat, transform: transforms[i])
+            let pebble = r.diameter < 0.15
+            entry.0.add(smallGeometry(r.shape, sub: sub, kind: r.kind, pebble: pebble), mat, transform: transforms[i])
             // LOD: only the larger rocks, coarser.
             if r.diameter >= 0.06 || r.kind == .glass {
-                entry.1.add(smallGeometry(r.shape, sub: max(0, sub - 1), kind: r.kind), mat, transform: transforms[i])
+                entry.1.add(smallGeometry(r.shape, sub: max(0, sub - 1), kind: r.kind, pebble: pebble), mat, transform: transforms[i])
             }
             cells[key] = entry
             stats.rocksMerged += 1

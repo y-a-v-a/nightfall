@@ -160,7 +160,8 @@ enum RockScatter {
                         let d = RockLaw.diameter(u: rng.unit(), dmin: d0, dmax: d1)
                         let shape = Int(rng.unit() * Float(shapeCount)) % shapeCount
                         let yaw = rng.unit() * 2 * .pi
-                        let flat = 0.45 + 0.35 * rng.unit()
+                        // Pebbles are chunky fragments, not flat discs.
+                        let flat = (d < 0.12 ? 0.6 : 0.45) + 0.35 * rng.unit()
                         let width = 0.6 + 0.35 * rng.unit()
                         let burial = 0.12 + 0.38 * rng.unit()
                         let kindU = rng.unit()
@@ -246,15 +247,20 @@ struct RockFillets: Sendable {
         var h: Float = 0
         for k in s0..<s1 {
             let r = rocks[Int(items[k])]
-            if r.diameter < 2 * fp { continue }
+            // Fillets fade in as the mesh resolves the rock (they used to switch on where the
+            // footprint crossed half the rock's width, leaving a step in the ground there).
+            let fade = TMath.smoothstep(1.5 * fp, 3 * fp, r.diameter)
+            if fade <= 0 { continue }
             let d = p - r.position
             let c = cos(r.yaw), s = sin(r.yaw)
             let u = (d.x * c + d.y * s) / (0.5 * r.size.x), v = (d.x * s - d.y * c) / (0.5 * r.size.z)
             let e = sqrt(u * u + v * v)                       // 1 on the rock's outline
             let dist = (e - 0.9) * r.radius
-            let w = max(r.filletWidth, fp)
+            let w = r.filletWidth
             let f: Float = dist <= 0 ? 1 : exp(-dist / w)
-            if f > 0.01 { h = max(h, r.filletHeight * f) }
+            // Down to zero by the edge of the rock's grid reach (no step at a bucket boundary).
+            let edge = 1 - TMath.smoothstep(0.5, 1, dist / (0.15 * r.radius + 3 * w))
+            h = max(h, r.filletHeight * f * edge * fade)
         }
         return h
     }
