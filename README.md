@@ -56,9 +56,9 @@ TRANQ_TIME=night .build/release/Tranquility      # earthlight, stars and our wor
   brighter looking down-sun than up-sun, and a meter follows that
 
 The pictures are in [`docs/gallery/tranquility/`](docs/gallery/tranquility/README.md).
-The `high` preset runs in real time here too: 20 to 26 ms per frame on
-average in a 2560×1440 window on an M2, at a render scale of 0.40 to 0.67
-(five cameras, standing still and moving; `--bench`).
+The `high` preset runs in real time here too: 21 to 27 ms per frame
+standing still in a 2560×1440 window on an M2, at a render scale of 0.42 to
+0.67 (five cameras; `--bench`, `docs/PERFORMANCE.md`).
 
 ## Status
 

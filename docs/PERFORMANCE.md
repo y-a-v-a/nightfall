@@ -484,19 +484,19 @@ every output pixel costs about 0.7–1 ms, however little it does per pixel.
 
 ## Tranquility Base
 
-The second app (`Tranquility`, 14.9 M triangles, one sun, no fog, no water) on
+The second app (`Tranquility`, 14.8 M triangles, one sun, no fog, no water) on
 the same M2, `high` preset, 2560×1440, dynamic resolution on
 (`.build/release/Tranquility --bench --warmup 60 --frames 120 --bench-motion both`):
 
 | Camera | Still, ms | Moving, ms | Render scale (still / moving) |
 |---|---|---|---|
-| `hero` | 20.1 | 23.8 | 0.47 / 0.42 |
-| `lander.ladder` | 25.5 | 25.9 | 0.49 / 0.40 |
-| `easep` | 24.9 | 24.8 | 0.67 / 0.67 |
-| `ground.bootprint` | 23.3 | 8.9 | 0.67 / 0.67 |
-| `overview` | 26.3 | 24.0 | 0.67 / 0.42 |
+| `hero` | 20.7 | 23.6 | 0.47 / 0.44 |
+| `lander.ladder` | 25.7 | 25.5 | 0.47 / 0.42 |
+| `easep` | 25.2 | 21.6 | 0.67 / 0.57 |
+| `ground.bootprint` | 23.0 | 9.4 | 0.67 / 0.67 |
+| `overview` | 27.2 | 23.8 | 0.67 / 0.44 |
 
-The average is 22.8 ms. The worst single frames while moving are 33 to 41 ms,
+The average is 22.6 ms. The worst single frames while moving are 33 to 36 ms,
 before dynamic resolution has settled. Almost all of the time is the
 ray-traced bounce light: at full resolution `DiffuseGI` takes about 120 ms of
 a 132 ms frame on `hero`, and drawing the ground takes 3 ms.
@@ -506,15 +506,20 @@ ground.bootprint overview" Scripts/stability.sh <dir>`, 8-bit levels, whole fram
 
 | Camera | Still | Panning |
 |---|---|---|
-| `hero` | 0.026 | 0.177 |
-| `lander.hero` | 0.027 | 0.172 |
-| `easep` | 0.017 | 0.129 |
+| `hero` | 0.026 | 0.184 |
+| `lander.hero` | 0.023 | 0.175 |
+| `easep` | 0.016 | 0.125 |
 | `ground.bootprint` | 0.035 | 0.215 |
-| `overview` | 0.017 | 0.109 |
+| `overview` | 0.017 | 0.108 |
 
 For comparison, `shulman` in the Stahl scene is 0.039 still and 0.376 panning.
 
-The engine changes made for airless worlds leave the Stahl scenes as they
-were: six film stills (`shulman`, `interior`, `terrace`, `skyline`, `house`,
-and `terrace` at dusk) differ from the pictures in `docs/gallery/` by 0.3 to
-0.9 levels on average, and no pixel by more than 16.
+`--video walk.mov --preset high --fps 30 --set autoExposure=1` renders the
+77 s walk round the site (2310 frames at 1920×1080) in 56 s.
+
+The engine changes made for the Moon (airless sky, the planet, regolith with
+its opposition peaks, `Shadows.rayHitBias`, the exposure-relative firefly
+clamp) leave the Stahl scenes as they were. The whole Stahl gallery, rendered
+again with `Scripts/render-gallery.sh`, differs from the pictures in
+`docs/gallery/` by 0.05 to 0.9 levels on average; no film still has a pixel
+more than 16 levels off.
