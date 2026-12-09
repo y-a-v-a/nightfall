@@ -343,9 +343,12 @@ enum ItemLayout {
 
             // The small spiral set (a stretched spring): side-to-side waves that lift where the
             // coil turns over. Its phase holds still through the loops so the cable stays smooth.
-            let env = 0.5 + 0.5 * sin(s * 0.9 + 1.3)
-            var p = g + ng * (0.028 * env * sin(coil))
-            var h: Float = 0.022 * env * max(0, cos(coil))
+            // The coil's set is uneven along the cable: some stretches were pulled straighter
+            // than others, and the turns are not evenly spaced.
+            let env = max(0, min(1, 0.5 + 0.5 * sin(s * 0.9 + 1.3) + 0.45 * Noise.perlin(s * 0.7, 0.4, seed: 913)))
+            let jitter = 1 + 0.35 * Noise.perlin(s * 2.3, 1.7, seed: 914)
+            var p = g + ng * (0.028 * env * jitter * sin(coil))
+            var h: Float = 0.022 * env * jitter * max(0, cos(coil))
             var step: Float = 0.012
             if let loop = loops.first(where: { s >= $0.s && s < $0.s + $0.advance }) {
                 let u = (s - loop.s) / loop.advance
@@ -356,7 +359,7 @@ enum ItemLayout {
                 h += side * sin(tilt)
                 step = 0.012 * loop.advance / (2 * .pi * loop.radius)
             } else {
-                coil += step * 2 * .pi / 0.34
+                coil += step * 2 * .pi / (0.34 * (1 + 0.3 * Noise.perlin(s * 0.9, 2.9, seed: 915)))
             }
             // Fade the lifts at the two ends so the cable meets its hanging runs on the soil.
             let endFade = min(1, min(s, L - s) / 0.4)

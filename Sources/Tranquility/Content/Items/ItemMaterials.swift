@@ -113,7 +113,7 @@ struct ItemMaterials {
         m.doubleSided = true
         flagCloth = scene.add(m)
 
-        goldAnodised = scene.add(Material(name: "items.goldanodised", baseColor: SIMD3(0.72, 0.58, 0.36), metallic: 1, roughness: 0.42))
+        goldAnodised = scene.add(Material(name: "items.goldanodised", baseColor: SIMD3(0.72, 0.58, 0.36), metallic: 0.6, roughness: 0.5))
         cable = scene.add(Material(name: "items.cable", baseColor: SIMD3(0.44, 0.43, 0.41), roughness: 0.6))
         m = Material(name: "items.rubber", baseColor: SIMD3(1, 1, 1), roughness: 0.85)
         m.baseColorTexture = dust
@@ -259,18 +259,18 @@ enum ItemTextures {
             let stripe = Int(floor(v * 13))
             let red = stripe % 2 == 0
             let canton = u < 0.4 && v < 7.0 / 13.0
-            var c = SIMD3<Float>(0.66, 0.645, 0.61)
+            var c = SIMD3<Float>(0.53, 0.52, 0.495)
             if canton {
-                c = SIMD3(0.56, 0.575, 0.60)
+                c = SIMD3(0.40, 0.44, 0.52)
                 // Star ghosts: 50 stars in offset rows, faintly whiter.
                 let su = u / 0.4 * 12, sv = v / (7.0 / 13.0) * 10
                 let iu = Int(floor(su)), iv = Int(floor(sv))
                 if (iu + iv) & 1 == 1 && iu >= 1 && iu <= 11 && iv >= 1 && iv <= 9 {
                     let d = simd_length(SIMD2(su - floor(su) - 0.5, (sv - floor(sv) - 0.5) * 0.9))
-                    if d < 0.3 { c = SIMD3(0.63, 0.63, 0.62) }
+                    if d < 0.3 { c = SIMD3(0.52, 0.525, 0.52) }
                 }
             } else if red {
-                c = SIMD3(0.64, 0.585, 0.56)
+                c = SIMD3(0.54, 0.42, 0.40)
             }
             let n = Noise.tileableFBM(u * 9, v * 5, period: 9, octaves: 4, seed: 461)
             c *= 0.92 + 0.16 * (n - 0.5)
