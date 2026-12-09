@@ -328,7 +328,9 @@ enum IG {
     /// A crumpled sheet roughly `size` across in local XZ, relief in +Y (y ≥ 0), with torn
     /// edges. Built by folding a flat grid along random lines, wrinkling it and squashing it
     /// flat as it would land. Returns the top surface; `underside` makes the matching back face.
-    static func crumpledSheet(size: Float, aspect: Float, folds: Int, relief: Float, seed: UInt64, res: Int = 14, faceted: Bool = true) -> MeshGeometry {
+    /// `edgeSink` presses the torn outline that far into the soil (foil that has lain for decades).
+    static func crumpledSheet(size: Float, aspect: Float, folds: Int, relief: Float, seed: UInt64, res: Int = 14, faceted: Bool = true,
+                              edgeSink: Float = 0) -> MeshGeometry {
         var rng = ContentRNG(seed: seed)
         let w = size, d = size * aspect
         var g = MeshGeometry()
@@ -392,7 +394,16 @@ enum IG {
         }
         // Rest it on the soil: the lowest point touches, nothing below.
         let lo = heights.min() ?? 0
-        for i in g.vertices.indices { g.vertices[i].position.y = heights[i] - lo }
+        for i in g.vertices.indices {
+            g.vertices[i].position.y = heights[i] - lo
+            if edgeSink > 0 {
+                let gu = Float(i % (res + 1)) / Float(res) - 0.5, gv = Float(i / (res + 1)) / Float(res) - 0.5
+                let ge = max(abs(gu), abs(gv)) * 2
+                let t = min(max((ge - 0.7) / 0.3, 0), 1)
+                let wob = 0.6 + 0.4 * Noise.perlin(gu * 9, gv * 9, seed: s1 &+ 11)
+                g.vertices[i].position.y -= edgeSink * t * t * (3 - 2 * t) * wob
+            }
+        }
         recomputeNormals(&g)
         Shapes.fixWindingUp(&g)
         return faceted ? facet(g) : g

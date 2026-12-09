@@ -58,6 +58,26 @@ enum EASEPBuilder {
         for k in -2...2 {
             b.add(Shapes.box(SIMD3(-hx + 0.02, top, Float(k) * 0.12 - 0.004), SIMD3(hx - 0.02, top + 0.008, Float(k) * 0.12 + 0.004)), m.aluminium)
         }
+        // Hex bolts round the deck edge and at the rib ends.
+        for k in 0..<6 {
+            let x = -hx + 0.012 + Float(k) * (2 * hx - 0.024) / 5
+            for sz: Float in [-1, 1] {
+                b.add(Shapes.cylinder(from: SIMD3(x, top, sz * (hz - 0.012)), to: SIMD3(x, top + 0.004, sz * (hz - 0.012)), radius: 0.0045, segments: 6), m.brightMetal)
+            }
+        }
+        for k in -2...2 {
+            for sx: Float in [-1, 1] {
+                b.add(Shapes.cylinder(from: SIMD3(sx * (hx - 0.012), top, Float(k) * 0.12), to: SIMD3(sx * (hx - 0.012), top + 0.004, Float(k) * 0.12),
+                                      radius: 0.0045, segments: 6), m.brightMetal)
+            }
+        }
+        // Instruction placard on the deck: black anodised with raised bright lettering lines.
+        let plc = SIMD3<Float>(0.21, top + 0.009, 0.215)
+        b.add(Shapes.chamferedBox(size: SIMD3(0.07, 0.002, 0.05), chamfer: 0.0006, center: plc), m.black)
+        for (k, lw) in [Float(0.05), 0.04, 0.046, 0.03].enumerated() {
+            let z = plc.z - 0.016 + Float(k) * 0.0105
+            b.add(Shapes.box(SIMD3(plc.x - 0.026, plc.y + 0.0008, z - 0.0013), SIMD3(plc.x - 0.026 + lw, plc.y + 0.0016, z + 0.0013)), m.brightMetal)
+        }
 
         // Seismometer canister: 11 in (0.279 m) across, 9 in high, in a copper-amber thermal
         // cover (AS11-40-5947/5948), a reflective cap, a lip at the top.
@@ -174,6 +194,24 @@ enum EASEPBuilder {
         let toWorld = simd_float4x4(columns: (SIMD4(u, 0), SIMD4(v, 0), SIMD4(n, 0), SIMD4(centre - n * th / 2, 1)))
         let back = MeshBuilder.box(size: SIMD3(len, w, th)).transformed(by: toWorld)
         b.add(back, m.panelBack)
+        // The back of the panel: channel rails along both long edges, a rib at each segment
+        // joint and two between, riveted; the white honeycomb skin shows between them.
+        for sv: Float in [-1, 1] {
+            b.add(Shapes.chamferedBox(size: SIMD3(len - 0.01, 0.016, 0.011), chamfer: 0.0015, center: SIMD3(0, sv * (w / 2 - 0.009), -th / 2 - 0.0055))
+                  .transformed(by: toWorld), m.aluminium)
+        }
+        for k in 1..<6 {
+            let cu = -len / 2 + Float(k) * len / 6
+            b.add(Shapes.chamferedBox(size: SIMD3(k % 2 == 0 ? 0.014 : 0.01, w - 0.03, k % 2 == 0 ? 0.009 : 0.006), chamfer: 0.0012,
+                                      center: SIMD3(cu, 0, -th / 2 - 0.004)).transformed(by: toWorld), m.aluminium)
+        }
+        for k in 0..<24 {
+            let cu = -len / 2 + 0.03 + Float(k) * (len - 0.06) / 23
+            for sv: Float in [-1, 1] {
+                b.add(Shapes.cylinder(from: SIMD3(cu, sv * (w / 2 - 0.009), -th / 2 - 0.011), to: SIMD3(cu, sv * (w / 2 - 0.009), -th / 2 - 0.0125),
+                                      radius: 0.0022, segments: 5).transformed(by: toWorld), m.brightMetal)
+            }
+        }
         // Cells on the front, one quad per segment, uvs in cell-texture units; frames between.
         let seg = len / 3
         for k in 0..<3 {
@@ -259,8 +297,8 @@ enum EASEPBuilder {
         let ax = SIMD3<Float>(1, 0, 0)
         let mid = hinge + c * (side / 2)
         let toArray = simd_float4x4(columns: (SIMD4(ax, 0), SIMD4(f, 0), SIMD4(c, 0), SIMD4(mid, 1)))
-        // Body under the face (the cube housings), white.
-        b.add(IG.tint(Shapes.chamferedBox(size: SIMD3(side, thick, side), chamfer: 0.006, center: SIMD3(0, -thick / 2 - 0.002, 0)).transformed(by: toArray), white), m.paint)
+        // Body under the face (the cube housings): bare aluminium.
+        b.add(Shapes.chamferedBox(size: SIMD3(side, thick, side), chamfer: 0.006, center: SIMD3(0, -thick / 2 - 0.002, 0)).transformed(by: toArray), m.aluminium)
         // Face plate with 100 recessed sockets and corner cubes.
         let (plate, cubes, walls) = cubeArray(size: side - 0.02, n: ItemLayout.lrrrCubeGrid)
         b.add(plate.transformed(by: toArray), m.lrrrFace)
@@ -271,16 +309,45 @@ enum EASEPBuilder {
                                  (side / 2 - 0.006, 0, 0.012, side), (-side / 2 + 0.006, 0, 0.012, side)] {
             b.add(Shapes.box(SIMD3(cx - sx / 2, -0.002, cz - sz / 2), SIMD3(cx + sx / 2, 0.006, cz + sz / 2)).transformed(by: toArray), m.aluminium)
         }
-        // Side gussets (N and S) between the base and the tilted array. Profile in (−z, y):
-        // `Shapes.extrude` along +X maps profile x to world −Z.
+        // Side frames (N and S) between the base and the tilted array: an open truss of square
+        // aluminium tube, a bottom rail on the base, a post under the high edge, a diagonal.
         let under = hinge - f * thick, highUnder = hinge + c * side - f * thick
-        let gusset: [SIMD2<Float>] = [SIMD2(-hinge.z, 0.05), SIMD2(-(hinge.z + side * cos(tilt)), 0.05),
-                                      SIMD2(-highUnder.z, highUnder.y), SIMD2(-under.z, under.y)]
+        let tubeProfile = Shapes.rectProfile(width: 0.014, height: 0.014, chamfer: 0.0015)
         for sx: Float in [-1, 1] {
             let x = sx * (side / 2 + 0.006)
-            let g = Shapes.extrude(profile: gusset, from: SIMD3(x - 0.004, 0, 0), to: SIMD3(x + 0.004, 0, 0), up: SIMD3(0, 1, 0))
-            b.add(IG.tint(g, white), m.paint)
+            let foot0 = SIMD3<Float>(x, 0.057, hinge.z), foot1 = SIMD3<Float>(x, 0.057, highUnder.z)
+            let top0 = SIMD3<Float>(x, under.y, under.z), top1 = SIMD3<Float>(x, highUnder.y, highUnder.z)
+            for (a, e) in [(foot0, foot1), (foot1, top1), (foot0 + SIMD3(0, 0, 0.01), top1 - SIMD3(0, 0.02, 0.01)), (top0, top1)] {
+                b.add(Shapes.extrude(profile: tubeProfile, from: a, to: e), m.aluminium)
+            }
+            // Gusset plates at the joints, bolted.
+            for p in [foot1, top1] {
+                b.add(Shapes.chamferedBox(size: SIMD3(0.004, 0.04, 0.04), chamfer: 0.001, center: p + SIMD3(sx * 0.009, 0, 0)), m.aluminium)
+                b.add(Shapes.cylinder(from: p + SIMD3(sx * 0.011, 0.008, 0.008), to: p + SIMD3(sx * 0.015, 0.008, 0.008), radius: 0.004, segments: 6), m.brightMetal)
+                b.add(Shapes.cylinder(from: p + SIMD3(sx * 0.011, -0.008, -0.008), to: p + SIMD3(sx * 0.015, -0.008, -0.008), radius: 0.004, segments: 6), m.brightMetal)
+            }
         }
+        // Bolt heads round the face rim.
+        for k in 0..<8 {
+            let t = -side / 2 + 0.03 + Float(k) * (side - 0.06) / 7
+            for (cx, cz) in [(t, side / 2 - 0.006), (t, -side / 2 + 0.006), (side / 2 - 0.006, t), (-side / 2 + 0.006, t)] {
+                b.add(Shapes.cylinder(from: SIMD3(cx, 0.006, cz), to: SIMD3(cx, 0.009, cz), radius: 0.0035, segments: 6).transformed(by: toArray), m.brightMetal)
+            }
+        }
+        // Bolts round the base plate and its placard (black anodised, bright lettering lines).
+        for k in 0..<7 {
+            let t = -h + 0.03 + Float(k) * (2 * h - 0.06) / 6
+            for (cx, cz) in [(t, h - 0.012), (t, -h + 0.012), (h - 0.012, t), (-h + 0.012, t)] {
+                b.add(Shapes.cylinder(from: SIMD3(cx, 0.05, cz), to: SIMD3(cx, 0.054, cz), radius: 0.0045, segments: 6), m.brightMetal)
+            }
+        }
+        let plc = SIMD3<Float>(0.288, 0.051, -0.1)
+        b.add(Shapes.chamferedBox(size: SIMD3(0.045, 0.002, 0.08), chamfer: 0.0006, center: plc), m.black)
+        for (k, lw) in [Float(0.06), 0.044, 0.05].enumerated() {
+            let x = plc.x + 0.012 - Float(k) * 0.012
+            b.add(Shapes.box(SIMD3(x - 0.0014, plc.y + 0.0008, plc.z - 0.03), SIMD3(x + 0.0014, plc.y + 0.0016, plc.z - 0.03 + lw)), m.brightMetal)
+        }
+
         // The aim bracket strut under the high edge.
         let high = hinge + c * (side - 0.03) - f * thick
         b.add(Shapes.cylinder(from: SIMD3(0.1, 0.13, 0.12), to: high + SIMD3(0.1, 0, 0), radius: 0.008, segments: 8), m.aluminium)

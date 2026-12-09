@@ -44,22 +44,52 @@ enum TVBuilder {
         local.add(Shapes.cylinder(from: head + SIMD3(0, 0.05, 0), to: head + SIMD3(-0.2, 0.0, 0.04), radius: 0.006, segments: 8), m.aluminium)
         local.add(Shapes.cylinder(from: head + SIMD3(-0.2, 0.0, 0.04), to: head + SIMD3(-0.25, -0.01, 0.05), radius: 0.009, segments: 8), m.black)
 
-        // Body: 10.6 × 6.5 × 3.4 in, tilted 4° down at the lander.
+        // Body: 10.6 × 6.5 × 3.4 in, tilted 4° down at the lander. A two-piece aluminium shell
+        // painted light grey: the lid seam round the middle, screws along it, an access panel on
+        // each side, the name plate and the data plate with their stamped lines.
         var cam = MeshBatch()
         let L: Float = 0.269, Wd: Float = 0.165, Ht: Float = 0.086
-        var body = Soft.box(SIMD3(-L / 2, -Ht / 2, -Wd / 2), SIMD3(L / 2, Ht / 2, Wd / 2), radius: 0.012, arc: 3)
+        var body = Soft.box(SIMD3(-L / 2, -Ht / 2, -Wd / 2), SIMD3(L / 2, Ht / 2, Wd / 2), radius: 0.01, arc: 3, middle: 4)
         body = IG.tint(body, grey)
         cam.add(body, m.paint)
+        // Lid seam: a shallow dark groove all round, just above the middle.
+        cam.add(IG.tint(Shapes.box(SIMD3(-L / 2 - 0.0006, 0.008, -Wd / 2 - 0.0006), SIMD3(L / 2 + 0.0006, 0.0105, Wd / 2 + 0.0006)), grey * 0.55), m.paint)
+        // Screws along the seam and at the corners of the access panels.
+        for sz: Float in [-1, 1] {
+            for k in 0..<5 {
+                let x = -L / 2 + 0.025 + Float(k) * (L - 0.05) / 4
+                cam.add(Shapes.cylinder(from: SIMD3(x, 0.016, sz * Wd / 2), to: SIMD3(x, 0.016, sz * (Wd / 2 + 0.0015)), radius: 0.0022, segments: 6), m.brightMetal)
+            }
+            // Access panel: a raised plate with four screws.
+            let pc = SIMD3<Float>(-0.035, -0.014, sz * (Wd / 2 + 0.0008))
+            cam.add(IG.tint(Shapes.chamferedBox(size: SIMD3(0.11, 0.036, 0.0016), chamfer: 0.0006, center: pc), grey * 1.04), m.paint)
+            for (dx, dy) in [(Float(-0.05), Float(-0.013)), (0.05, -0.013), (-0.05, 0.013), (0.05, 0.013)] {
+                cam.add(Shapes.cylinder(from: pc + SIMD3(dx, dy, 0), to: pc + SIMD3(dx, dy, sz * 0.0016), radius: 0.0018, segments: 6), m.brightMetal)
+            }
+            // Plates: the name plate (black anodised, its raised lettering as bright lines) on
+            // one side, the data plate (aluminium, stamped black lines) on the other.
+            let plate = SIMD3<Float>(0.075, -0.004, sz * (Wd / 2 + 0.0007))
+            cam.add(Shapes.chamferedBox(size: SIMD3(0.06, 0.03, 0.0014), chamfer: 0.0005, center: plate), sz > 0 ? m.black : m.aluminium)
+            for (k, lw) in [Float(0.044), 0.03, 0.036].enumerated() {
+                let y = plate.y + 0.008 - Float(k) * 0.008
+                cam.add(Shapes.box(SIMD3(plate.x - 0.022, y - 0.0012, plate.z - 0.0002), SIMD3(plate.x - 0.022 + lw, y + 0.0012, plate.z + sz * 0.0011)),
+                        sz > 0 ? m.brightMetal : m.black)
+            }
+        }
+        // Top: the lid's four corner screws and a stencilled warning stripe.
+        for sx: Float in [-1, 1] { for sz: Float in [-1, 1] {
+            let p = SIMD3<Float>(sx * (L / 2 - 0.018), Ht / 2, sz * (Wd / 2 - 0.018))
+            cam.add(Shapes.cylinder(from: p, to: p + SIMD3(0, 0.0015, 0), radius: 0.0025, segments: 6), m.brightMetal)
+        } }
         // Mounting plate and the shoe on the head.
         cam.add(Shapes.box(SIMD3(-0.05, -Ht / 2 - 0.012, -0.03), SIMD3(0.05, -Ht / 2, 0.03)), m.aluminium)
-        // Carry handle along the top.
+        // Carry handle along the top, on two bolted feet.
         cam.add(Soft.tube([SIMD3(-0.09, Ht / 2, 0), SIMD3(-0.08, Ht / 2 + 0.05, 0), SIMD3(0.08, Ht / 2 + 0.05, 0), SIMD3(0.09, Ht / 2, 0)],
                           radius: 0.007, bend: 0.025, sides: 8), m.aluminium)
-        // Side panel seams and a data plate.
-        for sz: Float in [-1, 1] {
-            cam.add(IG.tint(Shapes.box(SIMD3(-0.09, -0.025, sz * Wd / 2 - 0.0005), SIMD3(0.02, 0.022, sz * Wd / 2 + sz * 0.0015)), SIMD3(0.5, 0.49, 0.47)), m.paint)
-            cam.add(Shapes.box(SIMD3(0.05, -0.03, sz * Wd / 2 - 0.0005), SIMD3(0.1, 0.03, sz * Wd / 2 + sz * 0.001)), m.black)
+        for sx: Float in [-1, 1] {
+            cam.add(Shapes.chamferedBox(size: SIMD3(0.024, 0.006, 0.02), chamfer: 0.0015, center: SIMD3(sx * 0.09, Ht / 2 + 0.003, 0)), m.aluminium)
         }
+
         // Lens: the day lens, a black barrel with a ribbed focus ring, front element and a hood.
         let lf = SIMD3<Float>(L / 2, 0.0, 0.0)
         let lensProfile: [SIMD2<Float>] = [SIMD2(0, 0), SIMD2(0.034, 0), SIMD2(0.034, 0.012), SIMD2(0.03, 0.014), SIMD2(0.03, 0.03),

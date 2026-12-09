@@ -59,6 +59,8 @@ enum ItemCameras {
         cams["overshoes"] = look(from: SIMD2(-6.95, -1.25), height: 0.7, at: SIMD2(-6.3, -0.38), targetHeight: 0.04, focal: 40, shutter: 1.0 / 8)
         // The cameras and tools by the MESA.
         cams["mesa-tools"] = look(from: SIMD2(-6.0, -4.9), height: 1.45, at: SIMD2(-3.7, -2.3), focal: 30)
+        // The scoop, tongs and gnomon close up, from the sunward side.
+        cams["tools.close"] = look(from: SIMD2(-3.7, -4.2), height: 0.75, at: SIMD2(-4.7, -2.9), targetHeight: 0.02, focal: 35)
         // A foil scrap close up.
         cams["foil"] = foilCamera()
         return cams

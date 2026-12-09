@@ -27,8 +27,8 @@ enum SurfaceItems {
         DebrisBuilder.build(into: &debris, m, seed: config.seed, terrain: terrain)
         // Dust on everything that faces up and where it sits in the soil (the flag's cloth
         // carries its own in its texture).
-        return [weathered(easep, 0, m, terrain), weathered(flag, 0, m, terrain), weathered(tv, 0, m, terrain),
-                weathered(pile, 1, m, terrain), weathered(debris, 0, m, terrain)]
+        return [weathered(easep, 1, m, terrain), weathered(flag, 0, m, terrain), weathered(tv, 1, m, terrain),
+                weathered(pile, 1, m, terrain), weathered(debris, 1, m, terrain)]
     }
 
     /// The cluster with `ItemWeather` applied to every piece (`amount` 0 still applies the

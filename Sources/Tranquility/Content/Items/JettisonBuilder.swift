@@ -793,6 +793,18 @@ enum JettisonBuilder {
                   .transformed(by: simd_float4x4(scale: SIMD3(-1, 1, 1))), m.aluminium)
         }
         b.add(Shapes.box(SIMD3(-t, 0, -w / 2), SIMD3(0, h, w / 2)), m.aluminium)
+        // The pan's sharpened front edge, its rolled top rims, and the rivets joining sides to floor.
+        b.add(Shapes.extrude(profile: [SIMD2(0, 0), SIMD2(0.012, 0), SIMD2(0, t)], from: SIMD3(l, 0, -w / 2), to: SIMD3(l, 0, w / 2), up: SIMD3(0, 1, 0)), m.brightMetal)
+        for sz: Float in [-1, 1] {
+            b.add(Shapes.cylinder(from: SIMD3(0, h, sz * w / 2), to: SIMD3(l * 0.7, h, sz * w / 2), radius: 0.0025, segments: 6), m.aluminium)
+            for k in 0..<5 {
+                let x = 0.015 + Float(k) * (l - 0.03) / 4
+                b.add(Shapes.cylinder(from: SIMD3(x, 0.006, sz * (w / 2 + t / 2)), to: SIMD3(x, 0.006, sz * (w / 2 + t / 2 + 0.0012)), radius: 0.0022, segments: 6), m.brightMetal)
+            }
+        }
+        // Hinge block on the back with its locking knob (the angle was set by hand).
+        b.add(Shapes.chamferedBox(size: SIMD3(0.018, 0.03, 0.05), chamfer: 0.003, center: SIMD3(-0.009, h * 0.6, 0)), m.aluminium)
+        b.add(Shapes.cylinder(from: SIMD3(-0.009, h * 0.6, 0.025), to: SIMD3(-0.009, h * 0.6, 0.04), radius: 0.008, segments: 10), m.black)
         // Socket and short shank rising backwards.
         b.add(Shapes.cylinder(from: SIMD3(-0.005, h * 0.6, 0), to: SIMD3(-0.12, h * 0.6 + 0.04, 0), radius: 0.013, segments: 10), m.aluminium)
         b.add(Shapes.cylinder(from: SIMD3(-0.12, h * 0.6 + 0.04, 0), to: SIMD3(-0.15, h * 0.6 + 0.05, 0), radius: 0.017, segments: 10), m.black)
@@ -804,7 +816,9 @@ enum JettisonBuilder {
         var b = MeshBatch()
         let r: Float = 0.0125
         b.add(Shapes.cylinder(from: SIMD3(-0.38, r, 0), to: SIMD3(0.36, r, 0), radius: r, segments: 12), m.aluminium)
-        b.add(Shapes.cylinder(from: SIMD3(0.36, r, -0.07), to: SIMD3(0.36, r, 0.07), radius: 0.014, segments: 10), m.black)       // T grip
+        b.add(IG.ribbedTube([SIMD3(0.36, r, -0.07), SIMD3(0.36, r, 0.07)], radius: 0.014, pitch: 0.008, depth: 0.08, sides: 10), m.black)   // T grip
+        b.add(Shapes.chamferedBox(size: SIMD3(0.03, 0.03, 0.03), chamfer: 0.004, center: SIMD3(0.36, r, 0)), m.aluminium)
+        b.add(Shapes.cylinder(from: SIMD3(-0.31, r + 0.012, 0), to: SIMD3(-0.31, r + 0.017, 0), radius: 0.004, segments: 8), m.brightMetal)   // release button
         b.add(Shapes.cylinder(from: SIMD3(-0.4, r, 0), to: SIMD3(-0.36, r, 0), radius: 0.017, segments: 12), m.brightMetal)      // coupling
         b.add(Shapes.cylinder(from: SIMD3(-0.34, r, 0), to: SIMD3(-0.33, r, 0), radius: 0.016, segments: 12), m.black)
         return b
@@ -814,7 +828,8 @@ enum JettisonBuilder {
     static func tongs(_ m: ItemMaterials) -> MeshBatch {
         var b = MeshBatch()
         b.add(Shapes.cylinder(from: SIMD3(-0.28, 0, 0), to: SIMD3(0.26, 0, 0), radius: 0.009, segments: 10), m.aluminium)
-        b.add(Shapes.cylinder(from: SIMD3(0.26, 0, -0.06), to: SIMD3(0.26, 0, 0.06), radius: 0.012, segments: 10), m.black)
+        b.add(IG.ribbedTube([SIMD3(0.26, 0, -0.06), SIMD3(0.26, 0, 0.06)], radius: 0.012, pitch: 0.008, depth: 0.08, sides: 10), m.black)
+        b.add(Shapes.chamferedBox(size: SIMD3(0.006, 0.05, 0.014), chamfer: 0.0015, center: SIMD3(0.2, -0.04, 0)), m.aluminium)   // trigger
         b.add(Shapes.chamferedBox(size: SIMD3(0.04, 0.02, 0.025), chamfer: 0.004, center: SIMD3(0.22, -0.015, 0)), m.aluminium)
         // Jaws: three curved fingers.
         for k in -1...1 {
@@ -844,6 +859,7 @@ enum JettisonBuilder {
             let a = Float(k) / 3 * 2 * .pi + 0.4
             let d = SIMD3<Float>(0, cos(a), sin(a))
             b.add(Shapes.cylinder(from: SIMD3(-0.02, 0, 0) + d * 0.04, to: SIMD3(-0.24, 0, 0) + d * 0.13, radius: 0.0045, segments: 6), m.aluminium)
+            b.add(Shapes.cylinder(from: SIMD3(-0.235, 0, 0) + d * 0.13, to: SIMD3(-0.25, 0, 0) + d * 0.135, radius: 0.012, segments: 10), m.aluminium)   // foot pad
         }
         return b
     }
@@ -852,10 +868,13 @@ enum JettisonBuilder {
     static func hammer(_ m: ItemMaterials) -> MeshBatch {
         var b = MeshBatch()
         b.add(Shapes.cylinder(from: SIMD3(-0.2, 0, 0), to: SIMD3(0.17, 0, 0), radius: 0.011, segments: 10), m.aluminium)
-        b.add(Shapes.cylinder(from: SIMD3(-0.2, 0, 0), to: SIMD3(-0.08, 0, 0), radius: 0.0135, segments: 10), m.black)   // grip
+        b.add(IG.ribbedTube([SIMD3(-0.2, 0, 0), SIMD3(-0.08, 0, 0)], radius: 0.0135, pitch: 0.007, depth: 0.07, sides: 10), m.black)   // grip
+        b.add(Shapes.cylinder(from: SIMD3(-0.205, 0, 0), to: SIMD3(-0.198, 0, 0), radius: 0.016, segments: 12), m.black)   // end cap
         // Head across the handle end (along Z): face one side, pick the other.
         b.add(Shapes.chamferedBox(size: SIMD3(0.035, 0.03, 0.08), chamfer: 0.004, center: SIMD3(0.18, 0, -0.015)), m.brightMetal)
         b.add(Shapes.cylinder(from: SIMD3(0.18, 0, -0.055), to: SIMD3(0.18, 0, -0.075), radius: 0.017, segments: 12), m.brightMetal)
+        b.add(Shapes.cylinder(from: SIMD3(0.18, 0, -0.075), to: SIMD3(0.18, 0, -0.077), radius: 0.0155, segments: 12), m.aluminium)   // battered face
+        b.add(Shapes.cylinder(from: SIMD3(0.18, 0.016, -0.015), to: SIMD3(0.18, 0.018, -0.015), radius: 0.006, segments: 8), m.aluminium)   // wedge in the eye
         b.add(Shapes.extrude(profile: [SIMD2(-0.016, -0.012), SIMD2(0.016, -0.012), SIMD2(0.004, 0.012), SIMD2(-0.004, 0.012)],
                              from: SIMD3(0.18, 0, 0.025), to: SIMD3(0.18, 0, 0.09), up: SIMD3(1, 0, 0)), m.brightMetal)
         return b
