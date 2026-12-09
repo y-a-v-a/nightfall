@@ -5,12 +5,12 @@ import simd
 /// Soft shapes for furniture and props: rounded boxes with smooth normals (and an
 /// optional puff for cushions), tubes bent along a path (steel rod frames), and
 /// tapered round legs. UVs are in metres; tangents are generated.
-enum Soft {
+package enum Soft {
     /// Rounded box from `lo` to `hi`. `radius` rounds every edge and corner (clamped to half
     /// the smallest side). `bulge` pushes the middle of each face pair outwards by that many
     /// metres (x: the ±X faces, y: the ±Y faces, z: the ±Z faces), falling smoothly to zero
     /// at the edges so the seams stay smooth. `arc` = segments per quarter round.
-    static func box(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>, radius: Float, bulge: SIMD3<Float> = .zero, arc: Int = 3,
+    package static func box(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>, radius: Float, bulge: SIMD3<Float> = .zero, arc: Int = 3,
                     middle: Int = 2) -> MeshGeometry {
         let size = hi - lo
         let r = max(0.0005, min(radius, min(size.x, min(size.y, size.z)) * 0.5 - 0.0001))
@@ -89,7 +89,7 @@ enum Soft {
     }
 
     /// Smooths the corners of a polyline with arcs of radius `bend` (sampled `steps` times).
-    static func rounded(_ pts: [SIMD3<Float>], bend: Float, steps: Int = 5) -> [SIMD3<Float>] {
+    package static func rounded(_ pts: [SIMD3<Float>], bend: Float, steps: Int = 5) -> [SIMD3<Float>] {
         guard pts.count > 2, bend > 0 else { return pts }
         var out: [SIMD3<Float>] = [pts[0]]
         for i in 1..<(pts.count - 1) {
@@ -109,7 +109,7 @@ enum Soft {
 
     /// A round tube swept along `path` (already smooth, or pass `bend` to round its corners),
     /// with parallel-transported frames so it does not twist. Ends are capped.
-    static func tube(_ path: [SIMD3<Float>], radius: Float, bend: Float = 0, sides: Int = 10, caps: Bool = true,
+    package static func tube(_ path: [SIMD3<Float>], radius: Float, bend: Float = 0, sides: Int = 10, caps: Bool = true,
                      taper: Float = 0) -> MeshGeometry {
         let pts = bend > 0 ? rounded(path, bend: bend) : path
         guard pts.count >= 2 else { return MeshGeometry() }
@@ -166,7 +166,7 @@ enum Soft {
     }
 
     /// A closed loop tube (piping round a cushion, a hoop).
-    static func loop(_ path: [SIMD3<Float>], radius: Float, bend: Float, sides: Int = 6) -> MeshGeometry {
+    package static func loop(_ path: [SIMD3<Float>], radius: Float, bend: Float, sides: Int = 6) -> MeshGeometry {
         guard path.count >= 3 else { return MeshGeometry() }
         // Round every corner including the closing one by wrapping the path.
         let wrapped = [path[path.count - 1]] + path + [path[0], path[1]]
@@ -179,14 +179,14 @@ enum Soft {
     }
 
     /// Piping along the seam of a rounded box: a loop round its four sides at height `y`.
-    static func piping(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>, y: Float, radius: Float, cornerRadius: Float) -> MeshGeometry {
+    package static func piping(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>, y: Float, radius: Float, cornerRadius: Float) -> MeshGeometry {
         let e: Float = radius * 0.4
         let pts = [SIMD3(lo.x - e, y, lo.z - e), SIMD3(hi.x + e, y, lo.z - e), SIMD3(hi.x + e, y, hi.z + e), SIMD3(lo.x - e, y, hi.z + e)]
         return loop(pts, radius: radius, bend: cornerRadius)
     }
 
     /// A round leg tapering from `r0` at `a` to `r1` at `b`, with a small glide at the foot.
-    static func leg(from a: SIMD3<Float>, to b: SIMD3<Float>, r0: Float, r1: Float, sides: Int = 12) -> MeshGeometry {
+    package static func leg(from a: SIMD3<Float>, to b: SIMD3<Float>, r0: Float, r1: Float, sides: Int = 12) -> MeshGeometry {
         let h = simd_distance(a, b)
         var g = Shapes.lathe([SIMD2(0, 0), SIMD2(r0 * 0.8, 0), SIMD2(r0, 0.006), SIMD2(r1, h), SIMD2(0, h)], segments: sides)
         // Lathe builds along +Y from the origin: aim it from a to b.

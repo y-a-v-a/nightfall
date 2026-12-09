@@ -13,29 +13,32 @@ import simd
 //   Esc          quit
 //
 // The title shows frames per second, GPU and CPU time per frame and the render
-// scale. --flythrough, --log-timing, --quit-after and --drawable: see main.swift.
+// scale. --flythrough, --log-timing, --quit-after and --drawable: see Options.swift.
 
-func runWindow(_ options: Options) {
-    let app = NSApplication.shared
-    app.setActivationPolicy(.regular)
-    let delegate = AppDelegate(options: options)
-    app.delegate = delegate
-    app.run()
+extension Shell {
+    func runWindow() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let delegate = AppDelegate(shell: self)
+        app.delegate = delegate
+        app.run()
+    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let options: Options
+    let shell: Shell
+    var options: Options { shell.options }
     var window: NSWindow?
     var controller: ViewController?
 
-    init(options: Options) {
-        self.options = options
+    init(shell: Shell) {
+        self.shell = shell
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
             let context = try DevSwitches.makeContext()
-            let controller = try ViewController(context: context, options: options)
+            let controller = try ViewController(context: context, shell: shell)
             let frame = NSRect(x: 0, y: 0, width: 1600, height: 900)
             let view = FlyView(frame: frame, device: context.device)
             view.controller = controller
@@ -51,7 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             view.delegate = controller
             let window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable, .miniaturizable],
                                   backing: .buffered, defer: false)
-            window.title = provider.name
+            window.title = shell.provider.name
             window.contentView = view
             window.center()
             window.makeKeyAndOrderFront(nil)
@@ -79,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appItem = NSMenuItem()
         main.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Quit StahlHouse", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit \(shell.appName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         NSApp.mainMenu = main
     }
@@ -87,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 final class ViewController: NSObject, MTKViewDelegate {
     let context: RenderContext
+    let shell: Shell
     let renderer: Renderer
     let scene: Scene
     weak var window: NSWindow?
@@ -109,13 +113,15 @@ final class ViewController: NSObject, MTKViewDelegate {
     var log = WindowTimingLog()
     var summary = WindowTimingLog()
 
-    init(context: RenderContext, options: Options) throws {
+    init(context: RenderContext, shell: Shell) throws {
         self.context = context
-        scene = try provider.makeScene()
-        cameraName = options.camera ?? provider.defaultCamera
+        self.shell = shell
+        let options = shell.options
+        scene = try shell.provider.makeScene()
+        cameraName = options.camera ?? shell.provider.defaultCamera
         post = options.post
-        var settings = settingsFor(camera: cameraName, preset: options.preset ?? .high, context: context)
-        var cam = namedCamera(cameraName)
+        var settings = shell.renderSettings(camera: cameraName, preset: options.preset ?? .high, context: context)
+        var cam = shell.camera(named: cameraName)
         applyPostOptions(post, settings: &settings, camera: &cam)
         renderer = try Renderer(context: context, settings: settings, diagnostics: DevSwitches.diagnostics)
         renderer.debugView = options.view
@@ -123,20 +129,20 @@ final class ViewController: NSObject, MTKViewDelegate {
         logTiming = options.logTiming
         super.init()
         (yaw, pitch) = camera.yawPitch
-        if options.flythrough { flythrough = try Flythrough(start: camera) }
+        if options.flythrough { flythrough = try shell.flythrough(start: camera) }
     }
 
     /// The named camera the fly camera started from; its look (white balance, ...) stays applied.
     let cameraName: String
 
     func resetCamera() {
-        camera = namedCamera(cameraName)
+        camera = shell.camera(named: cameraName)
         (yaw, pitch) = camera.yawPitch
         renderer.resetHistory()
     }
 
     func setQuality(_ quality: RenderSettings.Quality) {
-        var settings = settingsFor(camera: cameraName, preset: quality, context: context)
+        var settings = shell.renderSettings(camera: cameraName, preset: quality, context: context)
         var cam = camera
         applyPostOptions(post, settings: &settings, camera: &cam)
         renderer.settings = settings
@@ -174,7 +180,7 @@ final class ViewController: NSObject, MTKViewDelegate {
             (yaw, pitch) = camera.yawPitch
         }
 
-        provider.update(scene: scene, time: now - startTime)
+        shell.provider.update(scene: scene, time: now - startTime)
         do {
             if screenshotRequested {
                 screenshotRequested = false
@@ -193,7 +199,7 @@ final class ViewController: NSObject, MTKViewDelegate {
             let fps = Double(frameCount) / (now - titleTime)
             let size = view.drawableSize
             window?.title = String(format: "%@ — %@ — %.0f fps — GPU %.1f ms — CPU %.1f ms — scale %.2f of %dx%d — %@",
-                                   provider.name, renderer.debugView.name, fps, renderer.timings.frameMilliseconds,
+                                   shell.provider.name, renderer.debugView.name, fps, renderer.timings.frameMilliseconds,
                                    renderer.timings.cpuMilliseconds, renderer.currentRenderScale,
                                    Int(size.width), Int(size.height), renderer.settings.quality.rawValue)
             titleTime = now
@@ -234,7 +240,7 @@ final class ViewController: NSObject, MTKViewDelegate {
             print("per-pass timing \(renderer.settings.debug.perPassTiming ? "on (one command buffer per pass)" : "off")")
         case "t": print(renderer.timings.table)
         case "f":
-            flythrough = flythrough == nil ? try? Flythrough(start: camera) : nil
+            flythrough = flythrough == nil ? try? shell.flythrough(start: camera) : nil
             if flythrough == nil { renderer.resetHistory() }
         case "r": resetCamera()
         case "1": setQuality(.low)
@@ -306,62 +312,5 @@ struct WindowTimingLog {
                        cpu.reduce(0, +) / n, renderer.timings.cpuMilliseconds, renderer.currentRenderScale)
         if let size { s += String(format: "  %dx%d", Int(size.width), Int(size.height)) }
         return s
-    }
-}
-
-/// A looping camera path through the scene's named viewpoints: the terrace,
-/// across the pool, the glass corner of the living room, then up and out
-/// over the city. Positions follow a closed Catmull-Rom spline; the view
-/// direction turns smoothly from one viewpoint's to the next. The optics and
-/// exposure stay those of the camera the window started with.
-struct Flythrough {
-    static let stops = ["terrace", "pool", "shulman", "interior", "house", "aerial"]
-    static let secondsPerStop = 7.0
-
-    let keys: [Camera]
-    let start: Camera
-    let startTime = CACurrentMediaTime()
-
-    init(start: Camera) throws {
-        let found = Self.stops.compactMap { provider.cameras[$0] }
-        guard found.count >= 2 else { throw FlythroughError.notEnoughViewpoints }
-        keys = found
-        self.start = start
-    }
-
-    enum FlythroughError: Error { case notEnoughViewpoints }
-
-    var duration: Double { Double(keys.count) * Self.secondsPerStop }
-
-    func camera(at time: Double) -> Camera { Self.camera(keys: keys, start: start, at: time) }
-
-    static func camera(keys: [Camera], start: Camera, at time: Double) -> Camera {
-        let n = keys.count
-        let duration = Double(n) * secondsPerStop
-        let t = (time.truncatingRemainder(dividingBy: duration)) / secondsPerStop
-        let i = Int(t) % n
-        let f = Float(t - floor(t))
-        func key(_ k: Int) -> Camera { keys[((k % n) + n) % n] }
-        // Position: Catmull-Rom through the neighbouring stops.
-        let p0 = key(i - 1).position, p1 = key(i).position, p2 = key(i + 1).position, p3 = key(i + 2).position
-        let f2 = f * f, f3 = f2 * f
-        var pos = 2 * p1 + (p2 - p0) * f
-        pos += (2 * p0 - 5 * p1 + 4 * p2 - p3) * f2
-        pos += (3 * p1 - p0 - 3 * p2 + p3) * f3
-        pos *= 0.5
-        // Never lower than the lower of the two stops. The spline overshoots where the path
-        // comes down steeply: from the aerial view over the terrace it dipped under the pool's
-        // water on its way to the low pool camera.
-        pos.y = max(pos.y, min(p1.y, p2.y))
-        // Direction: ease from this stop's view to the next one's.
-        let e = f * f * (3 - 2 * f)
-        let a = key(i).yawPitch, b = key(i + 1).yawPitch
-        var dyaw = (b.yaw - a.yaw).truncatingRemainder(dividingBy: 2 * .pi)
-        if dyaw > .pi { dyaw -= 2 * .pi }
-        if dyaw < -.pi { dyaw += 2 * .pi }
-        var c = start
-        c.position = pos
-        c.setYawPitch(yaw: a.yaw + dyaw * e, pitch: a.pitch + (b.pitch - a.pitch) * e)
-        return c
     }
 }

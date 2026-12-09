@@ -1,7 +1,7 @@
 import Foundation
 import Nightfall
 
-// Headless options for the presentation chain. main.swift collects the flags
+// Headless options for the presentation chain. parseOptions collects the flags
 // below and calls `applyPostOptions` once; everything else lives here.
 //
 //   --ev <EV100>          manual exposure: sets the camera's compensation so its EV100 is this value
@@ -26,10 +26,7 @@ import Nightfall
 // of city lights and stars, so that any flicker left in a still camera comes from the renderer
 // (Scripts/stability.sh). The water's waves and the clouds still move with the renderer's clock.
 
-/// Set by `--set freeze=1`: providers hold their animation at time 0 (see `StahlScene.update`).
-var contentAnimationFrozen = false
-
-/// Names of the flags main.swift should collect (each takes one value).
+/// Names of the flags parseOptions should collect (each takes one value).
 let postOptionFlags: Set<String> = ["--ev", "--focus", "--aperture", "--set"]
 
 func applyPostOptions(_ options: [(flag: String, value: String)], settings: inout RenderSettings, camera: inout Camera) {

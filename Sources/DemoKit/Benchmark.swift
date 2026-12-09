@@ -6,9 +6,9 @@ import simd
 // moving, in one process (the scene is built and uploaded once), and prints
 // GPU and CPU frame times. Scripts/benchmark.sh drives it.
 //
-//   StahlHouse --bench [--cameras a,b,c] [--warmup 60] [--frames 120]
-//              [--bench-motion still|motion|both] [--bench-out results.tsv]
-//              [--bench-images dir] [--preset high] [--width 2560 --height 1440] [--set ...]
+//   App --bench [--cameras a,b,c] [--warmup 60] [--frames 120]
+//       [--bench-motion still|motion|both] [--bench-out results.tsv]
+//       [--bench-images dir] [--preset high] [--width 2560 --height 1440] [--set ...]
 //
 // Whole-frame timing (one command buffer per frame) unless `--set passTiming=1`.
 // The moving case is a slow dolly along the view direction plus a yaw, the
@@ -42,86 +42,89 @@ func percentile(_ values: [Double], _ p: Double) -> Double {
     return sorted[i]
 }
 
-func runBenchmark(_ o: Options) {
-    do {
-        let context = try DevSwitches.makeContext()
-        let scene = try provider.makeScene()
-        let target = try ImageExport.makeTarget(context: context, width: o.width, height: o.height)
-        let cameras = o.benchCameras ?? benchmarkCameras.filter { provider.cameras[$0] != nil }
-        let motions: [Bool] = o.benchMotion == "still" ? [false] : o.benchMotion == "motion" ? [true] : [false, true]
-        var renderer: Renderer?
-        var results: [BenchCase] = []
-        var frameTime = 0.0
-        for name in cameras {
-            for moving in motions {
-                var settings = settingsFor(camera: name, preset: o.preset ?? .high, context: context)
-                var cam = namedCamera(name)
-                applyPostOptions(o.post, settings: &settings, camera: &cam)
-                let r: Renderer
-                if let existing = renderer {
-                    r = existing
-                    r.settings = settings
-                } else {
-                    r = try Renderer(context: context, settings: settings, diagnostics: DevSwitches.diagnostics)
-                    r.fixedTimeStep = 1.0 / 60.0
-                    try r.prepare(scene: scene)
-                    renderer = r
-                }
-                r.timings.window = max(o.frames, 1)
-                r.resetHistory()
-                r.resetDynamicResolution()
-                let start = cam
-                let trace = ProcessInfo.processInfo.environment["NIGHTFALL_BENCH_TRACE"] == "1"
-                var scales: [Float] = []
-                for frame in 0..<(o.warmup + o.frames) {
-                    if frame == o.warmup {
-                        r.waitUntilIdle()
-                        r.timings.reset()
-                        r.encoderTimings.reset()
+extension Shell {
+    func runBenchmark() {
+        let o = options
+        do {
+            let context = try DevSwitches.makeContext()
+            let scene = try provider.makeScene()
+            let target = try ImageExport.makeTarget(context: context, width: o.width, height: o.height)
+            let cameras = o.benchCameras ?? benchmarkCameras.filter { provider.cameras[$0] != nil }
+            let motions: [Bool] = o.benchMotion == "still" ? [false] : o.benchMotion == "motion" ? [true] : [false, true]
+            var renderer: Renderer?
+            var results: [BenchCase] = []
+            var frameTime = 0.0
+            for name in cameras {
+                for moving in motions {
+                    var settings = renderSettings(camera: name, preset: o.preset ?? .high, context: context)
+                    var cam = camera(named: name)
+                    applyPostOptions(o.post, settings: &settings, camera: &cam)
+                    let r: Renderer
+                    if let existing = renderer {
+                        r = existing
+                        r.settings = settings
+                    } else {
+                        r = try Renderer(context: context, settings: settings, diagnostics: DevSwitches.diagnostics)
+                        r.fixedTimeStep = 1.0 / 60.0
+                        try r.prepare(scene: scene)
+                        renderer = r
                     }
-                    provider.update(scene: scene, time: frameTime)
-                    frameTime += 1.0 / 60.0
-                    if moving {
-                        let n = Float(frame)
-                        cam.position = start.position + start.forward * benchDolly * n
-                        let yp = start.yawPitch
-                        cam.setYawPitch(yaw: yp.yaw + benchYaw * n * .pi / 180, pitch: yp.pitch)
+                    r.timings.window = max(o.frames, 1)
+                    r.resetHistory()
+                    r.resetDynamicResolution()
+                    let start = cam
+                    let trace = ProcessInfo.processInfo.environment["NIGHTFALL_BENCH_TRACE"] == "1"
+                    var scales: [Float] = []
+                    for frame in 0..<(o.warmup + o.frames) {
+                        if frame == o.warmup {
+                            r.waitUntilIdle()
+                            r.timings.reset()
+                            r.encoderTimings.reset()
+                        }
+                        provider.update(scene: scene, time: frameTime)
+                        frameTime += 1.0 / 60.0
+                        if moving {
+                            let n = Float(frame)
+                            cam.position = start.position + start.forward * benchDolly * n
+                            let yp = start.yawPitch
+                            cam.setYawPitch(yaw: yp.yaw + benchYaw * n * .pi / 180, pitch: yp.pitch)
+                        }
+                        try r.render(scene: scene, camera: cam, to: target)
+                        if trace, frame >= o.warmup { scales.append(r.currentRenderScale) }
                     }
-                    try r.render(scene: scene, camera: cam, to: target)
-                    if trace, frame >= o.warmup { scales.append(r.currentRenderScale) }
-                }
-                r.waitUntilIdle()
-                let gpu = r.timings.frameSamples
-                if trace {
-                    for (i, ms) in gpu.enumerated() {
-                        print(String(format: "trace %@ %d %.2f %.2f", name, i, ms, i < scales.count ? scales[i] : 0))
+                    r.waitUntilIdle()
+                    let gpu = r.timings.frameSamples
+                    if trace {
+                        for (i, ms) in gpu.enumerated() {
+                            print(String(format: "trace %@ %d %.2f %.2f", name, i, ms, i < scales.count ? scales[i] : 0))
+                        }
                     }
-                }
-                let cpu = r.timings.cpuSamples
-                let c = BenchCase(camera: name, moving: moving,
-                                  gpuMean: gpu.isEmpty ? 0 : gpu.reduce(0, +) / Double(gpu.count),
-                                  gpuMedian: percentile(gpu, 0.5), gpuP95: percentile(gpu, 0.95), gpuMax: gpu.max() ?? 0,
-                                  cpuEncode: percentile(cpu, 0.5), renderScale: r.currentRenderScale,
-                                  passes: r.settings.debug.perPassTiming ? r.timings.passes : [])
-                results.append(c)
-                print(pad(name, 9) + " " + pad(moving ? "motion" : "still", 6)
-                      + String(format: " GPU mean %6.2f  p50 %6.2f  p95 %6.2f  max %6.2f ms   CPU %5.2f ms   scale %.2f",
-                             c.gpuMean, c.gpuMedian, c.gpuP95, c.gpuMax, c.cpuEncode, c.renderScale))
-                if r.diagnostics.encoderTiming { print(r.encoderTimings.table) }
-                fflush(stdout)
-                if let dir = o.benchImages {
-                    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-                    let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name)_\(moving ? "motion" : "still").png")
-                    try ImageExport.writePNG(target, to: url, context: context)
+                    let cpu = r.timings.cpuSamples
+                    let c = BenchCase(camera: name, moving: moving,
+                                      gpuMean: gpu.isEmpty ? 0 : gpu.reduce(0, +) / Double(gpu.count),
+                                      gpuMedian: percentile(gpu, 0.5), gpuP95: percentile(gpu, 0.95), gpuMax: gpu.max() ?? 0,
+                                      cpuEncode: percentile(cpu, 0.5), renderScale: r.currentRenderScale,
+                                      passes: r.settings.debug.perPassTiming ? r.timings.passes : [])
+                    results.append(c)
+                    print(pad(name, 9) + " " + pad(moving ? "motion" : "still", 6)
+                          + String(format: " GPU mean %6.2f  p50 %6.2f  p95 %6.2f  max %6.2f ms   CPU %5.2f ms   scale %.2f",
+                                 c.gpuMean, c.gpuMedian, c.gpuP95, c.gpuMax, c.cpuEncode, c.renderScale))
+                    if r.diagnostics.encoderTiming { print(r.encoderTimings.table) }
+                    fflush(stdout)
+                    if let dir = o.benchImages {
+                        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                        let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name)_\(moving ? "motion" : "still").png")
+                        try ImageExport.writePNG(target, to: url, context: context)
+                    }
                 }
             }
+            print(benchmarkTable(results))
+            if let out = o.benchOut {
+                try benchmarkTSV(results).write(toFile: out, atomically: true, encoding: .utf8)
+            }
+        } catch {
+            fail("\(error)")
         }
-        print(benchmarkTable(results))
-        if let out = o.benchOut {
-            try benchmarkTSV(results).write(toFile: out, atomically: true, encoding: .utf8)
-        }
-    } catch {
-        fail("\(error)")
     }
 }
 

@@ -5,8 +5,8 @@ import Nightfall
 
 // Video mode: renders the flythrough path off-screen and encodes it.
 //
-//   StahlHouse --video fly.mov [--fps 60] [--seconds 42] [--width 1920 --height 1080]
-//              [--preset film] [--warmup 60] [--camera name] [--set ...]
+//   App --video fly.mov [--fps 60] [--seconds 42] [--width 1920 --height 1080]
+//       [--preset film] [--warmup 60] [--camera name] [--set ...]
 //
 // .mov or .mp4 by extension, HEVC. Every frame is rendered, at a fixed time
 // step of 1/fps, so the film is smooth however long a frame takes: it is not
@@ -101,50 +101,53 @@ final class VideoWriter {
     }
 }
 
-func runVideo(_ o: Options) {
-    guard let out = o.video else { return }
-    do {
-        let context = try DevSwitches.makeContext()
-        let scene = try provider.makeScene()
-        var settings = settingsFor(camera: o.camera, preset: o.preset ?? .film, context: context)
-        // Every frame of a film is rendered at the same scale.
-        settings.dynamicResolution.enabled = false
-        var cam = namedCamera(o.camera)
-        applyPostOptions(o.post, settings: &settings, camera: &cam)
-        let renderer = try Renderer(context: context, settings: settings, diagnostics: DevSwitches.diagnostics)
-        renderer.debugView = o.view
-        let step = 1.0 / Double(o.fps)
-        renderer.fixedTimeStep = step
-        let target = try ImageExport.makeTarget(context: context, width: o.width, height: o.height)
-        try renderer.prepare(scene: scene)
-        let path = try Flythrough(start: cam)
-        let frames = max(1, Int(((o.seconds ?? path.duration) * Double(o.fps)).rounded()))
-        let url = URL(fileURLWithPath: out)
-        let video = try VideoWriter(url: url, width: o.width, height: o.height, fps: o.fps)
+extension Shell {
+    func runVideo() {
+        let o = options
+        guard let out = o.video else { return }
+        do {
+            let context = try DevSwitches.makeContext()
+            let scene = try provider.makeScene()
+            var settings = renderSettings(camera: o.camera, preset: o.preset ?? .film, context: context)
+            // Every frame of a film is rendered at the same scale.
+            settings.dynamicResolution.enabled = false
+            var cam = camera(named: o.camera)
+            applyPostOptions(o.post, settings: &settings, camera: &cam)
+            let renderer = try Renderer(context: context, settings: settings, diagnostics: DevSwitches.diagnostics)
+            renderer.debugView = o.view
+            let step = 1.0 / Double(o.fps)
+            renderer.fixedTimeStep = step
+            let target = try ImageExport.makeTarget(context: context, width: o.width, height: o.height)
+            try renderer.prepare(scene: scene)
+            let path = try flythrough(start: cam)
+            let frames = max(1, Int(((o.seconds ?? path.duration) * Double(o.fps)).rounded()))
+            let url = URL(fileURLWithPath: out)
+            let video = try VideoWriter(url: url, width: o.width, height: o.height, fps: o.fps)
 
-        // The histories and the exposure settle on the first frame's view before the film starts.
-        // Scene time runs through the warm-up, so nothing jumps at the first frame.
-        for i in 0..<o.warmup {
-            provider.update(scene: scene, time: Double(i) * step)
-            try renderer.render(scene: scene, camera: path.camera(at: 0), to: target)
-        }
-        let started = Date()
-        for i in 0..<frames {
-            provider.update(scene: scene, time: Double(o.warmup + i) * step)
-            try renderer.render(scene: scene, camera: path.camera(at: Double(i) * step), to: target)
-            try video.append(try ImageExport.read(target, context: context))
-            if (i + 1) % (o.fps * 2) == 0 || i + 1 == frames {
-                let elapsed = Date().timeIntervalSince(started)
-                print(String(format: "  %d/%d frames, %.0f s, %.0f s to go", i + 1, frames, elapsed,
-                             elapsed / Double(i + 1) * Double(frames - i - 1)))
-                fflush(stdout)
+            // The histories and the exposure settle on the first frame's view before the film starts.
+            // Scene time runs through the warm-up, so nothing jumps at the first frame.
+            for i in 0..<o.warmup {
+                provider.update(scene: scene, time: Double(i) * step)
+                try renderer.render(scene: scene, camera: path.camera(at: 0), to: target)
             }
+            let started = Date()
+            for i in 0..<frames {
+                provider.update(scene: scene, time: Double(o.warmup + i) * step)
+                try renderer.render(scene: scene, camera: path.camera(at: Double(i) * step), to: target)
+                try video.append(try ImageExport.read(target, context: context))
+                if (i + 1) % (o.fps * 2) == 0 || i + 1 == frames {
+                    let elapsed = Date().timeIntervalSince(started)
+                    print(String(format: "  %d/%d frames, %.0f s, %.0f s to go", i + 1, frames, elapsed,
+                                 elapsed / Double(i + 1) * Double(frames - i - 1)))
+                    fflush(stdout)
+                }
+            }
+            renderer.waitUntilIdle()
+            try video.finish()
+            print(String(format: "Wrote %@ (%dx%d, %d frames at %d fps, %.1f s of film, rendered in %.0f s)",
+                         url.path, o.width, o.height, frames, o.fps, Double(frames) * step, Date().timeIntervalSince(started)))
+        } catch {
+            fail("\(error)")
         }
-        renderer.waitUntilIdle()
-        try video.finish()
-        print(String(format: "Wrote %@ (%dx%d, %d frames at %d fps, %.1f s of film, rendered in %.0f s)",
-                     url.path, o.width, o.height, frames, o.fps, Double(frames) * step, Date().timeIntervalSince(started)))
-    } catch {
-        fail("\(error)")
     }
 }

@@ -4,7 +4,7 @@ import simd
 /// Smooth 2D noise for terrain, textures and scatter densities. Gradient
 /// (Perlin-style) noise on an integer lattice with a quintic fade, seeded by
 /// integer hashing so it is deterministic and thread-safe.
-enum Noise {
+package enum Noise {
     @inline(__always)
     private static func gradient(_ ix: Int32, _ iy: Int32, _ seed: UInt32) -> SIMD2<Float> {
         var h = UInt32(bitPattern: ix) &* 0x27D4_EB2D ^ UInt32(bitPattern: iy) &* 0x1656_67B1 ^ seed &* 0x9E37_79B9
@@ -17,7 +17,7 @@ enum Noise {
     private static func fade(_ t: Float) -> Float { t * t * t * (t * (t * 6 - 15) + 10) }
 
     /// Gradient noise in about [-0.7, 0.7], zero at lattice points.
-    static func perlin(_ x: Float, _ y: Float, seed: UInt32 = 0) -> Float {
+    package static func perlin(_ x: Float, _ y: Float, seed: UInt32 = 0) -> Float {
         let fx = floor(x), fy = floor(y)
         let ix = Int32(truncatingIfNeeded: Int(fx)), iy = Int32(truncatingIfNeeded: Int(fy))
         let dx = x - fx, dy = y - fy
@@ -32,7 +32,7 @@ enum Noise {
     }
 
     /// Fractal sum, roughly in [-1, 1].
-    static func fbm(_ x: Float, _ y: Float, octaves: Int = 5, lacunarity: Float = 2.0, gain: Float = 0.5, seed: UInt32 = 0) -> Float {
+    package static func fbm(_ x: Float, _ y: Float, octaves: Int = 5, lacunarity: Float = 2.0, gain: Float = 0.5, seed: UInt32 = 0) -> Float {
         var sum: Float = 0, amp: Float = 1, freq: Float = 1, norm: Float = 0
         for o in 0..<octaves {
             sum += amp * perlin(x * freq, y * freq, seed: seed &+ UInt32(o) &* 131)
@@ -44,7 +44,7 @@ enum Noise {
     }
 
     /// Ridged multifractal in [0, 1]: sharp crests, smooth valleys (mountain ridges).
-    static func ridged(_ x: Float, _ y: Float, octaves: Int = 5, seed: UInt32 = 0) -> Float {
+    package static func ridged(_ x: Float, _ y: Float, octaves: Int = 5, seed: UInt32 = 0) -> Float {
         var sum: Float = 0, amp: Float = 0.5, freq: Float = 1, norm: Float = 0
         var weight: Float = 1
         for o in 0..<octaves {
@@ -61,7 +61,7 @@ enum Noise {
     }
 
     /// Cheap value noise in [0, 1] on a periodic lattice (for tileable textures).
-    static func tileable(_ x: Float, _ y: Float, period: Int, seed: UInt32 = 0) -> Float {
+    package static func tileable(_ x: Float, _ y: Float, period: Int, seed: UInt32 = 0) -> Float {
         let fx = floor(x), fy = floor(y)
         let ix = Int(fx), iy = Int(fy)
         func v(_ a: Int, _ b: Int) -> Float {
@@ -75,7 +75,7 @@ enum Noise {
     }
 
     /// Tileable fractal value noise in [0, 1].
-    static func tileableFBM(_ x: Float, _ y: Float, period: Int, octaves: Int = 4, seed: UInt32 = 0) -> Float {
+    package static func tileableFBM(_ x: Float, _ y: Float, period: Int, octaves: Int = 4, seed: UInt32 = 0) -> Float {
         var sum: Float = 0, amp: Float = 1, norm: Float = 0
         var f: Float = 1, p = period
         for o in 0..<octaves {

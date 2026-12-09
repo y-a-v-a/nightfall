@@ -1,13 +1,13 @@
-import AppKit
 import Foundation
 import Nightfall
 
-// StahlHouse — the Nightfall demo.
+// The command line every demo app shares (DemoApp.run). `App` is the app's name:
 //
-//   StahlHouse                         window with fly camera
-//   StahlHouse --headless --out shot.png --width 2560 --height 1440 --frames 64 [--view name] [--camera name]
+//   App                                window with fly camera
+//   App --headless --out shot.png --width 2560 --height 1440 --frames 64 [--view name] [--camera name]
 //
 // Extra flags (both modes unless noted):
+//   --scene name                      the scene (the app's registry; default: the app's default scene)
 //   --preset low|medium|high|ultra|film
 //                                     quality preset. Default: film for --headless (stills,
 //                                     not time-bound), high for the window. The real-time
@@ -24,8 +24,8 @@ import Nightfall
 //           [--bench-out file.tsv] [--bench-images dir]
 //                                     time a list of cameras off-screen (Benchmark.swift, Scripts/benchmark.sh)
 //   --ev, --focus, --aperture, --set name=value   headless: post-chain options (PostOptions.swift)
-//   --flythrough                      window: fly a looping path (terrace, pool, glass corner, over
-//                                     the city) and print frame timing every 2 s
+//   --flythrough                      window: fly the scene's looping path (SceneProvider.flythroughStops)
+//                                     and print frame timing every 2 s
 //   --log-timing                      window: print frame timing every 2 s
 //   --quit-after seconds              window: quit after this long
 //   --fly-at seconds                  headless: follow the flythrough path, the last frame at this
@@ -38,20 +38,6 @@ import Nightfall
 //   --stability n --stability-out dir [--crop name=x,y,w,h ...] [--stability-dump]
 //                                     headless: map frame-to-frame flicker over the last n frames
 //                                     (Stability.swift, Scripts/stability.sh)
-
-/// The scene content: `--scene name`, see SceneRegistry.swift.
-let requestedSceneName: String? = {
-    let args = CommandLine.arguments
-    if let i = args.firstIndex(of: "--scene"), i + 1 < args.count { return args[i + 1] }
-    return nil
-}()
-let provider: SceneProvider = {
-    guard let p = makeSceneProvider(named: requestedSceneName) else {
-        FileHandle.standardError.write("StahlHouse: unknown scene. Scenes: \(sceneRegistry.keys.sorted().joined(separator: ", "))\n".data(using: .utf8)!)
-        exit(2)
-    }
-    return p
-}()
 
 struct Options {
     var headless = false
@@ -95,8 +81,9 @@ struct Options {
     var stabilityDump = false
 }
 
+/// Prints "App: message" to stderr and exits with status 1.
 func fail(_ message: String) -> Never {
-    FileHandle.standardError.write(("StahlHouse: " + message + "\n").data(using: .utf8)!)
+    FileHandle.standardError.write((demoAppName + ": " + message + "\n").data(using: .utf8)!)
     exit(1)
 }
 
@@ -181,108 +168,3 @@ func parseOptions(_ args: [String]) -> Options {
     return o
 }
 
-/// The quality preset with the named camera's look applied on top.
-func settingsFor(camera name: String?, preset: RenderSettings.Quality, context: RenderContext) -> RenderSettings {
-    var settings = RenderSettings.recommended(for: context.capabilities, quality: preset)
-    provider.look(forCamera: name ?? provider.defaultCamera).apply(to: &settings)
-    return settings
-}
-
-func namedCamera(_ name: String?) -> Camera {
-    let key = name ?? provider.defaultCamera
-    guard let c = provider.cameras[key] else {
-        fail("unknown camera '\(key)'. Cameras: \(provider.cameras.keys.sorted().joined(separator: ", "))")
-    }
-    return c
-}
-
-func runHeadless(_ o: Options) {
-    do {
-        let context = try DevSwitches.makeContext()
-        let scene = try provider.makeScene()
-        var settings = settingsFor(camera: o.camera, preset: o.preset ?? .film, context: context)
-        // A still is rendered at one known scale (`--set dynres=1` to override).
-        settings.dynamicResolution.enabled = false
-        var cam = namedCamera(o.camera)
-        applyPostOptions(o.post, settings: &settings, camera: &cam)
-        let renderer = try Renderer(context: context, settings: settings, diagnostics: DevSwitches.diagnostics)
-        renderer.debugView = o.view
-        renderer.fixedTimeStep = 1.0 / 60.0
-        let target = try ImageExport.makeTarget(context: context, width: o.width, height: o.height)
-        let start = Date()
-        try renderer.prepare(scene: scene)
-        let uploadSeconds = Date().timeIntervalSince(start)
-        let path = o.flyAt != nil ? try Flythrough(start: cam) : nil
-        let startCamera = cam
-        let analysed = min(o.stability ?? 0, o.frames)
-        let stabilityDir = URL(fileURLWithPath: o.stabilityOut)
-        let accumulator = analysed > 0 ? StabilityAccumulator(width: o.width, height: o.height) : nil
-        var lastImage: ImageExport.Image?
-        if accumulator != nil {
-            try FileManager.default.createDirectory(at: stabilityDir.appendingPathComponent(o.stabilityDump ? "frames" : ""),
-                                                    withIntermediateDirectories: true)
-        }
-        for frame in 0..<o.frames {
-            provider.update(scene: scene, time: Double(frame) / 60.0)
-            if let path, let end = o.flyAt {
-                cam = path.camera(at: max(0, end - Double(o.frames - 1 - frame) / 35))
-            }
-            if let d = o.dolly {
-                // Same path as the benchmark's moving case.
-                let n = Float(frame)
-                cam.position = startCamera.position + startCamera.forward * d.x * n
-                cam.setYawPitch(yaw: startCamera.yawPitch.yaw + d.y * n * .pi / 180, pitch: startCamera.yawPitch.pitch)
-            }
-            if let px = o.pan {
-                let tanX = tan(0.5 * startCamera.verticalFOV(aspect: Float(o.width) / Float(o.height))) * Float(o.width) / Float(o.height)
-                let step = atan(px * 2 * tanX / Float(o.width))
-                cam.setYawPitch(yaw: startCamera.yawPitch.yaw - step * Float(frame), pitch: startCamera.yawPitch.pitch)
-            }
-            if let m = o.motion, frame > 0 {
-                cam.position += SIMD3(m.x, m.y, m.z)
-                let yp = cam.yawPitch
-                cam.setYawPitch(yaw: yp.yaw + m.w * .pi / 180, pitch: yp.pitch)
-            }
-            try renderer.render(scene: scene, camera: cam, to: target)
-            if let acc = accumulator, frame >= o.frames - analysed {
-                let image = try ImageExport.read(target, context: context)
-                acc.add(image, camera: cam)
-                lastImage = image
-                if o.stabilityDump {
-                    let name = String(format: "frames/%03d.png", frame - (o.frames - analysed))
-                    try ImageExport.writePNG(image, to: stabilityDir.appendingPathComponent(name))
-                }
-            }
-        }
-        renderer.waitUntilIdle()
-        if let acc = accumulator, let last = lastImage {
-            print(String(format: "Stability: %d frames analysed, render scale %.2f, written to %@",
-                         acc.frames, renderer.currentRenderScale, stabilityDir.path))
-            _ = try writeStabilityReport(acc, last: last, crops: o.crops, to: stabilityDir)
-            return
-        }
-        let url = URL(fileURLWithPath: o.out)
-        try ImageExport.writePNG(target, to: url, context: context)
-        print(String(format: "Wrote %@ (%dx%d, %d frames, view %@, scene upload %.2f s, GPU %.2f ms/frame)",
-                     url.path, o.width, o.height, o.frames, o.view.name, uploadSeconds, renderer.timings.frameMilliseconds))
-        if o.printTimings { print(renderer.timings.table) }
-    } catch {
-        fail("\(error)")
-    }
-}
-
-let options = parseOptions(Array(CommandLine.arguments.dropFirst()))
-if options.list {
-    print("Debug views: " + DebugView.allCases.map(\.name).joined(separator: ", "))
-    print("Cameras: " + provider.cameras.keys.sorted().joined(separator: ", "))
-    exit(0)
-}
-if options.bench {
-    runBenchmark(options)
-} else if options.video != nil {
-    runVideo(options)
-} else if options.headless {
-    runHeadless(options)
-} else {
-    runWindow(options)
-}

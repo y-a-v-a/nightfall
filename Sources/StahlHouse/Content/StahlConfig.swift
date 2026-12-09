@@ -51,21 +51,3 @@ struct StahlConfig: Sendable {
         return (dir as NSString).appendingPathComponent(file)
     }
 }
-
-/// Something built by a generator that animates every frame.
-protocol ContentRuntime: AnyObject {
-    func update(scene: Scene, time: Double)
-}
-
-/// Writes a line to stderr (generation timings and notes; stdout is kept for the harness).
-func contentLog(_ message: String) {
-    FileHandle.standardError.write(("stahl: " + message + "\n").data(using: .utf8)!)
-}
-
-/// Times a block and logs it.
-func timed<T>(_ label: String, _ body: () throws -> T) rethrows -> T {
-    let t0 = Date()
-    let r = try body()
-    contentLog(String(format: "%@ %.2f s", label, Date().timeIntervalSince(t0)))
-    return r
-}

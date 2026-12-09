@@ -1,11 +1,8 @@
 import Nightfall
 
-/// The content side of the demo. Implement this to supply a scene; the window
-/// and headless modes only talk to the renderer and to this protocol.
-///
-/// `DemoScene.swift` holds a placeholder implementation. The real Stahl House
-/// and Los Angeles content replaces that file with another type conforming to
-/// `SceneProvider`, and changes the one line in `main.swift` that creates it.
+/// The content side of a demo app. Implement this to supply a scene and list
+/// it in the app's scene registry (`DemoApp(scenes:)`); the window, headless,
+/// benchmark and video modes only talk to the renderer and to this protocol.
 ///
 /// Rules for implementers:
 ///   - Build everything procedurally in `makeScene` (no downloaded assets).
@@ -15,7 +12,7 @@ import Nightfall
 ///     the renderer tracks previous transforms for motion vectors.
 ///   - Every name in `cameras` is usable as `--camera name`; `defaultCamera`
 ///     must be one of them.
-protocol SceneProvider {
+package protocol SceneProvider {
     /// Shown in the window title.
     var name: String { get }
 
@@ -39,30 +36,44 @@ protocol SceneProvider {
 }
 
 extension SceneProvider {
-    func update(scene: Scene, time: Double) {}
-    func look(forCamera name: String) -> CameraLook { CameraLook() }
+    package func update(scene: Scene, time: Double) {}
+    package func look(forCamera name: String) -> CameraLook { CameraLook() }
 }
 
 /// Per-shot presentation settings, the way a photographer sets white balance
 /// and lens character for each frame. Every field is optional: nil keeps the
 /// renderer's default.
-struct CameraLook {
+package struct CameraLook {
     /// White balance (K): the light that should render as neutral.
-    var whiteBalance: Float?
+    package var whiteBalance: Float?
     /// Green-magenta tint (> 0 towards magenta).
-    var tint: Float?
-    var vignette: Float?
-    var grain: Float?
-    var bloomStrength: Float?
+    package var tint: Float?
+    package var vignette: Float?
+    package var grain: Float?
+    package var bloomStrength: Float?
     /// Exposure compensation in stops, on top of the camera's own settings.
-    var exposureCompensation: Float?
+    package var exposureCompensation: Float?
     /// Double exposure: extra stops for everything farther than about `farExposureStart` m
     /// (`RenderSettings.Post.farExposureOffset`).
-    var farExposure: Float?
-    var farExposureStart: Float?
-    var farExposureEnd: Float?
+    package var farExposure: Float?
+    package var farExposureStart: Float?
+    package var farExposureEnd: Float?
 
-    func apply(to settings: inout RenderSettings) {
+    package init(whiteBalance: Float? = nil, tint: Float? = nil, vignette: Float? = nil, grain: Float? = nil,
+                 bloomStrength: Float? = nil, exposureCompensation: Float? = nil, farExposure: Float? = nil,
+                 farExposureStart: Float? = nil, farExposureEnd: Float? = nil) {
+        self.whiteBalance = whiteBalance
+        self.tint = tint
+        self.vignette = vignette
+        self.grain = grain
+        self.bloomStrength = bloomStrength
+        self.exposureCompensation = exposureCompensation
+        self.farExposure = farExposure
+        self.farExposureStart = farExposureStart
+        self.farExposureEnd = farExposureEnd
+    }
+
+    package func apply(to settings: inout RenderSettings) {
         if let v = farExposure { settings.post.farExposureOffset = v }
         if let v = farExposureStart { settings.post.farExposureStart = v }
         if let v = farExposureEnd { settings.post.farExposureEnd = v }

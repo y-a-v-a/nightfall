@@ -1,9 +1,9 @@
+@testable import DemoKit
 import Nightfall
 import simd
-@testable import StahlHouse
 import XCTest
 
-/// The window's fly-through path (Flythrough in WindowApp.swift).
+/// The fly-through path (Flythrough.swift).
 final class FlythroughTests: XCTestCase {
     private func key(_ x: Float, _ y: Float, _ z: Float) -> Camera {
         var c = Camera()

@@ -8,9 +8,9 @@ import UniformTypeIdentifiers
 
 /// Procedural texture helpers. Everything is generated in code; nothing is downloaded.
 /// Pixel functions receive texel-centre coordinates in [0, 1) and run in parallel by row.
-enum TextureGen {
+package enum TextureGen {
     /// RGBA8 colour texture. `f` returns linear RGBA; stored as sRGB when `srgb`.
-    static func color(name: String, width: Int, height: Int? = nil, srgb: Bool = true, mipmaps: Bool = true,
+    package static func color(name: String, width: Int, height: Int? = nil, srgb: Bool = true, mipmaps: Bool = true,
                       _ f: (Float, Float) -> SIMD4<Float>) -> TextureAsset {
         let h = height ?? width
         var pixels = [UInt8](repeating: 0, count: width * h * 4)
@@ -35,13 +35,13 @@ enum TextureGen {
     }
 
     /// ORM texture: r = occlusion, g = roughness multiplier, b = metallic multiplier.
-    static func orm(name: String, width: Int, height: Int? = nil, _ f: (Float, Float) -> SIMD3<Float>) -> TextureAsset {
+    package static func orm(name: String, width: Int, height: Int? = nil, _ f: (Float, Float) -> SIMD3<Float>) -> TextureAsset {
         color(name: name, width: width, height: height, srgb: false) { u, v in SIMD4(f(u, v), 1) }
     }
 
     /// Tangent-space normal map from a height function (height in metres,
     /// `texelSize` = metres per texel). The height function should tile for tiling textures.
-    static func normalMap(name: String, width: Int, height: Int? = nil, texelSize: Float, strength: Float = 1,
+    package static func normalMap(name: String, width: Int, height: Int? = nil, texelSize: Float, strength: Float = 1,
                           _ heightAt: (Float, Float) -> Float) -> TextureAsset {
         let h = height ?? width
         var heights = [Float](repeating: 0, count: width * h)
@@ -72,7 +72,7 @@ enum TextureGen {
     }
 
     /// Half-float RGBA texture from linear floats (HDR emission, the city map). `rgb` has width × height entries.
-    static func hdr(name: String, width: Int, height: Int, rgb: [SIMD3<Float>], mipmaps: Bool = false) -> TextureAsset {
+    package static func hdr(name: String, width: Int, height: Int, rgb: [SIMD3<Float>], mipmaps: Bool = false) -> TextureAsset {
         var halves = [Float16](repeating: 0, count: width * height * 4)
         for i in 0..<(width * height) {
             halves[i * 4] = Float16(rgb[i].x)
@@ -87,7 +87,7 @@ enum TextureGen {
     // MARK: Debug output
 
     /// Writes an 8-bit texture (or a tone-mapped HDR one) to a PNG, for checking generated maps by eye.
-    static func writePNG(_ asset: TextureAsset, to path: String, hdrScale: Float = 1) {
+    package static func writePNG(_ asset: TextureAsset, to path: String, hdrScale: Float = 1) {
         guard case .pixels(let src) = asset.source else { return }
         var rgba = [UInt8](repeating: 255, count: asset.width * asset.height * 4)
         switch asset.format {
@@ -108,7 +108,7 @@ enum TextureGen {
         writeRGBA(rgba, width: asset.width, height: asset.height, to: path)
     }
 
-    static func writeRGBA(_ rgba: [UInt8], width: Int, height: Int, to path: String) {
+    package static func writeRGBA(_ rgba: [UInt8], width: Int, height: Int, to path: String) {
         let cs = CGColorSpace(name: CGColorSpace.sRGB)!
         guard let provider = CGDataProvider(data: Data(rgba) as CFData),
               let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,

@@ -5,12 +5,12 @@ import simd
 /// Extra primitives for the content, built on `MeshBuilder`. All produce
 /// counter-clockwise front faces, outward normals, tangents along +u and
 /// metre-based uvs.
-enum Shapes {
+package enum Shapes {
     // MARK: Polygons
 
     /// A flat convex polygon facing `normal`. Point order does not matter; the
     /// points are sorted around their centroid. uvs are planar, in metres.
-    static func convexPolygon(_ points: [SIMD3<Float>], normal: SIMD3<Float>) -> MeshGeometry {
+    package static func convexPolygon(_ points: [SIMD3<Float>], normal: SIMD3<Float>) -> MeshGeometry {
         guard points.count >= 3 else { return MeshGeometry() }
         let n = simd_normalize(normal)
         let (t, b) = basis(n)
@@ -28,7 +28,7 @@ enum Shapes {
 
     /// An orthonormal tangent/bitangent pair for `n` with cross(t, b) = n.
     /// Horizontal faces get t = +X; vertical faces get a horizontal t.
-    static func basis(_ n: SIMD3<Float>) -> (SIMD3<Float>, SIMD3<Float>) {
+    package static func basis(_ n: SIMD3<Float>) -> (SIMD3<Float>, SIMD3<Float>) {
         var t: SIMD3<Float>
         if abs(n.y) > 0.999 {
             t = SIMD3(1, 0, 0)
@@ -42,13 +42,13 @@ enum Shapes {
     // MARK: Boxes
 
     /// Box from `lo` to `hi` (axis aligned).
-    static func box(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>) -> MeshGeometry {
+    package static func box(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>) -> MeshGeometry {
         withWorldUVs(MeshBuilder.box(size: hi - lo, center: (lo + hi) * 0.5))
     }
 
     /// Box with every edge chamfered by `chamfer` metres (flat bevels catch
     /// highlights, so hero furniture does not look CG-sharp). Centred at `center`.
-    static func chamferedBox(size: SIMD3<Float>, chamfer: Float, center: SIMD3<Float> = .zero) -> MeshGeometry {
+    package static func chamferedBox(size: SIMD3<Float>, chamfer: Float, center: SIMD3<Float> = .zero) -> MeshGeometry {
         let h = size * 0.5
         let c = min(chamfer, h.min() * 0.49)
         guard c > 1e-5 else { return MeshBuilder.box(size: size, center: center) }
@@ -92,14 +92,14 @@ enum Shapes {
     }
 
     /// Box of `size` centred at `center`, rotated `yaw` radians about +Y.
-    static func orientedBox(size: SIMD3<Float>, center: SIMD3<Float>, yaw: Float, chamfer: Float = 0) -> MeshGeometry {
+    package static func orientedBox(size: SIMD3<Float>, center: SIMD3<Float>, yaw: Float, chamfer: Float = 0) -> MeshGeometry {
         let g = chamfer > 0 ? chamferedBox(size: size, chamfer: chamfer) : MeshBuilder.box(size: size)
         return g.transformed(by: simd_float4x4(translation: center, rotation: simd_quatf(angle: yaw, axis: SIMD3(0, 1, 0))))
     }
 
     /// Replaces uvs with world-planar ones (metres) chosen per face from its normal,
     /// so adjacent boxes tile textures continuously.
-    static func withWorldUVs(_ geometry: MeshGeometry) -> MeshGeometry {
+    package static func withWorldUVs(_ geometry: MeshGeometry) -> MeshGeometry {
         var g = geometry
         for i in g.vertices.indices {
             let v = g.vertices[i]
@@ -123,7 +123,7 @@ enum Shapes {
 
     /// Extrudes a 2D profile (x = local right, y = local up) along the segment
     /// from `a` to `b`. `up` fixes the profile's roll.
-    static func extrude(profile: [SIMD2<Float>], from a: SIMD3<Float>, to b: SIMD3<Float>,
+    package static func extrude(profile: [SIMD2<Float>], from a: SIMD3<Float>, to b: SIMD3<Float>,
                         up: SIMD3<Float> = SIMD3(0, 1, 0), capped: Bool = true) -> MeshGeometry {
         let axis = b - a
         let len = simd_length(axis)
@@ -139,7 +139,7 @@ enum Shapes {
 
     /// Wide-flange H/I profile centred at the origin: `depth` along y, `width`
     /// (flange) along x, with flange and web thicknesses.
-    static func wideFlange(depth d: Float, width w: Float, flange tf: Float, web tw: Float) -> [SIMD2<Float>] {
+    package static func wideFlange(depth d: Float, width w: Float, flange tf: Float, web tw: Float) -> [SIMD2<Float>] {
         let hd = d / 2, hw = w / 2, ht = tw / 2
         return [
             SIMD2(-hw, -hd), SIMD2(hw, -hd), SIMD2(hw, -hd + tf), SIMD2(ht, -hd + tf),
@@ -149,7 +149,7 @@ enum Shapes {
     }
 
     /// Rectangle profile with optionally chamfered corners.
-    static func rectProfile(width w: Float, height h: Float, chamfer c: Float = 0) -> [SIMD2<Float>] {
+    package static func rectProfile(width w: Float, height h: Float, chamfer c: Float = 0) -> [SIMD2<Float>] {
         let hw = w / 2, hh = h / 2
         guard c > 0 else { return [SIMD2(-hw, -hh), SIMD2(hw, -hh), SIMD2(hw, hh), SIMD2(-hw, hh)] }
         return [SIMD2(-hw + c, -hh), SIMD2(hw - c, -hh), SIMD2(hw, -hh + c), SIMD2(hw, hh - c),
@@ -158,7 +158,7 @@ enum Shapes {
 
     /// Surface of revolution about +Y. `profile` is (radius, y) from bottom to
     /// top; smooth normals from the profile tangent. Radius 0 points close the ends.
-    static func lathe(_ profile: [SIMD2<Float>], segments: Int = 32, center: SIMD3<Float> = .zero) -> MeshGeometry {
+    package static func lathe(_ profile: [SIMD2<Float>], segments: Int = 32, center: SIMD3<Float> = .zero) -> MeshGeometry {
         var g = MeshGeometry()
         let n = max(3, segments)
         let count = profile.count
@@ -194,7 +194,7 @@ enum Shapes {
     }
 
     /// Cylinder of `radius` between two points.
-    static func cylinder(from a: SIMD3<Float>, to b: SIMD3<Float>, radius: Float, segments: Int = 16, capped: Bool = true) -> MeshGeometry {
+    package static func cylinder(from a: SIMD3<Float>, to b: SIMD3<Float>, radius: Float, segments: Int = 16, capped: Bool = true) -> MeshGeometry {
         let axis = b - a
         let len = simd_length(axis)
         guard len > 1e-6 else { return MeshGeometry() }
@@ -209,7 +209,7 @@ enum Shapes {
 
     /// Flat ribbon (quad strip) along a polyline at a given width, facing up.
     /// Used for roads and paths draped on terrain (`height` supplies Y).
-    static func ribbon(_ path: [SIMD2<Float>], width: Float, height: (SIMD2<Float>) -> Float, lift: Float = 0.05) -> MeshGeometry {
+    package static func ribbon(_ path: [SIMD2<Float>], width: Float, height: (SIMD2<Float>) -> Float, lift: Float = 0.05) -> MeshGeometry {
         var g = MeshGeometry()
         guard path.count >= 2 else { return g }
         var dist: Float = 0
@@ -234,7 +234,7 @@ enum Shapes {
     }
 
     /// Flips triangles whose geometric normal points down (for draped surfaces).
-    static func fixWindingUp(_ g: inout MeshGeometry) {
+    package static func fixWindingUp(_ g: inout MeshGeometry) {
         for t in stride(from: 0, to: g.indices.count - 2, by: 3) {
             let p0 = g.vertices[Int(g.indices[t])].position
             let p1 = g.vertices[Int(g.indices[t + 1])].position
@@ -244,7 +244,7 @@ enum Shapes {
     }
 
     /// Sets a vertex colour on every vertex (linear rgb, a = 1).
-    static func tinted(_ g: MeshGeometry, _ rgb: SIMD3<Float>) -> MeshGeometry {
+    package static func tinted(_ g: MeshGeometry, _ rgb: SIMD3<Float>) -> MeshGeometry {
         var out = g
         out.setColor(SIMD4(rgb, 1))
         return out

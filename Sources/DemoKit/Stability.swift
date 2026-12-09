@@ -6,8 +6,8 @@ import simd
 // every one of the last N back, and maps how much each pixel changes from
 // frame to frame. Scripts/stability.sh drives it.
 //
-//   StahlHouse --headless --frames 96 --stability 32 --stability-out dir
-//              [--crop name=x,y,w,h ...] [--stability-dump] [--preset high] [--motion ...] [--fly-at ...]
+//   App --headless --frames 96 --stability 32 --stability-out dir
+//       [--crop name=x,y,w,h ...] [--stability-dump] [--preset high] [--motion ...] [--fly-at ...]
 //
 // The last `--stability` frames of `--frames` are analysed (the rest settle
 // the temporal filters). All numbers are in 8-bit sRGB levels of luma

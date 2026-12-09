@@ -1,5 +1,5 @@
+@testable import DemoKit
 import Nightfall
-@testable import StahlHouse
 import XCTest
 
 /// The flicker measurement of `--stability` (Stability.swift) and the `freeze` switch.
