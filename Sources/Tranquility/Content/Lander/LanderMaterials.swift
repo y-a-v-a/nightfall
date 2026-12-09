@@ -98,7 +98,7 @@ struct LanderMaterials {
 
         core = scene.add(Material(name: "lander.core", baseColor: SIMD3(repeating: 0.02), roughness: 0.9))
 
-        m = Material(name: "lander.dust", baseColor: SIMD3(0.13, 0.12, 0.105), roughness: 0.95)
+        m = Material(name: "lander.dust", baseColor: SIMD3(0.075, 0.072, 0.066), roughness: 0.95)
         m.baseColorTexture = scene.add(LanderTextures.dust())
         m.alphaMode = .mask
         m.alphaCutoff = 0.5

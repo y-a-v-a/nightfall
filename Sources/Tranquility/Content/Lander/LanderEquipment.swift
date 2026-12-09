@@ -300,7 +300,7 @@ enum LanderEquipment {
                 let p = landing + (end - landing) * t
                 pts.append(kit.ground.point(p.x, p.z, lift: 0.003))
             }
-            ribbon(&kit, pts, width: 0.025)
+            ribbon(&kit, pts, width: 0.016)
         }
         // Over the aft leg's secondary strut on the quad II side.
         if let aft = fits.first(where: { $0.leg == .aft }) {
@@ -321,7 +321,7 @@ enum LanderEquipment {
                 let p = hang + SIMD3(0, -Float(i) * 0.09, 0) + side * (Float(i) * 0.004)
                 pts.append(p)
             }
-            ribbon(&kit, pts, width: 0.025)
+            ribbon(&kit, pts, width: 0.016)
         }
     }
 

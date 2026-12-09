@@ -130,8 +130,9 @@ enum LanderTextures {
         TextureGen.color(name: "lander.dust", width: size) { u, v in
             let n = Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 5, seed: 91)
             let grain = Noise.tileable(u * 160, v * 160, period: 160, seed: 92)
-            let a: Float = n + 0.35 * (grain - 0.5) > 0.66 ? 1 : 0
-            let k: Float = 0.85 + 0.3 * grain
+            let fine = Noise.tileableFBM(u * 40, v * 40, period: 40, octaves: 3, seed: 93)
+            let a: Float = n + 0.18 * (fine - 0.5) > 0.62 ? 1 : 0
+            let k: Float = 0.8 + 0.3 * grain
             return SIMD4(SIMD3(repeating: k), a)
         }
     }

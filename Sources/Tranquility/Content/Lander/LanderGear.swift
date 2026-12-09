@@ -65,6 +65,8 @@ enum LanderGear {
         s.billow = 0.006
         s.cell = 0.022
         s.density = 120
+        s.slope = 0.1...0.3
+        s.lumps = 0.003
         // Soil splashed on the lower rim: greyer near the ground.
         let bottomY = fit.padBottom.y
         let soil: (SIMD3<Float>) -> SIMD3<Float> = { p in
@@ -90,14 +92,16 @@ enum LanderGear {
             return (m.transformPoint(local), simd_normalize(m.upperLeft3x3 * ln))
         }
         var ps = Blanket.Style.glossy
-        ps.billow = 0.025
-        ps.slope = 0.15...0.4
+        ps.billow = 0.015
+        ps.slope = 0.08...0.26
+        ps.lumps = 0.004
         ps.cell = 0.022
         ps.width = 0.04...0.14
         ps.density = 60
         ps.pin = 0.04
         let pillow = kit.sheet(.gold, size: SIMD2(circ, rOut - rIn), style: ps, pinned: [.v0, .v1], wrapU: true, base: topBase)
-        kit.dustCopy(pillow, lift: 0.003, minUp: 0.85)
+        kit.dustCopy(pillow, lift: 0.003, minUp: 0.8)
+        kit.dustCopy(pillow, lift: 0.004, minUp: 0.8)
 
         // Socket and ball joint.
         let socket = Shapes.lathe([SIMD2(0, rim + 0.03), SIMD2(0.105, rim + 0.03), SIMD2(0.105, rim + 0.05), SIMD2(0.085, rim + 0.07),
