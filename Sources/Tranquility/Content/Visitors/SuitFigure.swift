@@ -65,8 +65,8 @@ enum SuitFigure {
         let y = p.y
         let patch = Noise.fbm(p.x * 7 + 3, p.y * 9 + p.z * 7, octaves: 4, seed: seed)
         let fine = Noise.fbm(p.x * 31, p.y * 27 + p.z * 31, octaves: 2, seed: seed &+ 5)
-        var a = 1.0 * (1 - SuitShapes.smoothstep(0.16, 0.62, y + 0.14 * patch))
-        a += 0.55 * (1 - SuitShapes.smoothstep(0.45, 1.0, y + 0.2 * patch)) * (0.55 + 0.6 * patch)
+        var a = 1.0 * (1 - SuitShapes.smoothstep(0.2, 0.66, y + 0.14 * patch))
+        a += 0.6 * (1 - SuitShapes.smoothstep(0.5, 1.05, y + 0.2 * patch)) * (0.55 + 0.6 * patch)
         a += 0.15 * max(0, patch) * (1 - SuitShapes.smoothstep(0.9, 1.4, y))
         for leg in [sk.left, sk.right] {
             let fwd = leg.foot.transformDirection(SIMD3(0, 0, 1))
@@ -176,16 +176,6 @@ enum SuitFigure {
             return SIMD3(p.x * k, p.y + slope, p.z)
         }
         fabric.append(hut, transform: chest)
-        // Seams of the outer garment: over each shoulder and round the arm openings.
-        for s in [Float(1), -1] {
-            let seam = (0...12).map { i -> SIMD3<Float> in
-                let t = Float(i) / 12
-                let z = -0.14 + 0.29 * t
-                let bump = sin(t * .pi)
-                return SIMD3(s * 0.135, 0.068 + 0.012 * bump, z)
-            }
-            fabric.append(Soft.tube(seam, radius: 0.0035, sides: 6), transform: chest)
-        }
         // Chest unit: controls in a hard housing on the front of the torso.
         let unit = Soft.box(SIMD3(-0.105, -0.29, 0.15), SIMD3(0.105, -0.165, 0.225), radius: 0.022, arc: 3)
         hard.add(unit, m.hard, transform: chest)
@@ -199,44 +189,58 @@ enum SuitFigure {
         hard.add(Shapes.cylinder(from: SIMD3(0.0, -0.165, 0.19), to: SIMD3(0.0, -0.15, 0.19), radius: 0.012, segments: 14),
                  m.metal, transform: chest)
 
-        // Backpack (life support): an upper module and a lower one split by a dark seam,
-        // a hump on top, a raised service panel on the back, rails and vents on the sides.
-        let packUpper = SuitShapes.deformed(Soft.box(SIMD3(-0.238, -0.30, -0.40), SIMD3(0.238, 0.055, -0.152), radius: 0.075,
-                                                     bulge: SIMD3(0.004, 0.006, 0.01), arc: 4, middle: 2)) { p in
-            SIMD3(p.x * (1 - 0.07 * SuitShapes.smoothstep(-0.1, 0.055, p.y)), p.y, p.z)
+        // Backpack (life support): a hard clamshell, its two halves split by a dark seam,
+        // a quilted cloth cover over the back, a cap on top, rails and vents on the sides.
+        let packLo = SIMD3<Float>(-0.222, -0.565, -0.398), packHi = SIMD3<Float>(0.222, 0.05, -0.152)
+        let shell = SuitShapes.deformed(Soft.box(packLo, packHi, radius: 0.05, bulge: SIMD3(0.003, 0.004, 0.006), arc: 4,
+                                                 middle: 3)) { p in
+            let t = SuitShapes.smoothstep(packLo.y, packHi.y, p.y)
+            return SIMD3(p.x * (0.95 + 0.06 * t - 0.05 * t * t * t), p.y, p.z)
         }
-        fabric.append(packUpper, transform: chest)
-        // Stitched edges of the cover.
-        for y in [Float(0.035), -0.285] {
-            fabric.append(SuitShapes.painted(Soft.piping(SIMD3(-0.232, 0, -0.398), SIMD3(0.232, 0, -0.154), y: y, radius: 0.0045,
-                                                         cornerRadius: 0.07)) { _ in SIMD3(repeating: 0.85) }, transform: chest)
+        hard.add(shell, m.hard, transform: chest)
+        // The clamshell seam: a loop round the sides.
+        var seamLoop: [SIMD3<Float>] = []
+        for (x, y) in [(Float(-1), Float(-1)), (1, -1), (1, 1), (-1, 1)] {
+            let ty = y > 0 ? Float(1) : 0
+            let k: Float = 0.95 + 0.06 * ty - 0.05 * ty
+            seamLoop.append(SIMD3(x * (packHi.x * k + 0.002), y > 0 ? packHi.y + 0.002 : packLo.y - 0.002, -0.268))
         }
-        let packLower = SuitShapes.painted(Soft.box(SIMD3(-0.228, -0.575, -0.388), SIMD3(0.228, -0.298, -0.158), radius: 0.045,
-                                                    bulge: SIMD3(0.002, 0, 0.004), arc: 4, middle: 2)) { _ in SIMD3(repeating: 0.62) }
-        hard.add(packLower, m.hard, transform: chest)
-        hard.add(Soft.piping(SIMD3(-0.226, 0, -0.392), SIMD3(0.226, 0, -0.156), y: -0.299, radius: 0.006, cornerRadius: 0.06),
-                 m.dark, transform: chest)
-        hard.add(Soft.box(SIMD3(-0.16, 0.035, -0.37), SIMD3(0.16, 0.095, -0.2), radius: 0.03, arc: 3), m.hard, transform: chest)
-        // A flap on the back of the cover, with its own stitching.
-        fabric.append(SuitShapes.painted(Soft.box(SIMD3(-0.17, -0.25, -0.41), SIMD3(0.17, -0.02, -0.392), radius: 0.008,
-                                                  bulge: SIMD3(0, 0, 0.003), arc: 2)) { _ in SIMD3(repeating: 0.72) }, transform: chest)
-        for k in 0..<6 {
-            let y = -0.5 + Float(k) * 0.022
-            hard.add(SuitShapes.painted(Soft.box(SIMD3(-0.09, y, -0.393), SIMD3(0.09, y + 0.008, -0.386), radius: 0.003, arc: 1)) { _ in
-                SIMD3(repeating: 0.5)
-            }, m.hard, transform: chest)
+        hard.add(Soft.loop(seamLoop, radius: 0.0045, bend: 0.05, sides: 6), m.dark, transform: chest)
+        // Quilted cover on the back face.
+        let cover = SuitShapes.deformed(Soft.box(SIMD3(-0.19, -0.52, -0.414), SIMD3(0.19, 0.0, -0.39), radius: 0.012,
+                                                 bulge: SIMD3(0, 0, 0.004), arc: 2, middle: 6)) { p in
+            // Puffed between the quilting lines.
+            let q = abs(sin((p.y + 0.52) / 0.13 * .pi))
+            return SIMD3(p.x, p.y, p.z - 0.004 * q * SuitShapes.smoothstep(-0.4, -0.414, p.z))
         }
+        fabric.append(SuitShapes.painted(cover) { _ in SIMD3(repeating: 0.9) }, transform: chest)
+        for k in 1..<4 {
+            let y = -0.52 + Float(k) * 0.13
+            fabric.append(SuitShapes.painted(Soft.tube([SIMD3(-0.185, y, -0.415), SIMD3(0.185, y, -0.415)], radius: 0.0022, sides: 5)) { _ in
+                SIMD3(repeating: 0.7)
+            }, transform: chest)
+        }
+        // Its stitched edge (a loop built flat, stood up onto the back face).
+        fabric.append(SuitShapes.painted(Soft.piping(SIMD3(-0.19, 0, -0.26), SIMD3(0.19, 0, 0.26), y: 0, radius: 0.003,
+                                                     cornerRadius: 0.012)) { _ in SIMD3(repeating: 0.75) },
+                      transform: chest * simd_float4x4(translation: SIMD3(0, -0.26, -0.415))
+                          * simd_float4x4(simd_quatf(angle: .pi / 2, axis: SIMD3(1, 0, 0))))
+        hard.add(Soft.box(SIMD3(-0.15, 0.03, -0.36), SIMD3(0.15, 0.085, -0.2), radius: 0.025, arc: 3), m.hard, transform: chest)
         for s in [Float(1), -1] {
-            let x = s * 0.255
-            let handle = [SIMD3(s * 0.225, -0.07, -0.21), SIMD3(x, -0.07, -0.222), SIMD3(x, -0.27, -0.222),
-                          SIMD3(s * 0.225, -0.27, -0.21)]
-            hard.add(Soft.tube(handle, radius: 0.009, bend: 0.02, sides: 8), m.dark, transform: chest)
-            for k in 0..<4 {
-                let y = -0.50 + Float(k) * 0.024
-                let x0 = s * 0.226, x1 = s * 0.236
-                hard.add(SuitShapes.painted(Soft.box(SIMD3(min(x0, x1), y, -0.34), SIMD3(max(x0, x1), y + 0.009, -0.22),
-                                                     radius: 0.003, arc: 1)) { _ in SIMD3(repeating: 0.45) }, m.hard, transform: chest)
+            let x = s * 0.24
+            let handle = [SIMD3(s * 0.21, -0.07, -0.215), SIMD3(x, -0.07, -0.222), SIMD3(x, -0.27, -0.222),
+                          SIMD3(s * 0.21, -0.27, -0.215)]
+            hard.add(Soft.tube(handle, radius: 0.008, bend: 0.02, sides: 8), m.dark, transform: chest)
+            for k in 0..<3 {
+                let y = -0.49 + Float(k) * 0.024
+                let x0 = s * 0.205, x1 = s * 0.218
+                hard.add(SuitShapes.painted(Soft.box(SIMD3(min(x0, x1), y, -0.35), SIMD3(max(x0, x1), y + 0.009, -0.25),
+                                                     radius: 0.003, arc: 1)) { _ in SIMD3(repeating: 0.4) }, m.hard, transform: chest)
             }
+        }
+        for x in [Float(-0.09), 0.09] {
+            hard.add(Shapes.cylinder(from: SIMD3(x, packLo.y + 0.01, -0.3), to: SIMD3(x, packLo.y - 0.02, -0.3), radius: 0.016,
+                                     segments: 12), m.dark, transform: chest)
         }
 
         // Arms.
@@ -491,14 +495,20 @@ enum SuitFigure {
             let a = az * .pi / 180, e = el * .pi / 180
             lip.append(c + SIMD3(cos(e) * sin(a), sin(e), cos(e) * cos(a)) * (r + 0.001))
         }
-        h.batch.add(Soft.loop(lip, radius: 0.0085, bend: 0.01, sides: 8), m.hard, transform: frame)
-        // A ridge over the crown (the visor assembly's track).
-        let ridge = (0...24).map { i -> SIMD3<Float> in
-            let el = 20 + Float(i) / 24 * 140
-            let e = el * .pi / 180
-            return c + SIMD3(0, sin(e), cos(e)) * (r + 0.002)
+        // A flat band lying on the shell, rounded at its edges.
+        var lipRings: [SuitShapes.Ring] = []
+        var arc: Float = 0
+        for i in 0...lip.count {
+            let p = lip[i % lip.count]
+            if i > 0 { arc += simd_distance(p, lip[(i - 1) % lip.count]) }
+            let t = simd_normalize(lip[(i + 1) % lip.count] - lip[(i + lip.count - 1) % lip.count])
+            var u = simd_normalize(p - c)
+            u = simd_normalize(u - t * simd_dot(u, t))
+            lipRings.append(SuitShapes.Ring(centre: p, t: t, u: u, v: simd_cross(t, u), s: arc))
         }
-        h.batch.add(Soft.tube(ridge, radius: 0.008, sides: 8), m.hard, transform: frame)
+        h.batch.add(SuitShapes.sweep(lipRings, sides: 12) { _, a in
+            1 / sqrt(pow(cos(a) / 0.0055, 2) + pow(sin(a) / 0.012, 2))
+        }, m.hard, transform: frame)
         // Lamps at the temples, shining forward and a little down.
         for s in [Float(1), -1] {
             let az: Float = s * 86, el: Float = 6

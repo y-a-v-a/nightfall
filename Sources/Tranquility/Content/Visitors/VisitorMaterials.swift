@@ -27,7 +27,7 @@ struct VisitorMaterials {
     let shadowOnly: MaterialID
 
     /// Lunar dust on the white fabric, as a multiplier at full coverage.
-    static let dustTint = SIMD3<Float>(0.175, 0.166, 0.152)
+    static let dustTint = SIMD3<Float>(0.15, 0.142, 0.13)
 
     init(scene: Scene, config: TranquilityConfig, lampNits: Float, panelNits: Float) {
         let night = config.time == .night

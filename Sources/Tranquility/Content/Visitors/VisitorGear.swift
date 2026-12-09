@@ -159,7 +159,7 @@ enum VisitorGear {
         let r0 = base + SIMD3(0, 0.8, 0) + faceDir * 0.016
         batch.add(Shapes.cylinder(from: r0 - faceDir * 0.012, to: r0, radius: 0.036, segments: 20), m.dark)
         batch.add(SuitShapes.painted(Shapes.cylinder(from: r0, to: r0 + faceDir * 0.003, radius: 0.029, segments: 20)) { _ in
-            SIMD3(0.55, 0.06, 0.04)
+            SIMD3(0.32, 0.025, 0.02)
         }, m.hard)
         batch.add(Shapes.cylinder(from: base + SIMD3(0, 0.8, 0), to: r0 - faceDir * 0.012, radius: 0.006, segments: 6), m.dark)
     }

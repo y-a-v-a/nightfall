@@ -60,10 +60,10 @@ enum VisitorLayout {
 /// depth buffer, so the screen-space contact shadows do not see it.
 ///
 /// Night photometry (`config.time == .night`):
-///   - Work lights: an LED panel of 0.30 × 0.20 m, 5,000 lm, 5,000 K, as a
-///     Lambertian rect area light: L = Φ / (π A) = 26,500 nits, 1,590 cd on axis.
-///     On the stage (the aim point 1.9 m up the descent stage): 16 lux from the
-///     north-east light at 10.0 m, 9 lux from the south-east one at 13.4 m, next to
+///   - Work lights: an LED panel of 0.30 × 0.20 m, 6,000 lm, 5,000 K, as a
+///     Lambertian rect area light: L = Φ / (π A) = 31,800 nits, 1,910 cd on axis.
+///     On the stage (the aim point 1.9 m up the descent stage): 19 lux from the
+///     north-east light at 10.0 m, 7 lux from the south-east one at 16.5 m, next to
 ///     about 13 lux of earthlight from the west. Cached shadows, range 45 m.
 ///   - Helmet lamps: 300 lm each from a 13.5 mm-radius lens into a 12°–22° cone:
 ///     L = Φ / (A π sin² 17°) ≈ 1.95 M nits, 1,120 cd on axis (11 lux at 10 m).
