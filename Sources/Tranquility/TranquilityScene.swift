@@ -11,6 +11,7 @@ import simd
 ///   - `TerrainBuilder`: the regolith from the lander to the horizon, craters, rocks, tracks.
 ///   - `LanderBuilder`: the descent stage of "Eagle".
 ///   - `SurfaceItems`: the flag, the TV camera, the experiments and what the crew threw out.
+///   - `VisitorsBuilder`: us, standing at a respectful distance, and our lights at night.
 ///   - `SkyBuilder`: the sun, the Earth and the stars over an airless world.
 struct TranquilityScene: SceneProvider {
     let name = "Tranquility Base — Apollo 11"
@@ -37,6 +38,7 @@ struct TranquilityScene: SceneProvider {
         timed("terrain") { TerrainBuilder.build(scene: scene, config: config, terrain: terrain, rng: rng.fork("terrain")) }
         timed("lander") { LanderBuilder.build(scene: scene, config: config, terrain: terrain, rng: rng.fork("lander")) }
         timed("items") { SurfaceItems.build(scene: scene, config: config, terrain: terrain, rng: rng.fork("items")) }
+        timed("visitors") { VisitorsBuilder.build(scene: scene, config: config, terrain: terrain, rng: rng.fork("visitors")) }
         SkyBuilder.apply(to: scene, config: config)
 
         let tris = scene.meshes.reduce(0) { $0 + $1.triangleCount }
