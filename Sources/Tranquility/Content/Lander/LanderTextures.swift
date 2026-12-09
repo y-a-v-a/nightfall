@@ -111,7 +111,7 @@ enum LanderTextures {
         }
     }
 
-    /// Roughness multiplier on 0.9: 0.72–0.9. Semi-gloss film, rougher where dust and
+    /// Roughness multiplier, 0.8–1 (on the material's 0.95: 0.76–0.95). Matte film, rougher where dust and
     /// handling scuffed it.
     static func blackORM(size: Int = 256) -> TextureAsset {
         TextureGen.orm(name: "lander.black.orm", width: size) { u, v in

@@ -72,10 +72,19 @@ struct LanderMaterials {
         // lobe this had put a peak of 2× the soil's brightness on every buckle facing the half
         // vector: with the sun behind the camera the panels read as crumpled silver. Metallic
         // 0.8 over a 2.8 % base colour gives F0 = 0.2 × 4 % + 0.8 × 2.8 % ≈ 3 % with a 0.6 %
-        // diffuse part, and a broad lobe (0.72-0.9 from the texture) spreads that sheen into soft
+        // diffuse part, and a broad lobe (0.76-0.95 from the texture) spreads that sheen into soft
         // dim highlights: the panels stay black, the buckles show as gentle sheens.
-        var m = Material(name: "lander.blanket.black", baseColor: SIMD3(repeating: 0.022), metallic: 0.85, roughness: 0.84)
+        //
+        // The buckles' relief is kept shallow (normal scale 0.4). At night the north-east work light
+        // rakes the stage's east panels; with the full relief every buckle tilted towards it lit up
+        // against the ones tilted away (the light sits near their horizon, where a small tilt
+        // changes everything), and the panels showed soft grey blotches. That is the normal map,
+        // not the light's shadow or its size: without the map the blotches go, with the shadow off
+        // or a panel four times as large they stay. The shallower relief and the broader lobe keep
+        // the day look (soft folds, black beside the soil) and halve the blotches' contrast.
+        var m = Material(name: "lander.blanket.black", baseColor: SIMD3(repeating: 0.022), metallic: 0.85, roughness: 0.95)
         m.normalTexture = scene.add(LanderTextures.blackNormal())
+        m.normalScale = 0.4
         m.ormTexture = scene.add(LanderTextures.blackORM())
         black = scene.add(m)
 

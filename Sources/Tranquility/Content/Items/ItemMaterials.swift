@@ -58,8 +58,11 @@ struct ItemMaterials {
     /// How each material takes dust (`ItemWeather`); materials missing here are left alone.
     let weather: [MaterialID: ItemWeather.Response]
 
-    /// Dust tones (linear) for vertex colours.
-    static let dustyWhite = SIMD3<Float>(0.50, 0.47, 0.42)
+    /// Dust tones (linear) for vertex colours. The white under the dust: Beta cloth and white paint,
+    /// near neutral; with the cloth texture and the weathering's `clean` 0.88 it comes to ~0.39
+    /// (clean Beta cloth is ~0.75). The grey-tan film of fine dust over it (`ItemWeather.filmAlbedo`)
+    /// is laid on per face.
+    static let dustyWhite = SIMD3<Float>(0.49, 0.47, 0.44)
     static let dustyWhiteDeep = SIMD3<Float>(0.40, 0.375, 0.335)
     static let paleGrey = SIMD3<Float>(0.42, 0.41, 0.39)
 
@@ -165,10 +168,12 @@ struct ItemMaterials {
         typealias R = ItemWeather.Response
         let dullMetal = SIMD3<Float>(0.46, 0.45, 0.43)
         weather = [
-            fabric: R(base: SIMD3(repeating: 0.9), dust: d),
-            webbing: R(base: SIMD3(repeating: 0.86), dust: d),
-            paint: R(base: SIMD3(repeating: 0.92), dust: d),
-            panelBack: R(base: SIMD3(0.46, 0.45, 0.43) * 0.92, dust: d),
+            // White cloth and paint after 57 years: dulled all over (UV, thermal cycling, the dust
+            // ground into the weave), then the film of dust on top.
+            fabric: R(base: SIMD3(repeating: 0.9), dust: d, clean: 0.88, film: true),
+            webbing: R(base: SIMD3(repeating: 0.86), dust: d, clean: 0.88, film: true),
+            paint: R(base: SIMD3(repeating: 0.92), dust: d, clean: 0.88, film: true),
+            panelBack: R(base: SIMD3(0.46, 0.45, 0.43) * 0.92, dust: d, film: true),
             cable: R(base: SIMD3(0.6, 0.59, 0.57) * 0.9, dust: d),
             rubber: R(base: SIMD3(repeating: 0.92), dust: d),
             chromel: R(base: SIMD3(repeating: 0.6 * 0.9), dust: d, strength: 0.8),

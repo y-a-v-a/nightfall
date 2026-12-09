@@ -18,6 +18,9 @@ struct RockPlacement: Sendable {
     var kind: RockKind
     /// Name of a mapped rock (reference 3.5), nil for the population.
     var name: String?
+    /// A weathered, half-buried boulder (`RockMeshes.boulder`): rounded, lumpy in plan, its top
+    /// under settled dust, instead of a fresh-looking block.
+    var boulder: Bool = false
 
     var radius: Float { 0.5 * max(size.x, size.z) }
     var diameter: Float { max(size.x, size.z) }
@@ -72,20 +75,24 @@ enum RockScatter {
     static func mapped() -> [RockPlacement] {
         var r: [RockPlacement] = []
         func rock(_ name: String, _ x: Float, _ z: Float, _ l: Float, _ h: Float, _ w: Float, yaw: Float, shape: Int,
-                  burial: Float = 0.3, kind: RockKind = .basalt) {
-            r.append(RockPlacement(position: SIMD2(x, z), size: SIMD3(l, h, w), yaw: yaw, shape: shape, burial: burial, kind: kind, name: name))
+                  burial: Float = 0.3, kind: RockKind = .basalt, boulder: Bool = false) {
+            r.append(RockPlacement(position: SIMD2(x, z), size: SIMD3(l, h, w), yaw: yaw, shape: shape, burial: burial, kind: kind, name: name,
+                                   boulder: boulder))
         }
-        func split(_ name: String, _ x: Float, _ z: Float, _ l: Float, _ h: Float, _ w: Float, yaw: Float, gap: Float, shape: Int) {
+        func split(_ name: String, _ x: Float, _ z: Float, _ l: Float, _ h: Float, _ w: Float, yaw: Float, gap: Float, shape: Int,
+                   burial: Float = 0.25, boulder: Bool = false) {
             let dir = SIMD2<Float>(cos(yaw), sin(yaw))
             let half = (l - gap) * 0.5
             let off = dir * (half * 0.5 + gap * 0.5)
             r.append(RockPlacement(position: SIMD2(x, z) - off, size: SIMD3(half, h, w), yaw: yaw + 0.05, shape: shape,
-                                   burial: 0.25, kind: .basalt, name: name + " (west half)"))
+                                   burial: burial, kind: .basalt, name: name + " (west half)", boulder: boulder))
             r.append(RockPlacement(position: SIMD2(x, z) + off, size: SIMD3(half * 0.95, h * 0.95, w), yaw: yaw - 0.08, shape: shape + 1,
-                                   burial: 0.25, kind: .basalt, name: name + " (east half)"))
+                                   burial: burial, kind: .basalt, name: name + " (east half)", boulder: boulder))
         }
-        rock("gt7", 5.3, 2.3, 0.7, 0.4, 0.55, yaw: 0.4, shape: 0)
-        split("gt8", 14.1, 6.4, 2.0, 0.4, 0.7, yaw: 0.3, gap: 0.12, shape: 1)
+        // The two big rocks by the stage are old boulders, half sunk in the soil under a coat of dust
+        // (in the 30 m and LROC views as fresh blocks they read as pale boxes).
+        rock("gt7", 5.3, 2.3, 0.7, 0.4, 0.55, yaw: 0.4, shape: 0, burial: 0.48, boulder: true)
+        split("gt8", 14.1, 6.4, 2.0, 0.4, 0.7, yaw: 0.3, gap: 0.12, shape: 1, burial: 0.48, boulder: true)
         rock("gt9", 5.8, 13.4, 0.7, 0.3, 0.5, yaw: 1.1, shape: 3, kind: .vesicular)
         rock("gt10", 6.9, 14.9, 1.0, 0.4, 0.7, yaw: -0.5, shape: 4)
         split("gt11", -0.4, 25.9, 0.8, 0.35, 0.5, yaw: 0.9, gap: 0.08, shape: 5)

@@ -185,6 +185,14 @@ enum TerrainBuilder {
         /// The instanced blocks seen up close: a little darker than clean stone and dust-coated.
         static let blockTone: Float = 0.85
         static let blockDust: Float = 0.2
+        /// The weathered boulders (`RockPlacement.boulder`): one tone at every distance (the dust on
+        /// top carries the soil's own albedo, the flanks a darkened stone, so the sides turned to the
+        /// low sun stay within ~1.25x of the soil from 30 m up), a strong swelling for a lumpy plan
+        /// outline, and knobs so the close-up is a worn surface, not a smooth pebble.
+        static let boulderTone: Float = 0.46
+        static let boulderLumps: Float = 0.1
+        static let boulderTopDust: Float = 0.95
+        static let boulderKnobs: Float = 0.035
         /// Merged rocks under 0.5 m (they stay at their one mesh out to ~200 m).
         static let smallTone: Float = 0.74
         static let pebbleTone: Float = 0.68
@@ -203,26 +211,37 @@ enum TerrainBuilder {
         let shapes = (0..<RockScatter.shapeCount).map { RockMeshes.shape($0) }
         // Instanced shapes with LODs for the rocks ≥ 0.5 m (and every mapped rock).
         func isInstanced(_ r: RockPlacement) -> Bool { r.name != nil || r.diameter >= 0.5 }
+        func meshKey(_ r: RockPlacement) -> Int { (r.shape * 8 + Int(r.kind.rawValue)) * 2 + (r.boulder ? 1 : 0) }
         var nearest: [Int: Float] = [:]
         for r in rocks where isInstanced(r) {
-            let key = r.shape * 8 + Int(r.kind.rawValue)
+            let key = meshKey(r)
             nearest[key] = min(nearest[key] ?? .greatestFiniteMagnitude, simd_length(r.position))
         }
         var shapeMeshes: [Int: MeshID] = [:]
-        func instancedMesh(_ shape: Int, kind: RockKind) -> MeshID {
-            let key = shape * 8 + Int(kind.rawValue)
+        func instancedMesh(_ r: RockPlacement) -> MeshID {
+            let key = meshKey(r)
             if let m = shapeMeshes[key] { return m }
-            let s = shapes[shape % shapes.count]
+            let shape = r.shape, kind = r.kind
+            let s = r.boulder ? RockMeshes.boulder(shapes[shape % shapes.count]) : shapes[shape % shapes.count]
             let mat = kind == .glass ? materials.glass : (kind == .vesicular ? materials.rockVesicular : materials.rock)
             let top = (nearest[key] ?? 0) > RockLook.farMeshDistance ? 4 : 5
+            let name = "rock.\(shape)\(r.boulder ? ".boulder" : "")"
             func lod(_ k: Int, sub: Int) -> Mesh {
-                RockMeshes.geometry(s, subdivisions: sub, kind: kind, colorScale: Materials.rockColorScale,
-                                    tone: RockLook.lodTone[k - 1], erosion: RockLook.lodErosion[k - 1],
-                                    dust: RockLook.lodDust[k - 1], lumps: RockLook.blockLumps)
-                    .mesh(name: "rock.\(shape).lod\(k)", material: mat)
+                (r.boulder
+                    ? RockMeshes.geometry(s, subdivisions: sub, kind: kind, colorScale: Materials.rockColorScale,
+                                          tone: RockLook.boulderTone, erosion: RockLook.lodErosion[k - 1],
+                                          lumps: RockLook.boulderLumps, topDust: RockLook.boulderTopDust, knobs: RockLook.boulderKnobs)
+                    : RockMeshes.geometry(s, subdivisions: sub, kind: kind, colorScale: Materials.rockColorScale,
+                                          tone: RockLook.lodTone[k - 1], erosion: RockLook.lodErosion[k - 1],
+                                          dust: RockLook.lodDust[k - 1], lumps: RockLook.blockLumps))
+                    .mesh(name: "\(name).lod\(k)", material: mat)
             }
-            var mesh = RockMeshes.geometry(s, subdivisions: top, kind: kind, colorScale: Materials.rockColorScale,
-                                           tone: RockLook.blockTone, dust: RockLook.blockDust, lumps: RockLook.blockLumps).mesh(name: "rock.\(shape).\(kind)", material: mat)
+            var mesh = (r.boulder
+                ? RockMeshes.geometry(s, subdivisions: top, kind: kind, colorScale: Materials.rockColorScale,
+                                      tone: RockLook.boulderTone, lumps: RockLook.boulderLumps, topDust: RockLook.boulderTopDust, knobs: RockLook.boulderKnobs)
+                : RockMeshes.geometry(s, subdivisions: top, kind: kind, colorScale: Materials.rockColorScale,
+                                      tone: RockLook.blockTone, dust: RockLook.blockDust, lumps: RockLook.blockLumps))
+                .mesh(name: "\(name).\(kind)", material: mat)
             mesh.lods = [
                 MeshLOD(mesh: lod(1, sub: top - 1), screenFraction: 0.08),
                 MeshLOD(mesh: lod(2, sub: top - 2), screenFraction: 0.02),
@@ -276,10 +295,12 @@ enum TerrainBuilder {
                 for k in (chunk * 64)..<min(candidates.count, chunk * 64 + 64) {
                     let i = candidates[k], r = rocks[i]
                     let small = !isInstanced(r)
-                    let unit = RockMeshes.geometry(shapes[r.shape % shapes.count], subdivisions: 3, kind: r.kind,
+                    let shape = r.boulder ? RockMeshes.boulder(shapes[r.shape % shapes.count]) : shapes[r.shape % shapes.count]
+                    let unit = RockMeshes.geometry(shape, subdivisions: 3, kind: r.kind,
                                                    colorScale: Materials.rockColorScale,
                                                    erosion: small ? RockLook.smallErosion[r.shape % 3] : 0,
-                                                   lumps: small ? RockLook.smallLumps : RockLook.blockLumps)
+                                                   lumps: small ? RockLook.smallLumps : (r.boulder ? RockLook.boulderLumps : RockLook.blockLumps),
+                                                   knobs: r.boulder ? RockLook.boulderKnobs : 0)
                     base[i] = RockFillet.ring(r, rock: unit, transform: transforms[i], terrain: terrain)
                 }
             }
@@ -294,7 +315,7 @@ enum TerrainBuilder {
                 filletTriangles += f.indices.count / 3
             }
             if isInstanced(r) {
-                let id = instancedMesh(r.shape, kind: r.kind)
+                let id = instancedMesh(r)
                 // Only blocks of a metre or more go into the ray-tracing scene (software ray
                 // tracing pays per TLAS instance); smaller ones are raster and shadow only.
                 let flags: InstanceFlags = r.diameter >= 1.0 ? .default : .rasterOnly
