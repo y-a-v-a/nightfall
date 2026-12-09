@@ -156,14 +156,21 @@ final class SurfaceItemsTests: XCTestCase {
         let r = ItemLayout.cableRadius
         // Never through the soil (nor through the drawn mesh, which stands above the exact
         // surface over prints), and mostly lying on it: it bridges hollows, it does not float.
-        var resting = 0, worst: Float = .infinity
+        // Where neither a loop nor the coil's set lifts it (about half its length), it touches
+        // down: only the spans over hollows stand off, and those by less than a centimetre.
+        var flat = 0, touching = 0, near = 0, worst: Float = .infinity
         for (p, l) in zip(c.ground, c.lift) {
             let under = p.y - r - TVCable.restingGround(SIMD2(p.x, p.z), terrain)
             worst = min(worst, under)
-            if l < 0.003 && under < 0.012 { resting += 1 }
+            guard l < 0.003 else { continue }
+            flat += 1
+            if under < 0.004 { touching += 1 }
+            if under < 0.012 { near += 1 }
         }
         XCTAssertGreaterThan(worst, -0.003, "the cable dips into the ground")
-        XCTAssertGreaterThan(Float(resting) / Float(c.ground.count), 0.6, "the cable should lie on the soil")
+        XCTAssertGreaterThan(Float(flat) / Float(c.ground.count), 0.45, "the cable should mostly lie flat")
+        XCTAssertGreaterThan(Float(touching) / Float(flat), 0.7, "the cable should rest on the soil")
+        XCTAssertGreaterThan(Float(near) / Float(flat), 0.9, "the cable floats over the soil")
         // Spanning a hollow it stays within its bend: no kinks along the ground part.
         for i in stride(from: 2, to: c.ground.count, by: 1) where c.lift[i] < 0.003 && c.lift[i - 2] < 0.003 {
             let a = c.ground[i - 2], b = c.ground[i - 1], d = c.ground[i]
