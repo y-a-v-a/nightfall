@@ -25,7 +25,7 @@ enum LanderCameras {
         var c: [String: Camera] = [:]
         // The ladder leg and the plaque from the west-south-west (the +Z pad is at (−4.14, 0.98)).
         c["lander.ladder"] = around(x: -3.2, z: 0.75, bearing: 248, distance: 5.5, height: 1.5, targetHeight: 1.8)
-        c["lander.plaque"] = TranquilityCameras.aimed(x: -4.35, z: 1.05, height: 1.35, bearing: 76.7, pitch: 5, focal: 70,
+        c["lander.plaque"] = TranquilityCameras.aimed(x: -4.35, z: 1.05, height: 1.52, bearing: 76.7, pitch: -5, focal: 60,
                                                       aperture: 4, shutter: 1.0 / 60, focus: 0.95)
         // Footpad close-ups: the north (+Y) pad down-sun with its probe; the ladder pad.
         c["lander.pad"] = around(x: -0.98, z: -4.14, bearing: 60, distance: 2.2, height: 1.1, targetHeight: 0.1, focal: 35)

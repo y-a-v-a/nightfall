@@ -84,6 +84,13 @@ enum TranquilityCameras {
 
     /// Daylight film: 5,500 K, a slight vignette and a little grain.
     static func look(for name: String) -> CameraLook {
-        CameraLook(whiteBalance: 5500, vignette: 0.15, grain: 0.06)
+        var look = CameraLook(whiteBalance: 5500, vignette: 0.15, grain: 0.06)
+        // The ladder side faces west and is in shadow all morning, lit only by the ground. The crew
+        // opened up for it (f/5.6 and slower, reference 6.1); so do we.
+        if shadowSide.contains(name) { look.exposureCompensation = 2 }
+        return look
     }
+
+    /// Cameras that look at the shadowed west face of the stage.
+    static let shadowSide: Set<String> = ["lander.ladder", "lander.pad.ladder"]
 }
