@@ -33,6 +33,7 @@ enum TranquilityCameras {
         cams.merge(ItemCameras.all) { current, _ in current }
         cams.merge(LanderCameras.all) { a, _ in a }
         cams.merge(VisitorCameras.all) { current, _ in current }
+        cams.merge(TerrainCameras.all) { current, _ in current }
         return cams
     }
 
