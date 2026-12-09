@@ -43,6 +43,9 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 | ![flag.close](flag.close.png) | The cloth close up: the stripes are a ghost of themselves | `flag.close` |
 | ![tv](tv.png) | The TV camera on its stand, at the end of the cable | `tv` |
 | ![jettison](jettison.png) | What was thrown out of the hatch before lift-off: the backpacks, the overshoes, the armrests | `jettison` |
+| ![jettison.sun](jettison.sun.png) | The same pile from its sunlit side | `jettison.sun` |
+| ![overshoes](overshoes.png) | The lunar overshoes, with the sole that made the prints | `overshoes` |
+| ![tools.close](tools.close.png) | The geology tools left by the equipment bay | `tools.close` |
 | ![ground.bootprint](ground.bootprint.png) | One bootprint (after AS11-40-5878) | `ground.bootprint` |
 | ![ground.upsun](ground.upsun.png) | The ground looking into the sun | `ground.upsun` |
 | ![ground.littlewest](ground.littlewest.png) | Little West crater, 60 m east of the stage | `ground.littlewest` |
