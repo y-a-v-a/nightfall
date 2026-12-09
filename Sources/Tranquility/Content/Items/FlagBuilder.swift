@@ -1,0 +1,188 @@
+import DemoKit
+import Foundation
+import Nightfall
+import simd
+
+/// The flag, fallen, and the solar wind staff, still standing (reference 5.1, 5.3, 7).
+///
+/// The flag's state today, the most defensible reading of the reference:
+///   - Aldrin "looked up long enough to see the flag fall over" at lift-off, and LROC
+///     images show no flag shadow (the Apollo 12, 16 and 17 flags do cast one), so it lies
+///     on the ground. A standing stub of the lower section would need the telescoping
+///     joint to have parted; nothing says so, so the whole staff lies as one piece.
+///   - It stood 2.35 m long with ~18 cm in loose soil. The blast pushed it away from the
+///     lander, so it pivoted on its point and levered it out: the staff lies with its steel
+///     point at the lip of its hole and its top 2.35 m to the north-west (bearing 310°).
+///     The red ring painted 18 in from the bottom, buried in 1969, is now in the open.
+///   - The crossbar was hinged at the staff top. As the staff fell, the bar (which pointed
+///     ESE, back towards the lander) swung up and flopped over to one side; it lies on the
+///     soil at right angles to the staff, on its south-west side, still only partly extended
+///     (1.18 m). The cloth lies between bar and staff, its top hem still on the bar.
+///   - The nylon is bleached nearly white after 57 years of unfiltered UV (expert opinion,
+///     nobody has looked), with only a ghost of the stripes and canton, brittle: the fly
+///     edge frayed, a few splits and a small hole. The 1.52 m cloth gathered on the short
+///     bar keeps its ripples near the hem; the bottom fly corner folded back on landing.
+enum FlagBuilder {
+    typealias M = ItemMaterials
+
+    static func build(into cluster: inout ItemCluster, _ m: ItemMaterials, terrain: LunarTerrain, rng: ContentRNG) {
+        var r = rng
+        cluster.add("flag", flag(m, terrain: terrain, rng: &r))
+        cluster.add("swc", solarWindStaff(m, terrain: terrain))
+    }
+
+    // MARK: Flag
+
+    static func flag(_ m: ItemMaterials, terrain: LunarTerrain, rng: inout ContentRNG) -> MeshBatch {
+        var b = MeshBatch()
+        let P = ItemLayout.bearingVector(ItemLayout.flagFallBearing)
+        let C = ItemLayout.bearingVector(ItemLayout.flagCrossbarBearing)
+        let L = ItemLayout.flagStaffLength
+        let bottom2 = ItemLayout.flagBase + P * 0.04
+        let top2 = bottom2 + P * L
+        let staffR: Float = 0.0127
+        let (bottom, top) = IG.restRod(bottom2, top2, radius: staffR, sink: 0.004, terrain)
+        let axis = simd_normalize(top - bottom)
+        func at(_ s: Float) -> SIMD3<Float> { bottom + axis * s }
+
+        // Staff: hardened steel point, lower tube with the red ring, joint collar, upper tube,
+        // the crossbar hinge fitting.
+        b.add(Shapes.lathe([SIMD2(0, 0), SIMD2(0.004, 0.012), SIMD2(0.0105, 0.1), SIMD2(0, 0.1)], segments: 12)
+              .transformed(by: IG.translation(bottom) * simd_float4x4(simd_quatf(from: SIMD3(0, 1, 0), to: axis))), m.brightMetal)
+        b.add(Shapes.cylinder(from: at(0.1), to: at(0.447), radius: staffR, segments: 14, capped: false), m.goldAnodised)
+        b.add(IG.tint(Shapes.cylinder(from: at(0.447), to: at(0.467), radius: staffR + 0.0004, segments: 14, capped: false),
+                      SIMD3(0.36, 0.11, 0.08)), m.paint)   // the red ring, sun-faded
+        b.add(Shapes.cylinder(from: at(0.467), to: at(1.20), radius: staffR, segments: 14, capped: false), m.goldAnodised)
+        b.add(Shapes.cylinder(from: at(1.19), to: at(1.24), radius: staffR + 0.0022, segments: 14), m.aluminium)
+        b.add(Shapes.cylinder(from: at(1.24), to: at(L - 0.035), radius: staffR - 0.0015, segments: 14, capped: false), m.goldAnodised)
+        // Hinge fitting at the top: a block with the crossbar's pivot.
+        let hingeC = at(L - 0.02)
+        b.add(Shapes.chamferedBox(size: SIMD3(0.045, 0.03, 0.034), chamfer: 0.004)
+              .transformed(by: IG.translation(hingeC + SIMD3(0, 0.003, 0)) * IG.basis(heading: ItemLayout.flagFallBearing)), m.aluminium)
+
+        // Crossbar on the soil, south-west of the top, two telescoping tubes and an end cap.
+        let barStart2 = SIMD2(hingeC.x, hingeC.z) + C * 0.02
+        let barEnd2 = barStart2 + C * ItemLayout.flagCrossbarLength
+        let barR: Float = 0.0095
+        let (bs, be) = IG.restRod(barStart2, barEnd2, radius: barR, sink: 0.003, terrain)
+        let bAxis = simd_normalize(be - bs)
+        let barLen = simd_distance(bs, be)
+        b.add(Shapes.cylinder(from: bs, to: bs + bAxis * (barLen * 0.62), radius: barR, segments: 12, capped: false), m.goldAnodised)
+        b.add(Shapes.cylinder(from: bs + bAxis * (barLen * 0.6), to: bs + bAxis * (barLen * 0.63), radius: barR + 0.0015, segments: 12), m.aluminium)
+        b.add(Shapes.cylinder(from: bs + bAxis * (barLen * 0.62), to: be, radius: barR - 0.0018, segments: 12), m.goldAnodised)
+        // The pivot link joining bar and staff.
+        b.add(Shapes.cylinder(from: hingeC + SIMD3(0, 0.004, 0), to: bs + SIMD3(0, 0.002, 0), radius: 0.006, segments: 8), m.aluminium)
+
+        // Cloth.
+        b.add(cloth(top2: SIMD2(hingeC.x, hingeC.z), P: P, C: C, barHeight: barR * 2, terrain: terrain, rng: &rng), m.flagCloth)
+        return b
+    }
+
+    /// The cloth lying on the soil: cloth coordinates s (hoist → fly, 1.52 m) and t (top hem →
+    /// bottom, 0.91 m), mapped onto the ground between the crossbar (along C) and the upper
+    /// staff (back along −P), with gathered ripples near the hem, slow drapes, and the bottom
+    /// fly corner folded back over itself.
+    static func cloth(top2: SIMD2<Float>, P: SIMD2<Float>, C: SIMD2<Float>, barHeight: Float, terrain: LunarTerrain,
+                      rng: inout ContentRNG) -> MeshGeometry {
+        let W: Float = 1.52, H: Float = 0.91
+        let ns = 120, nt = 72
+        let seed = UInt32(truncatingIfNeeded: rng.next())
+        // Fold line for the fly-bottom corner, in cloth coordinates.
+        let f0 = SIMD2<Float>(W - 0.42, H), f1 = SIMD2<Float>(W, H - 0.33)
+        let fd = simd_normalize(f1 - f0)
+        let fn = SIMD2<Float>(fd.y, -fd.x)   // points towards the corner side? checked below
+        let cornerSide: Float = simd_dot(SIMD2(W, H) - f0, fn) > 0 ? 1 : -1
+        let phase = rng.range(0, 6.28)
+
+        var g = MeshGeometry()
+        for j in 0...nt {
+            for i in 0...ns {
+                var s = Float(i) / Float(ns) * W
+                var t = Float(j) / Float(nt) * H
+                var lifted: Float = 0
+                // Corner folded back: mirror across the fold line.
+                let side = simd_dot(SIMD2(s, t) - f0, fn) * cornerSide
+                if side > 0 {
+                    let q = SIMD2(s, t) - fn * cornerSide * (2 * side)
+                    s = q.x; t = q.y
+                    lifted = 0.0035 + 0.012 * min(1, side / 0.06) * max(0, 1 - side / 0.25)
+                }
+                let tn = t / H
+                // Gathering: the hem is held 1.18/1.52 of the cloth's width; lower down it spreads.
+                let k = 0.776 + (0.95 - 0.776) * pow(tn, 0.7)
+                // Irregular folds: the spacing wanders (warped coordinate), each fold slants
+                // its own way and some stand prouder than others.
+                let sw = s + 0.07 * Noise.perlin(s * 2.1, 0.37, seed: seed &+ 8)
+                let arg = 2 * .pi * sw / 0.33 + phase + 1.6 * tn + 2.6 * Noise.perlin(s * 1.4, tn * 1.3, seed: seed &+ 7)
+                let ripple = sin(arg)
+                let strength = max(0.15, 0.7 + 1.1 * Noise.perlin(s * 3.2 + 7, tn * 1.4, seed: seed &+ 9))
+                let amp = (0.026 * pow(max(0, 1 - tn), 1.3)) * strength + 0.006
+                var along = s * k - 0.35 * amp * cos(arg)   // folds fall over sideways
+                var down = t * 0.985 + 0.008 * Noise.perlin(s * 3, t * 3, seed: seed)
+                // Slow drapes over the uneven soil.
+                along += 0.03 * Noise.perlin(s * 1.3 + 3, t * 1.3, seed: seed &+ 1)
+                down += 0.02 * Noise.perlin(s * 1.1, t * 1.1 + 5, seed: seed &+ 2)
+                var h = amp * (0.5 + 0.5 * ripple)
+                h += 0.008 * max(0, Noise.perlin(s * 4, t * 4, seed: seed &+ 3) + 0.2)
+                // The top hem wraps the bar: rises to its top over the first few centimetres.
+                h = max(h, barHeight * max(0, 1 - t / 0.05))
+                // The hoist edge sits just clear of the staff.
+                let hoistGap: Float = 0.016
+                let p2 = top2 + C * (along + hoistGap) - P * down
+                h += lifted
+                let uv = SIMD2(Float(i) / Float(ns), Float(j) / Float(nt))
+                g.vertices.append(Vertex(position: SIMD3(p2.x, h, p2.y), normal: SIMD3(0, 1, 0), uv0: uv))
+            }
+        }
+        let row = UInt32(ns + 1)
+        for j in 0..<UInt32(nt) {
+            for i in 0..<UInt32(ns) {
+                let a = j * row + i, bb = a + 1, c = a + row, d = c + 1
+                g.indices += [a, c, d, a, d, bb]
+            }
+        }
+        // Drape on the terrain (heights above are relative to the soil).
+        for i in g.vertices.indices {
+            var p = g.vertices[i].position
+            p.y += terrain.height(x: p.x, z: p.z) + 0.002
+            g.vertices[i].position = p
+        }
+        IG.recomputeNormals(&g, weld: 1e-6)
+        // Unfolded parts face up; make the winding agree with the normals per triangle.
+        for t in stride(from: 0, to: g.indices.count - 2, by: 3) {
+            let i0 = Int(g.indices[t]), i1 = Int(g.indices[t + 1]), i2 = Int(g.indices[t + 2])
+            let fnrm = simd_cross(g.vertices[i1].position - g.vertices[i0].position, g.vertices[i2].position - g.vertices[i0].position)
+            let vn = g.vertices[i0].normal + g.vertices[i1].normal + g.vertices[i2].normal
+            if simd_dot(fnrm, vn) < 0 { g.indices.swapAt(t + 1, t + 2) }
+        }
+        return g
+    }
+
+    // MARK: Solar wind staff
+
+    /// The bare SWC staff, re-planted upright by Aldrin: a thin telescoping aluminium pole
+    /// 1.5 m above the soil with the empty foil-roller housing across its top (the foil itself
+    /// went home).
+    static func solarWindStaff(_ m: ItemMaterials, terrain: LunarTerrain) -> MeshBatch {
+        var b = MeshBatch()
+        let p = ItemLayout.swc
+        let g = terrain.point(x: p.x, z: p.y)
+        let lean = SIMD3<Float>(0.012, 1, 0.006)   // a whisker off vertical
+        let up = simd_normalize(lean)
+        let base = g - up * 0.08                    // ~15 cm went in; model what is near the surface
+        func at(_ s: Float) -> SIMD3<Float> { g + up * s }
+        b.add(Shapes.cylinder(from: base, to: at(0.78), radius: 0.0095, segments: 12), m.aluminium)
+        b.add(Shapes.cylinder(from: at(0.76), to: at(0.80), radius: 0.0115, segments: 12), m.aluminium)
+        b.add(Shapes.cylinder(from: at(0.80), to: at(1.47), radius: 0.0078, segments: 12), m.aluminium)
+        // Roller housing across the top, axis north–south, from the staff towards the north.
+        let top = at(1.48)
+        let dir = Site.direction(bearing: 0)
+        b.add(Shapes.chamferedBox(size: SIMD3(0.03, 0.04, 0.03), chamfer: 0.004, center: top), m.aluminium)
+        b.add(Shapes.cylinder(from: top - dir * 0.02, to: top + dir * 0.33, radius: 0.013, segments: 14), m.aluminium)
+        b.add(Shapes.cylinder(from: top + dir * 0.33, to: top + dir * 0.345, radius: 0.016, segments: 14), m.black)
+        // The slot the foil ran out of, a dark line along the housing's underside.
+        b.add(Shapes.box(SIMD3(-0.002, -0.0145, 0), SIMD3(0.002, -0.011, 0.31))
+              .transformed(by: IG.translation(top) * IG.basis(heading: 270)), m.black)
+        return b
+    }
+}

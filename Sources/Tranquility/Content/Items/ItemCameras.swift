@@ -1,0 +1,68 @@
+import DemoKit
+import Foundation
+import Nightfall
+import simd
+
+/// Viewpoints on the things the crew left. Positions in the site frame; heights above
+/// the ground there. Several follow the Hasselblad frames of reference 6.2.
+enum ItemCameras {
+    typealias C = TranquilityCameras
+
+    /// A camera `height` above the ground at `eye`, aimed at `target` (x, z) `targetHeight`
+    /// above the ground there.
+    static func look(from eye: SIMD2<Float>, height: Float, at target: SIMD2<Float>, targetHeight: Float = 0,
+                     focal: Float = 35, aperture: Float = 8) -> Camera {
+        let t = LunarTerrain.shared
+        let e = t.point(x: eye.x, z: eye.y) + SIMD3(0, height, 0)
+        let g = t.point(x: target.x, z: target.y) + SIMD3(0, targetHeight, 0)
+        let d = g - e
+        let bearing = atan2(d.x, -d.z) * 180 / .pi
+        let pitch = atan2(d.y, simd_length(SIMD2(d.x, d.z))) * 180 / .pi
+        return C.aimed(x: eye.x, z: eye.y, height: height, bearing: bearing, pitch: pitch, focal: focal,
+                       aperture: aperture, focus: simd_length(d))
+    }
+
+    static var all: [String: Camera] {
+        var cams: [String: Camera] = [:]
+        let L = ItemLayout.self
+        // AS11-40-5949: the PSEP from the south with the LRRR, the lander, the flag and TV beyond.
+        cams["easep"] = C.aimed(x: -1.4, z: 35.3, height: 1.3, bearing: 348, pitch: -4, focal: 30, focus: 7)
+        // The PSEP close up from the south-east, the sun from the right.
+        cams["psep"] = look(from: SIMD2(1.5, 30.9), height: 1.25, at: L.psep, targetHeight: 0.2, focal: 35)
+        // AS11-40-5952: the LRRR 3 m away, looking north-north-east.
+        cams["lrrr"] = look(from: SIMD2(-4.1, 24.5), height: 1.3, at: L.lrrr, targetHeight: 0.18, focal: 45)
+        // Down onto the array's face from the west: the 100 sockets.
+        cams["lrrr-cubes"] = look(from: L.lrrr + SIMD2(-0.75, 0.1), height: 0.95, at: L.lrrr + SIMD2(0, 0.0), targetHeight: 0.24, focal: 50)
+        // The fallen flag from the south, the sun from the right.
+        let flagMid = L.flagBase + L.bearingVector(L.flagFallBearing) * 1.35 + L.bearingVector(L.flagCrossbarBearing) * 0.45
+        cams["flag"] = look(from: flagMid + SIMD2(0.6, 2.9), height: 1.6, at: flagMid, focal: 30)
+        // From behind the TV camera along the cable to the lander.
+        cams["tv-cable"] = look(from: L.tv + L.bearingVector(L.tvBearing + 180) * 0.9 + SIMD2(0.12, 0), height: 1.62,
+                                at: SIMD2(0, 0), targetHeight: 0.6, focal: 28)
+        // The TV camera itself on its tripod, from in front and to the side.
+        cams["tv"] = look(from: L.tv + L.bearingVector(L.tvBearing + 35) * 1.7, height: 1.45, at: L.tv, targetHeight: 1.1, focal: 45)
+        // Cable loops on the soil.
+        cams["cable-loops"] = look(from: SIMD2(-4.4, -5.0), height: 0.95, at: SIMD2(-5.8, -6.3), focal: 30)
+        // The pile thrown out of the hatch, west of the ladder, looking east at the lander.
+        cams["jettison"] = look(from: SIMD2(-11.2, 2.8), height: 1.6, at: SIMD2(-5.8, 1.2), targetHeight: 0.1, focal: 30)
+        // One PLSS close up.
+        let plss = L.item("plss.2").position
+        cams["plss"] = look(from: plss + SIMD2(-0.9, 1.25), height: 0.95, at: plss, targetHeight: 0.12, focal: 40)
+        // The cameras and tools by the MESA.
+        cams["mesa-tools"] = look(from: SIMD2(-6.0, -4.9), height: 1.45, at: SIMD2(-3.7, -2.3), focal: 30)
+        // A foil scrap close up.
+        cams["foil"] = foilCamera()
+        return cams
+    }
+
+    /// The largest amber Kapton scrap within 30 m, seen up-sun from 1 m west of it so its
+    /// facets catch the low sun.
+    static func foilCamera() -> Camera {
+        let scraps = ItemLayout.foilScraps(seed: TranquilityConfig().seed)
+        let near = scraps.filter { simd_length($0.centre) < 30 && $0.kind == .kapton }
+        guard let s = near.max(by: { $0.size < $1.size }) else {
+            return C.aimed(x: -12, z: 3, height: 0.7, bearing: 90, pitch: -40, focal: 40, focus: 1)
+        }
+        return look(from: s.centre + SIMD2(-0.7 - s.size * 1.5, 0.15), height: 0.35 + s.size * 0.9, at: s.centre, focal: 40)
+    }
+}

@@ -1,0 +1,403 @@
+import DemoKit
+import Foundation
+import Nightfall
+import simd
+
+/// One object as built: world-space geometry by material and its name. Objects are
+/// merged into a few cluster meshes for drawing; the list is kept for tests (each
+/// object must sit on the ground, clear of the lander).
+struct ItemPiece {
+    var name: String
+    var batch: MeshBatch
+    /// Exempt from the lander keep-out (the cable's hanging end at the MESA).
+    var touchesLander = false
+    /// Exempt from the on-the-ground check (nothing at present; kept for clarity).
+    var floating = false
+}
+
+/// A group of objects drawn as one mesh (one draw per material).
+struct ItemCluster {
+    var name: String
+    var pieces: [ItemPiece] = []
+
+    init(name: String) { self.name = name }
+
+    mutating func add(_ name: String, _ batch: MeshBatch, touchesLander: Bool = false) {
+        pieces.append(ItemPiece(name: name, batch: batch, touchesLander: touchesLander))
+    }
+
+    var merged: MeshBatch {
+        var b = MeshBatch()
+        for p in pieces { b.add(p.batch) }
+        return b
+    }
+}
+
+/// Geometry helpers for the items: resting things on the terrain, soft-goods wrinkles,
+/// crumpled foil, welded normals.
+enum IG {
+    // MARK: Vertex colour and frames
+
+    static func tint(_ g: MeshGeometry, _ c: SIMD3<Float>) -> MeshGeometry {
+        var out = g
+        out.setColor(SIMD4(c, 1))
+        return out
+    }
+
+    /// Rotation with local +X along compass `heading` (projected perpendicular to `up`),
+    /// +Y along `up`, +Z to the right of +X (heading + 90° on level ground).
+    static func basis(heading: Float, up: SIMD3<Float> = SIMD3(0, 1, 0)) -> simd_float4x4 {
+        let u = simd_normalize(up)
+        var x = Site.direction(bearing: heading)
+        x = simd_normalize(x - u * simd_dot(x, u))
+        let z = simd_cross(x, u)
+        return simd_float4x4(columns: (SIMD4(x, 0), SIMD4(u, 0), SIMD4(z, 0), SIMD4(0, 0, 0, 1)))
+    }
+
+    static func translation(_ t: SIMD3<Float>) -> simd_float4x4 { simd_float4x4(translation: t) }
+
+    static func rotation(_ angle: Float, _ axis: SIMD3<Float>) -> simd_float4x4 {
+        simd_float4x4(simd_quatf(angle: angle, axis: simd_normalize(axis)))
+    }
+
+    static func deg(_ d: Float) -> Float { d * .pi / 180 }
+
+    // MARK: Terrain
+
+    /// The terrain normal averaged over a footprint of radius `r` (a rigid base bridges small bumps).
+    static func groundNormal(_ terrain: LunarTerrain, _ p: SIMD2<Float>, radius r: Float) -> SIMD3<Float> {
+        let r = max(r, 0.05)
+        let dx = terrain.height(x: p.x + r, z: p.y) - terrain.height(x: p.x - r, z: p.y)
+        let dz = terrain.height(x: p.x, z: p.y + r) - terrain.height(x: p.x, z: p.y - r)
+        return simd_normalize(SIMD3(-dx, 2 * r, -dz))
+    }
+
+    /// Frame on the ground at `p`: origin on the surface, +Y along the (footprint-averaged)
+    /// normal blended with vertical by `align` (0 = upright, 1 = follows the slope).
+    static func groundFrame(_ terrain: LunarTerrain, _ p: SIMD2<Float>, heading: Float, align: Float = 1, footprint: Float = 0.3) -> simd_float4x4 {
+        let n = groundNormal(terrain, p, radius: footprint)
+        let up = simd_normalize(simd_mix(SIMD3<Float>(0, 1, 0), n, SIMD3(repeating: align)))
+        return translation(terrain.point(x: p.x, z: p.y)) * basis(heading: heading, up: up)
+    }
+
+    /// Lowest and highest clearance of the geometry above the terrain under each vertex.
+    static func clearance(_ b: MeshBatch, _ terrain: LunarTerrain) -> (min: Float, max: Float) {
+        var lo = Float.infinity, hi = -Float.infinity
+        for g in b.parts.values {
+            for v in g.vertices {
+                let c = v.position.y - terrain.height(x: v.position.x, z: v.position.z)
+                lo = min(lo, c)
+                hi = max(hi, c)
+            }
+        }
+        return (lo, hi)
+    }
+
+    /// Places a local-space batch with `transform`, then moves it vertically so its lowest
+    /// point is `sink` metres into the soil (feet and edges bed in a centimetre or two).
+    static func settle(_ local: MeshBatch, _ transform: simd_float4x4, sink: Float, _ terrain: LunarTerrain) -> MeshBatch {
+        var placed = MeshBatch()
+        placed.add(local, transform: transform)
+        let c = clearance(placed, terrain)
+        guard c.min.isFinite else { return placed }
+        var out = MeshBatch()
+        out.add(placed, transform: translation(SIMD3(0, -c.min - sink, 0)))
+        return out
+    }
+
+    /// The transform `settle` would apply (placement plus the vertical shift).
+    static func settleTransform(_ local: MeshBatch, _ transform: simd_float4x4, sink: Float, _ terrain: LunarTerrain) -> simd_float4x4 {
+        var placed = MeshBatch()
+        placed.add(local, transform: transform)
+        let c = clearance(placed, terrain)
+        guard c.min.isFinite else { return transform }
+        return translation(SIMD3(0, -c.min - sink, 0)) * transform
+    }
+
+    /// A flat strap (webbing) swept along a 3D path: `width` across, `thickness` through,
+    /// lying flat relative to `up` where it can. Smooth normals; uvs in metres.
+    static func strap(_ path: [SIMD3<Float>], width: Float, thickness: Float, up: SIMD3<Float> = SIMD3(0, 1, 0)) -> MeshGeometry {
+        var g = MeshGeometry()
+        guard path.count >= 2 else { return g }
+        var length: Float = 0
+        var lastSide = SIMD3<Float>(1, 0, 0)
+        for i in path.indices {
+            let a = path[max(0, i - 1)], b = path[min(path.count - 1, i + 1)]
+            let t = simd_normalize(b - a)
+            if i > 0 { length += simd_distance(path[i], path[i - 1]) }
+            var side = simd_cross(up, t)
+            side = simd_length_squared(side) > 1e-6 ? simd_normalize(side) : lastSide
+            if simd_dot(side, lastSide) < 0 && i > 0 { side = -side }
+            lastSide = side
+            let n = simd_cross(t, side)
+            let hw = width / 2, ht = thickness / 2
+            // Four corners: +n side then −n side; each with its face normal.
+            let corners: [(SIMD3<Float>, SIMD3<Float>, Float)] = [
+                (path[i] + side * hw + n * ht, n, 0), (path[i] - side * hw + n * ht, n, width),
+                (path[i] - side * hw - n * ht, -n, 0), (path[i] + side * hw - n * ht, -n, width),
+                (path[i] + side * hw + n * ht, side, 0), (path[i] + side * hw - n * ht, side, thickness),
+                (path[i] - side * hw + n * ht, -side, 0), (path[i] - side * hw - n * ht, -side, thickness),
+            ]
+            for (p, nn, u) in corners {
+                g.vertices.append(Vertex(position: p, normal: nn, tangent: SIMD4(t, 1), uv0: SIMD2(u, length)))
+            }
+        }
+        for i in 0..<UInt32(path.count - 1) {
+            let a = i * 8, b = (i + 1) * 8
+            for (p, q) in [(UInt32(0), UInt32(1)), (2, 3), (4, 5), (6, 7)] {
+                let v0 = a + p, v1 = a + q, v2 = b + q, v3 = b + p
+                let pa = g.vertices[Int(v0)].position, pb = g.vertices[Int(v1)].position, pc = g.vertices[Int(v2)].position
+                let fn = simd_cross(pb - pa, pc - pa)
+                if simd_dot(fn, g.vertices[Int(v0)].normal) >= 0 { g.indices += [v0, v1, v2, v0, v2, v3] } else { g.indices += [v0, v2, v1, v0, v3, v2] }
+            }
+        }
+        return g
+    }
+
+    /// A path lying on the terrain: plan points to world points `lift` above the soil.
+    static func onGround(_ plan: [SIMD2<Float>], lift: Float, _ terrain: LunarTerrain) -> [SIMD3<Float>] {
+        plan.map { SIMD3($0.x, terrain.height(x: $0.x, z: $0.y) + lift, $0.y) }
+    }
+
+    /// A smooth wandering plan path of `length` from `start` along `heading`, curving by
+    /// seeded noise (`bend` radians per metre at most).
+    static func wander(from start: SIMD2<Float>, heading: Float, length: Float, step: Float = 0.02, bend: Float, seed: UInt32) -> [SIMD2<Float>] {
+        var pts = [start]
+        var a = IG.deg(heading)
+        var s: Float = 0
+        while s < length {
+            a += bend * step * Noise.perlin(s * 1.7, Float(seed % 101) * 0.37, seed: seed) * 2
+            pts.append(pts.last! + SIMD2(sin(a), -cos(a)) * step)
+            s += step
+        }
+        return pts
+    }
+
+    /// A rigid straight rod lying on the terrain from `a` to `b` (plan): it rests on the two
+    /// highest points of the ground profile that straddle its middle (the upper convex hull),
+    /// its axis `radius − sink` above them. Returns the 3D ends of the axis.
+    static func restRod(_ a: SIMD2<Float>, _ b: SIMD2<Float>, radius: Float, sink: Float, _ terrain: LunarTerrain) -> (SIMD3<Float>, SIMD3<Float>) {
+        let n = 40
+        let len = simd_distance(a, b)
+        var pts: [SIMD2<Float>] = []   // (s, h)
+        for i in 0...n {
+            let t = Float(i) / Float(n)
+            let p = a + (b - a) * t
+            pts.append(SIMD2(t * len, terrain.height(x: p.x, z: p.y)))
+        }
+        // Upper hull (monotone chain).
+        var hull: [SIMD2<Float>] = []
+        for p in pts {
+            while hull.count >= 2 {
+                let o = hull[hull.count - 2], q = hull[hull.count - 1]
+                if (q.x - o.x) * (p.y - o.y) - (q.y - o.y) * (p.x - o.x) >= 0 { hull.removeLast() } else { break }
+            }
+            hull.append(p)
+        }
+        // The hull edge under the middle carries the rod (centre of mass at len/2).
+        var h0 = hull.first!, h1 = hull.last!
+        for k in 1..<hull.count where hull[k - 1].x <= len / 2 && hull[k].x >= len / 2 {
+            h0 = hull[k - 1]; h1 = hull[k]
+        }
+        let slope = (h1.x - h0.x) > 1e-5 ? (h1.y - h0.y) / (h1.x - h0.x) : 0
+        // The rod is a line; extend that hull edge across the full length. Make sure no
+        // ground point pokes above it (the hull guarantees it for the edge's span only).
+        var lift: Float = 0
+        for p in pts { lift = max(lift, p.y - (h0.y + slope * (p.x - h0.x))) }
+        let ya = h0.y + slope * (0 - h0.x) + lift + radius - sink
+        let yb = h0.y + slope * (len - h0.x) + lift + radius - sink
+        return (SIMD3(a.x, ya, a.y), SIMD3(b.x, yb, b.y))
+    }
+
+    // MARK: Normals and deformation
+
+    /// Smooth normals averaged over every vertex sharing a position (welds the separate
+    /// face grids of `Soft.box`), then tangents.
+    static func recomputeNormals(_ g: inout MeshGeometry, weld: Float = 1e-4) {
+        func key(_ p: SIMD3<Float>) -> SIMD3<Int32> { SIMD3<Int32>((p / weld).rounded(.toNearestOrEven)) }
+        var acc: [SIMD3<Int32>: SIMD3<Float>] = [:]
+        for t in stride(from: 0, to: g.indices.count - 2, by: 3) {
+            let i0 = Int(g.indices[t]), i1 = Int(g.indices[t + 1]), i2 = Int(g.indices[t + 2])
+            let p0 = g.vertices[i0].position, p1 = g.vertices[i1].position, p2 = g.vertices[i2].position
+            let fn = simd_cross(p1 - p0, p2 - p0)   // area weighted
+            for i in [i0, i1, i2] { acc[key(g.vertices[i].position), default: .zero] += fn }
+        }
+        for i in g.vertices.indices {
+            let n = acc[key(g.vertices[i].position)] ?? g.vertices[i].normal
+            if simd_length_squared(n) > 1e-20 { g.vertices[i].normal = simd_normalize(n) }
+        }
+        g.generateTangents()
+    }
+
+    /// Fabric wrinkles: random crease planes through the object; each vertex moves along its
+    /// normal by a sharp valley (or ridge) profile of its distance to each plane, fading
+    /// towards the edges of the crease. `amount` is the crease depth in metres.
+    static func wrinkle(_ g: inout MeshGeometry, rng: inout ContentRNG, count: Int, amount: Float, width: Float,
+                        centre: SIMD3<Float>, extent: SIMD3<Float>) {
+        struct Crease { var p: SIMD3<Float>; var n: SIMD3<Float>; var a: Float; var w: Float; var along: SIMD3<Float>; var len: Float }
+        var creases: [Crease] = []
+        for _ in 0..<count {
+            let p = centre + SIMD3(rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 1)) * extent * 0.8
+            let n = simd_normalize(SIMD3(rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 1)) + SIMD3(0.001, 0, 0))
+            let along = simd_normalize(simd_cross(n, SIMD3(rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 1)) + SIMD3(0, 0.001, 0)))
+            creases.append(Crease(p: p, n: n, a: amount * rng.range(0.4, 1) * (rng.chance(0.75) ? -1 : 1),
+                                  w: width * rng.range(0.6, 1.4), along: along, len: simd_length(extent) * rng.range(0.4, 0.9)))
+        }
+        for i in g.vertices.indices {
+            let v = g.vertices[i]
+            var d: Float = 0
+            for c in creases {
+                let s = simd_dot(v.position - c.p, c.n)
+                let t = simd_dot(v.position - c.p, c.along) / c.len
+                guard abs(t) < 1 else { continue }
+                let fade = (1 - t * t)
+                d += c.a * exp(-(s * s) / (c.w * c.w)) * fade * fade
+            }
+            g.vertices[i].position += v.normal * d
+        }
+        recomputeNormals(&g)
+    }
+
+    /// Lumpy stuffing: low-frequency noise displacement along the normals.
+    static func lumpy(_ g: inout MeshGeometry, seed: UInt32, amount: Float, scale: Float) {
+        for i in g.vertices.indices {
+            let p = g.vertices[i].position
+            let n = Noise.perlin(p.x * scale + p.y * 0.7 * scale, p.z * scale - p.y * 0.4 * scale, seed: seed)
+                + 0.5 * Noise.perlin(p.y * scale * 2.1, p.x * scale * 2.1 + p.z, seed: seed &+ 7)
+            g.vertices[i].position += g.vertices[i].normal * (n * amount)
+        }
+        recomputeNormals(&g)
+    }
+
+    /// Scales uvs (fabric textures are authored for `ItemTextures.fabricUVScale`).
+    static func scaleUV(_ g: MeshGeometry, _ s: Float) -> MeshGeometry {
+        var out = g
+        for i in out.vertices.indices { out.vertices[i].uv0 *= s }
+        return out
+    }
+
+    // MARK: Crumpled foil
+
+    /// A crumpled sheet roughly `size` across in local XZ, relief in +Y (y ≥ 0), with torn
+    /// edges. Built by folding a flat grid along random lines, wrinkling it and squashing it
+    /// flat as it would land. Returns the top surface; `underside` makes the matching back face.
+    static func crumpledSheet(size: Float, aspect: Float, folds: Int, relief: Float, seed: UInt64, res: Int = 14, faceted: Bool = true) -> MeshGeometry {
+        var rng = ContentRNG(seed: seed)
+        let w = size, d = size * aspect
+        var g = MeshGeometry()
+        // Flat grid with a torn outline: each vertex pulled towards the centre by edge noise.
+        for j in 0...res {
+            for i in 0...res {
+                let u = Float(i) / Float(res) - 0.5, v = Float(j) / Float(res) - 0.5
+                var p = SIMD3<Float>(u * w, 0, v * d)
+                let ang = atan2(v, u)
+                let edge = max(abs(u), abs(v)) * 2   // 0 centre → 1 edge
+                let tear = 0.22 * Noise.perlin(cos(ang) * 2.3 + Float(seed % 97), sin(ang) * 2.3, seed: UInt32(truncatingIfNeeded: seed))
+                    + 0.1 * Noise.perlin(ang * 5, Float(seed % 31), seed: UInt32(truncatingIfNeeded: seed >> 8))
+                p.x *= 1 + tear * edge * edge
+                p.z *= 1 + tear * edge * edge
+                // Jitter interior vertices so the facets do not read as a regular grid.
+                if i > 0 && i < res && j > 0 && j < res {
+                    p.x += rng.range(-0.3, 0.3) * w / Float(res)
+                    p.z += rng.range(-0.3, 0.3) * d / Float(res)
+                }
+                g.vertices.append(Vertex(position: p, normal: SIMD3(0, 1, 0), uv0: SIMD2(p.x, -p.z) / 0.3))
+            }
+        }
+        let row = UInt32(res + 1)
+        for j in 0..<UInt32(res) {
+            for i in 0..<UInt32(res) {
+                let a = j * row + i, b = a + 1, c = a + row, e = c + 1
+                g.indices += [a, c, e, a, e, b]
+            }
+        }
+        // Creases: straight ridges and valleys across the sheet (tent profiles along random
+        // lines), as crumpled and re-flattened foil shows; a few big ones, many small ones.
+        struct Crease { var c: SIMD2<Float>; var n: SIMD2<Float>; var a: Float; var w: Float; var len: Float; var along: SIMD2<Float> }
+        var creases: [Crease] = []
+        for k in 0..<(folds * 3) {
+            let big = k < folds
+            let ang = rng.range(0, .pi)
+            let along = SIMD2<Float>(cos(ang), sin(ang))
+            creases.append(Crease(c: SIMD2(rng.range(-0.45, 0.45) * w, rng.range(-0.45, 0.45) * d), n: SIMD2(-along.y, along.x),
+                                  a: relief * (big ? rng.range(0.25, 0.5) : rng.range(0.06, 0.2)) * (rng.chance(0.6) ? 1 : -1),
+                                  w: size * (big ? rng.range(0.12, 0.3) : rng.range(0.03, 0.09)),
+                                  len: size * (big ? rng.range(0.6, 1.2) : rng.range(0.2, 0.5)), along: along))
+        }
+        let s1 = UInt32(truncatingIfNeeded: seed &* 31)
+        var heights = [Float](repeating: 0, count: g.vertices.count)
+        for i in g.vertices.indices {
+            let p = SIMD2(g.vertices[i].position.x, g.vertices[i].position.z)
+            var hgt: Float = 0
+            for c in creases {
+                let dd = abs(simd_dot(p - c.c, c.n))
+                let t = abs(simd_dot(p - c.c, c.along)) / c.len
+                guard dd < c.w && t < 1 else { continue }
+                hgt += c.a * (1 - dd / c.w) * (1 - t * t)
+            }
+            // Fine crinkle.
+            let u = p.x / size, v = p.y / size
+            hgt += relief * 0.05 * (1 - abs(Noise.perlin(u * 7, v * 7, seed: s1) * 1.4))
+            // Loose edges curl up a little.
+            let r = simd_length(SIMD2(p.x / (w * 0.5), p.y / (d * 0.5)))
+            hgt += relief * 0.35 * max(0, r - 0.75) * (0.5 + 0.5 * Noise.perlin(atan2(p.y, p.x) * 2, 1.7, seed: s1 &+ 5))
+            heights[i] = hgt
+        }
+        // Rest it on the soil: the lowest point touches, nothing below.
+        let lo = heights.min() ?? 0
+        for i in g.vertices.indices { g.vertices[i].position.y = heights[i] - lo }
+        recomputeNormals(&g)
+        Shapes.fixWindingUp(&g)
+        return faceted ? facet(g) : g
+    }
+
+    /// Unshares vertices so every triangle is flat shaded (crumpled foil: sharp facets that
+    /// each catch the sun or the black sky).
+    static func facet(_ g: MeshGeometry) -> MeshGeometry {
+        var out = MeshGeometry()
+        out.vertices.reserveCapacity(g.indices.count)
+        for t in stride(from: 0, to: g.indices.count - 2, by: 3) {
+            let v0 = g.vertices[Int(g.indices[t])], v1 = g.vertices[Int(g.indices[t + 1])], v2 = g.vertices[Int(g.indices[t + 2])]
+            var n = simd_cross(v1.position - v0.position, v2.position - v0.position)
+            guard simd_length_squared(n) > 1e-16 else { continue }
+            n = simd_normalize(n)
+            // Blend a little of the smooth normal back so facets do not alias at a distance.
+            let base = UInt32(out.vertices.count)
+            for var v in [v0, v1, v2] {
+                v.normal = simd_normalize(n * 0.75 + v.normal * 0.25)
+                out.vertices.append(v)
+            }
+            out.indices += [base, base + 1, base + 2]
+        }
+        out.generateTangents()
+        return out
+    }
+
+    /// The back face of a sheet: offset `thickness` along −normal, reversed winding.
+    static func underside(_ g: MeshGeometry, thickness: Float) -> MeshGeometry {
+        var b = g
+        for i in b.vertices.indices {
+            b.vertices[i].position -= b.vertices[i].normal * thickness
+            b.vertices[i].normal = -b.vertices[i].normal
+            b.vertices[i].tangent.w = -b.vertices[i].tangent.w
+        }
+        for t in stride(from: 0, to: b.indices.count - 2, by: 3) { b.indices.swapAt(t + 1, t + 2) }
+        return b
+    }
+
+    /// Drapes local geometry on the terrain: world y = terrain(x, z) + local y + `lift`,
+    /// after transforming x/z by `transform` (which should have no tilt).
+    static func drape(_ g: MeshGeometry, _ transform: simd_float4x4, lift: Float, _ terrain: LunarTerrain, faceted: Bool = true) -> MeshGeometry {
+        var out = g.transformed(by: transform)
+        let base = transform.columns.3.y
+        for i in out.vertices.indices {
+            var p = out.vertices[i].position
+            p.y = terrain.height(x: p.x, z: p.z) + (p.y - base) + lift
+            out.vertices[i].position = p
+        }
+        // The slope tilts the normals: recompute from the draped shape (flat facets for foil).
+        if faceted { return facet(out) }
+        recomputeNormals(&out, weld: 1e-5)
+        return out
+    }
+}
