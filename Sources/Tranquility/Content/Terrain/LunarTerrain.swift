@@ -129,7 +129,12 @@ struct LunarTerrain: Sendable {
 
     // MARK: Composition
 
-    func sample(_ p: SIMD2<Float>, footprint fp: Float, prints: Bool = true, fillets useFillets: Bool = true) -> Sample {
+    func sample(_ p: SIMD2<Float>, footprint fp: Float, prints: Bool = true, fillets useFillets: Bool = true,
+                curvature: Bool = true) -> Sample {
+        // Under the TV cable the ground is scuffed smooth below ~8 cm (prints dragged over,
+        // clods crushed), and the stiff cable bridges what is left.
+        let band = fp < 0.08 ? features.cableBand(p) : 0
+        let fp = fp + (0.08 - fp) * band
         let d2 = simd_length_squared(p)
         let d = sqrt(d2)
         var h = base(p, d: d, footprint: fp)
@@ -160,12 +165,13 @@ struct LunarTerrain: Sendable {
         h += features.height(p, footprint: fp)
         var inside: Float = 0
         if prints {
-            let e = printField.evaluate(p, footprint: fp)
-            h += e.height
+            // In the cable's band the dragged loops half erased the prints.
+            let e = printField.evaluate(p, footprint: fp + (0.14 - fp) * band)
+            h += e.height * (1 - 0.5 * band)
             inside = e.inside
         }
         if useFillets { h += fillets.height(p, footprint: fp) }
-        h -= d2 / (2 * Site.moonRadius)
+        if curvature { h -= d2 / (2 * Site.moonRadius) }
         return Sample(height: h, fresh: fresh, printInside: inside)
     }
 
@@ -262,7 +268,8 @@ struct LunarTerrain: Sendable {
             // West Crater: sharp-rimmed, blocky, 30 m deep, ejecta 250 m beyond the crest.
             crater("West Crater", 527, 126, 175, depth: 30, rim: 6, crest: 0.05, reach: 3.6, fresh: 1.0, floor: 0.28, wall: 1.7),
             // The shallow depression south of the PSEP.
-            crater("south depression", 0, 80, 100, depth: 1.5, rim: 0, crest: 1.5, reach: 1.3, fresh: 0),
+            // (Its gentle north slope begins beyond the PSEP, which stands on level ground.)
+            crater("south depression", 0, 98, 100, depth: 1.5, rim: 0, crest: 1.5, reach: 1.25, fresh: 0),
             // The large, very subdued crater NW of the LM (the TV stands off its north rim).
             crater("subdued NW", -20, -10, 15, depth: 0.4, rim: 0.05, crest: 1.2, reach: 1.5, fresh: 0.05),
             // Little West: steep-walled but shallow, raised rim, flat floor at the base of the regolith.
@@ -302,6 +309,8 @@ struct LunarTerrain: Sendable {
             (SIMD2(-3.5, -0.8), 1.0), (SIMD2(4.0, -0.6), 0.4),
         ]
         for (c, r) in objects { d.append(.init(centre: c, radius: r, minDiameter: 0.6)) }
+        // Under the items' own footprints not even a small crater: they stand level.
+        for f in ItemLayout.footprints { d.append(.init(centre: f.centre, radius: f.radius + 0.25, minDiameter: 0.15)) }
         return d
     }
 }

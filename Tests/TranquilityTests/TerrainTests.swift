@@ -1,0 +1,394 @@
+import DemoKit
+import Nightfall
+import simd
+@testable import Tranquility
+import XCTest
+
+/// The ground of Tranquility Base: height model, craters, prints, site map, rocks, mesh.
+final class TerrainTests: XCTestCase {
+    private let terrain = LunarTerrain.shared
+    private var layout: TerrainLayout { terrain.layout }
+
+    // MARK: Height model
+
+    /// The local surface rises ~4.4° to the west (−x) within 8 m of the lander.
+    func testLocalSlopeRisesWest() {
+        // Least-squares plane through smoothed heights (no prints) on a grid within 8 m.
+        var sxx: Float = 0, sxz: Float = 0, szz: Float = 0, sxh: Float = 0, szh: Float = 0, sh: Float = 0, n: Float = 0
+        var pts: [(Float, Float, Float)] = []
+        for i in -8...8 {
+            for j in -8...8 {
+                let x = Float(i), z = Float(j)
+                guard x * x + z * z <= 64 else { continue }
+                pts.append((x, z, terrain.bedHeight(x: x, z: z, footprint: 0.6)))
+            }
+        }
+        for (x, z, h) in pts { sh += h; n += 1; _ = (x, z) }
+        let mh = sh / n
+        for (x, z, h) in pts {
+            sxx += x * x; sxz += x * z; szz += z * z; sxh += x * (h - mh); szh += z * (h - mh)
+        }
+        let det = sxx * szz - sxz * sxz
+        let gx = (sxh * szz - szh * sxz) / det
+        let gz = (szh * sxx - sxh * sxz) / det
+        let degrees = atan(-gx) * 180 / .pi
+        XCTAssertEqual(degrees, 4.4, accuracy: 1.2, "slope towards the west")
+        XCTAssertLessThan(abs(gz), 0.04, "little north-south tilt")
+    }
+
+    /// Little West: ~33 m across and ~4 m deep with a flat floor; Double Crater: two ~12-14 m components ~1 m deep.
+    func testMappedCraters() throws {
+        func crater(_ name: String) throws -> MappedCrater {
+            try XCTUnwrap(terrain.mappedCraters.first { $0.name == name }, name)
+        }
+        // Rim to floor: the mean over directions of the highest point near the rim, minus the lowest floor point.
+        func relief(_ c: MappedCrater) -> (depth: Float, floorFlat: Float) {
+            var rims: [Float] = []
+            for k in 0..<16 {
+                let a = Float(k) / 16 * 2 * .pi
+                var rim = -Float.greatestFiniteMagnitude
+                for s in stride(from: Float(0.8), through: 1.2, by: 0.05) {
+                    let p = c.centre + SIMD2(cos(a), sin(a)) * c.radii * s
+                    rim = max(rim, terrain.bedHeight(x: p.x, z: p.y, footprint: 0.5))
+                }
+                rims.append(rim)
+            }
+            var inner: [Float] = []
+            for k in 0..<8 {
+                let a = Float(k) / 8 * 2 * .pi
+                for s: Float in [0, 0.1, 0.2] {
+                    let p = c.centre + SIMD2(cos(a), sin(a)) * c.radii * s
+                    inner.append(terrain.bedHeight(x: p.x, z: p.y, footprint: 0.5))
+                }
+            }
+            let rim = rims.reduce(0, +) / Float(rims.count)
+            return (rim - inner.min()!, inner.max()! - inner.min()!)
+        }
+        let lw = try crater("Little West")
+        XCTAssertEqual(lw.diameter, 35, accuracy: 4, "Little West diameter")
+        XCTAssertEqual(simd_distance(lw.centre, SIMD2(68, -2)), 0, accuracy: 4)
+        let lwRelief = relief(lw)
+        XCTAssertEqual(lwRelief.depth, 4.6, accuracy: 1.3, "Little West rim to floor")
+        XCTAssertLessThan(lwRelief.floorFlat, 0.8, "Little West has a flat floor")
+
+        let doubles = terrain.mappedCraters.filter { $0.name.hasPrefix("Double") && $0.diameter > 8 }
+        XCTAssertEqual(doubles.count, 2, "Double Crater's two components")
+        for d in doubles {
+            XCTAssertEqual(d.diameter, 13, accuracy: 2, d.name)
+            XCTAssertEqual(relief(d).depth, 1.1, accuracy: 0.6, "\(d.name) depth")
+        }
+        // Overlapping: the components' rims cross.
+        let gap = simd_distance(doubles[0].centre, doubles[1].centre)
+        XCTAssertLessThan(gap, 0.5 * (doubles[0].diameter + doubles[1].diameter))
+    }
+
+    /// The seeded population follows N(>D) ≈ 0.034 D⁻² per m² in a 300 m tile, within a factor of two.
+    func testCraterSizeFrequency() {
+        let lo = SIMD2<Float>(400, -700), hi = lo + SIMD2(300, 300)
+        let craters = terrain.population.craters(in: lo, hi, minOctave: 4)
+        for d: Float in [1.5, 3, 6, 12] {
+            let observed = Float(craters.filter { 2 * $0.radius >= d }.count)
+            let expected = CraterPopulation.coefficient / (d * d) * 300 * 300
+            XCTAssertGreaterThan(observed, expected * 0.5, "N(>\(d) m)")
+            XCTAssertLessThan(observed, expected * 2.0, "N(>\(d) m)")
+        }
+        // A range of sizes and states, not one-size dimples.
+        let sizes = craters.map { 2 * $0.radius }
+        XCTAssertGreaterThan(sizes.max()! / sizes.min()!, 20)
+        let fresh = craters.filter { $0.freshness > 0.7 }.count
+        XCTAssertGreaterThan(fresh, 0)
+        XCTAssertLessThan(Float(fresh) / Float(craters.count), 0.25)
+    }
+
+    /// The drop below the tangent plane: d²/2R, 0.29 m at 1 km and 1.66 m at 2.4 km.
+    func testCurvatureDrop() {
+        for (d, expected) in [(Float(1000), Float(0.288)), (2400, 1.658)] {
+            let p = SIMD2<Float>(d * 0.6, -d * 0.8)
+            let flat = terrain.sample(p, footprint: 1, curvature: false).height
+            let curved = terrain.sample(p, footprint: 1).height
+            XCTAssertEqual(flat - curved, expected, accuracy: 0.01, "at \(d) m")
+            XCTAssertEqual(Site.curvatureDrop(distance: d), expected, accuracy: 0.01)
+        }
+    }
+
+    /// Height is continuous (no steps) except at print walls.
+    func testHeightContinuity() {
+        var rng = SplitMix(seed: 7)
+        var worst: Float = 0
+        for _ in 0..<4000 {
+            let p = SIMD2(rng.unit() * 400 - 200, rng.unit() * 400 - 200)
+            let e: Float = 0.002
+            let a = terrain.sample(p, footprint: 0.01, prints: false).height
+            let b = terrain.sample(p + SIMD2(e, 0), footprint: 0.01, prints: false).height
+            worst = max(worst, abs(a - b) / e)
+        }
+        XCTAssertLessThan(worst, 4, "steepest gradient over 2 mm without prints (a step would be ~1000)")
+        // Along a line through the core, at mesh footprint, no jumps larger than a print wall.
+        var prev = terrain.height(x: -30, z: 3)
+        var jumps = 0
+        for i in 1...6000 {
+            let x = -30 + Float(i) * 0.01
+            let h = terrain.height(x: x, z: 3)
+            if abs(h - prev) > 0.035 { jumps += 1 }
+            prev = h
+        }
+        XCTAssertEqual(jumps, 0)
+    }
+
+    /// No random crater of 0.6 m or more reaches a footpad's circle.
+    func testPadsFreeOfLargeCraters() {
+        for pad in LunarTerrain.footpads {
+            let craters = terrain.population.craters(in: pad - 30, pad + 30)
+            for c in craters where 2 * c.radius >= 0.6 {
+                XCTAssertGreaterThan(simd_distance(c.centre, pad), SiteFeatures.padRadius + c.radius,
+                                     "crater of \(2 * c.radius) m under the pad at \(pad)")
+            }
+        }
+    }
+
+    // MARK: Prints and tracks
+
+    /// 33 × 15 cm prints with ~11 ribs, 0.3-3 cm deep and near-vertical walls.
+    func testBootprintDimensions() throws {
+        let path = try XCTUnwrap(layout.path(named: "bootprint photographs"))
+        let print = try XCTUnwrap(layout.prints(of: path).first { simd_distance($0.centre, Traverses.famousPrint) < 0.01 })
+        let fwd = SIMD2<Float>(cos(print.heading), sin(print.heading))
+        let side = SIMD2<Float>(-fwd.y, fwd.x)
+        func extent(_ dir: SIMD2<Float>) -> Float {
+            var inside: [Float] = []
+            for i in -300...300 {
+                let t = Float(i) * 0.001
+                if print.evaluate(print.centre + dir * t, footprint: 0.001).inside > 0.5 { inside.append(t) }
+            }
+            return inside.max()! - inside.min()!
+        }
+        XCTAssertEqual(extent(fwd), Bootprint.length, accuracy: 0.03, "length")
+        XCTAssertEqual(extent(side), Bootprint.width, accuracy: 0.025, "width")
+
+        // Ribs: count upward crossings of the tread's mid level along the centre line, inside the margin.
+        var profile: [Float] = []
+        for i in -150...150 {
+            profile.append(print.evaluate(print.centre + fwd * (Float(i) * 0.001), footprint: 0.001).cut)
+        }
+        let core = Array(profile[30...270])
+        let mid = (core.min()! + core.max()!) * 0.5
+        var crests = 0
+        for i in 1..<core.count where core[i - 1] < mid && core[i] >= mid { crests += 1 }
+        XCTAssertTrue((9...13).contains(crests), "\(crests) ribs")
+
+        let depth = -profile.min()!
+        XCTAssertGreaterThan(depth, 0.003)
+        XCTAssertLessThan(depth, 0.03)
+        // The wall: most of the depth within 1.5 cm across the edge.
+        var steepest: Float = 0
+        for i in 0..<240 {
+            let t = Float(i) * 0.0005
+            let a = print.evaluate(print.centre + side * t, footprint: 0.001).cut
+            let b = print.evaluate(print.centre + side * (t + 0.003), footprint: 0.001).cut
+            steepest = max(steepest, abs(b - a) / 0.003)
+        }
+        XCTAssertGreaterThan(steepest, 1.2, "walls steeper than ~50°")
+
+        // Every print's depth within 0.3-3 cm.
+        for p in layout.prints {
+            XCTAssertGreaterThanOrEqual(p.depth, 0.003)
+            XCTAssertLessThanOrEqual(p.depth, 0.03)
+        }
+    }
+
+    /// Walking steps of 0.39 ± 0.08 m alternate feet; the lope's strides are about a metre.
+    func testGait() throws {
+        var steps: [Float] = []
+        var alternating = 0, pairs = 0
+        for path in layout.paths where path.gait == .walk && path.name.hasPrefix("core") {
+            let ps = Array(layout.prints(of: path))
+            guard ps.count > 4 else { continue }
+            for k in 1..<ps.count {
+                steps.append(simd_distance(ps[k].centre, ps[k - 1].centre))
+                pairs += 1
+                if ps[k].foot != ps[k - 1].foot { alternating += 1 }
+            }
+        }
+        XCTAssertGreaterThan(steps.count, 200)
+        let sorted = steps.sorted()
+        let median = sorted[sorted.count / 2]
+        XCTAssertEqual(median, 0.39, accuracy: 0.1, "median step")
+        XCTAssertGreaterThan(Float(alternating) / Float(pairs), 0.8, "left and right boots alternate")
+
+        let run = try XCTUnwrap(layout.path(named: "run to Little West"))
+        let ps = Array(layout.prints(of: run))
+        var strides: [Float] = []
+        for k in 1..<ps.count { strides.append(simd_distance(ps[k].centre, ps[k - 1].centre)) }
+        let runMedian = strides.sorted()[strides.count / 2]
+        XCTAssertGreaterThan(runMedian, 0.6, "loping strides")
+        XCTAssertLessThan(runMedian, 1.4)
+        let feet = Set(layout.prints.map(\.foot))
+        XCTAssertEqual(feet.count, 2)
+    }
+
+    /// The run is a single line out to Little West's WSW rim and back.
+    func testRunReachesLittleWest() throws {
+        let lw = try XCTUnwrap(terrain.mappedCraters.first { $0.name == "Little West" })
+        let out = Array(layout.prints(of: try XCTUnwrap(layout.path(named: "run to Little West"))))
+        let back = Array(layout.prints(of: try XCTUnwrap(layout.path(named: "run back"))))
+        let far = try XCTUnwrap(out.max { $0.centre.x < $1.centre.x })
+        XCTAssertEqual(lw.normalisedDistance(far.centre), 1.05, accuracy: 0.2, "the run ends at the rim")
+        XCTAssertGreaterThan(far.centre.x, 50)
+        let farBack = try XCTUnwrap(back.max { $0.centre.x < $1.centre.x })
+        XCTAssertLessThan(simd_distance(farBack.centre, far.centre), 4, "the return starts at the rim")
+        let home = try XCTUnwrap(back.min { $0.centre.x < $1.centre.x })
+        XCTAssertLessThan(home.centre.x, 12, "and returns to the lander")
+        // A single line: halfway out, no other prints within 1 m of the run besides the run itself.
+        let mid = SIMD2<Float>(36, 9.6)
+        let near = layout.prints.filter { simd_distance($0.centre, mid) < 1.5 }.count
+        XCTAssertLessThan(near, 6)
+    }
+
+    /// The modern visitor's prints come in from the ESE and stop at about (+9, +12).
+    func testVisitorPath() throws {
+        let path = try XCTUnwrap(layout.path(named: "visitor"))
+        let ps = Array(layout.prints(of: path))
+        XCTAssertTrue(ps.allSatisfy { $0.sole == .modern })
+        XCTAssertGreaterThan(ps.count, 60)
+        XCTAssertLessThan(simd_distance(ps.last!.centre, Traverses.visitorStop), 0.5)
+        XCTAssertEqual(layout.modernPath.first!.x, 50.5, accuracy: 0.1)
+        XCTAssertFalse(layout.prints.filter { $0.sole == .modern }.isEmpty)
+        XCTAssertEqual(layout.prints.filter { $0.sole == .modern }.count, ps.count)
+    }
+
+    /// Trampled soil is darker, the engine-swept zone brighter, in the site map.
+    func testSiteMapAlbedo() {
+        var trampled: [Float] = [], swept: [Float] = [], pristine: [Float] = []
+        var rng = SplitMix(seed: 11)
+        for _ in 0..<20000 {
+            let p = SIMD2(rng.unit() * 80 - 40, rng.unit() * 80 - 40)
+            let r = simd_length(p)
+            let d = layout.disturbance(x: p.x, z: p.y)
+            let m = layout.siteMap(p)
+            if d > 0.6 && r > 5 && r < 12 { trampled.append(m) }
+            if d < 0.05 && r > 2.5 && r < 5 { swept.append(m) }
+            if d < 0.02 && r > 30 { pristine.append(m) }
+        }
+        func mean(_ a: [Float]) -> Float { a.reduce(0, +) / Float(max(a.count, 1)) }
+        XCTAssertGreaterThan(trampled.count, 50)
+        XCTAssertGreaterThan(swept.count, 20)
+        XCTAssertLessThan(mean(trampled), mean(pristine) * 0.9, "trampled soil is darker")
+        XCTAssertGreaterThan(mean(swept), mean(pristine) * 1.05, "the swept zone is brighter")
+        // The soil colour: about (0.095, 0.085, 0.072), never saturated.
+        let a = terrain.albedo(x: 200, z: -150)
+        XCTAssertEqual(a.x, 0.095, accuracy: 0.03)
+        XCTAssertGreaterThan(a.x, a.y)
+        XCTAssertGreaterThan(a.y, a.z)
+        XCTAssertLessThan(a.max() / a.min(), 1.6)
+    }
+
+    // MARK: Rocks
+
+    /// The mapped rocks are present, resting on the ground and partly buried.
+    func testMappedRocksResting() {
+        let mapped = layout.mappedRocks
+        XCTAssertGreaterThanOrEqual(mapped.count, 25)
+        for name in ["gt7", "b"] {
+            XCTAssertNotNil(mapped.first { $0.name == name }, name)
+        }
+        XCTAssertGreaterThanOrEqual(mapped.filter { $0.name?.hasPrefix("Little West block") ?? false }.count, 8, "the block pile in Little West")
+        for r in mapped where r.kind != .glass {
+            let h = RockMeshes.restingHeights(r, terrain: terrain)
+            XCTAssertLessThan(h.bottom, h.ground, "\(r.name!) is partly buried")
+            XCTAssertGreaterThan(h.top, h.ground + 0.3 * r.size.y, "\(r.name!) stands out of the ground")
+        }
+        // The seeded population: a steep size distribution from pebbles to metre blocks.
+        let core = layout.rocks.filter { simd_length($0.position) < 6 && $0.name == nil }
+        let small = core.filter { $0.diameter < 0.05 }.count
+        let fist = core.filter { $0.diameter >= 0.2 }.count
+        XCTAssertGreaterThan(small, 10 * max(fist, 1), "pebbles outnumber fist-sized rocks")
+        XCTAssertGreaterThan(layout.rocks.filter { $0.diameter >= 1 }.count, 10, "metre blocks")
+        XCTAssertGreaterThan(layout.rocks.filter { $0.kind == .glass }.count, 0, "glass blebs")
+    }
+
+    // MARK: Mesh
+
+    /// Tiles next to a coarser neighbour put their edge vertices on the neighbour's edge: no cracks.
+    func testNoCracksBetweenLevels() throws {
+        let layout = self.layout
+        let tree = TerrainBuilder.renderQuadtree(layout: layout)
+        let gen = TerrainMeshGenerator(terrain: terrain, tree: tree, cellAt: { TerrainDetail.cell($0, layout: layout) })
+        let q = tree.quads
+        // Leaves within 80 m whose level differs from a neighbour.
+        var checked = 0
+        var worst: Float = 0
+        let candidates = tree.leaves.filter { t in
+            let (lo, hi) = tree.bounds(t)
+            return simd_length((lo + hi) * 0.5) < 80 && tree.coarseSides(t).contains(true)
+        }
+        XCTAssertGreaterThan(candidates.count, 20)
+        for t in candidates.enumerated().filter({ $0.offset % max(1, candidates.count / 24) == 0 }).map(\.element) {
+            let fine = gen.build(t, skirts: false)
+            let s = tree.span(t.level), ox = t.i * s, oz = t.j * s
+            let step = 1 << t.level
+            let sides = tree.coarseSides(t)
+            for side in 0..<4 where sides[side] {
+                // Lattice point just outside the side's middle → the coarser neighbour.
+                let mid = s / 2
+                let probe: (Int, Int) = [(ox - 1, oz + mid), (ox + s, oz + mid), (ox + mid, oz - 1), (ox + mid, oz + s)][side]
+                guard let nb = tree.leaf(atLattice: probe.0, probe.1), nb.level == t.level + 1 else { continue }
+                let coarse = gen.build(nb, skirts: false)
+                var coarseEdge: [SIMD2<Int>: Float] = [:]
+                let ns = tree.span(nb.level), nox = nb.i * ns, noz = nb.j * ns, nstep = 1 << nb.level
+                for b in 0...q {
+                    for a in 0...q where a == 0 || a == q || b == 0 || b == q {
+                        let v = coarse.geometry.vertices[b * (q + 1) + a].position
+                        coarseEdge[SIMD2(nox + a * nstep, noz + b * nstep)] = v.y
+                    }
+                }
+                for k in 0...q {
+                    let (a, b): (Int, Int) = [(0, k), (q, k), (k, 0), (k, q)][side]
+                    let v = fine.geometry.vertices[b * (q + 1) + a].position
+                    let key = SIMD2(ox + a * step, oz + b * step)
+                    let expected: Float
+                    if let y = coarseEdge[key] {
+                        expected = y
+                    } else {
+                        let along = side < 2 ? SIMD2(0, step) : SIMD2(step, 0)
+                        guard let y0 = coarseEdge[key &- along], let y1 = coarseEdge[key &+ along] else { continue }
+                        expected = (y0 + y1) * 0.5
+                    }
+                    worst = max(worst, abs(v.y - expected))
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(checked, 200)
+        XCTAssertLessThan(worst, 1e-4, "edge mismatch (m)")
+    }
+
+    /// The mesh reaches past the horizon for eyes up to 30 m, and stays within the triangle budget.
+    func testCoverageAndBudget() {
+        let tree = TerrainBuilder.renderQuadtree(layout: layout)
+        var lo = SIMD2<Float>(repeating: .greatestFiniteMagnitude), hi = -lo
+        for t in tree.leaves {
+            let b = tree.bounds(t)
+            lo = simd_min(lo, b.0)
+            hi = simd_max(hi, b.1)
+        }
+        // Horizon distance for a 30 m eye: sqrt(2 R h) ≈ 10.2 km; the root covers at least that.
+        let horizon = sqrt(2 * Site.moonRadius * 30)
+        XCTAssertGreaterThan(-lo.x, horizon)
+        XCTAssertGreaterThan(hi.y, horizon)
+        let triangles = tree.leaves.count * tree.quads * tree.quads * 2
+        XCTAssertLessThan(triangles, 11_000_000, "ground triangle budget")
+        XCTAssertLessThan(tree.cellSize(tree.leaves.map(\.level).min()!), 0.004 * TerrainDetail.meshScale, "millimetre cells at the famous print")
+        XCTAssertLessThanOrEqual(TerrainDetail.cell(SIMD2(-4, -3), layout: layout), 0.026 * TerrainDetail.meshScale, "2.5 cm cells in the trampled core")
+    }
+
+    /// Two terrains with the same seed agree exactly.
+    func testDeterministic() {
+        let other = LunarTerrain(seed: LunarTerrain.defaultSeed)
+        for p in [SIMD2<Float>(0, 0), SIMD2(-10.4, -4.0), SIMD2(56, 8), SIMD2(800, -1200)] {
+            XCTAssertEqual(other.height(x: p.x, z: p.y), terrain.height(x: p.x, z: p.y))
+        }
+        XCTAssertEqual(other.layout.prints.count, layout.prints.count)
+        XCTAssertEqual(other.layout.rocks.count, layout.rocks.count)
+        XCTAssertEqual(other.layout.rocks.last?.position, layout.rocks.last?.position)
+    }
+}

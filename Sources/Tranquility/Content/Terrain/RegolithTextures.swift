@@ -6,7 +6,7 @@ import simd
 /// Tiling detail for the regolith below the mesh's resolution, generated in code.
 ///
 ///   - Near (cells ≤ 2.5 cm): a 2 m tile at ~1 mm per texel: fine powder grain,
-///     clods of 2-8 mm, a crumbly crust broken along irregular cracks, and
+///     clods of 2-8 mm, lumpy powder, and
 ///     micro-craters of 1-6 cm (the 5878 close-up).
 ///   - Far (cells ≥ 5 cm): a self-similar crater field, N(>D) ∝ D^-2 like the real
 ///     equilibrium population, so it looks the same at every scale; each mesh level
@@ -96,21 +96,20 @@ enum RegolithTextures {
             let r = d / 2 / texel
             f.bump(rng.unit() * Float(n), rng.unit() * Float(n), r, height: r * (0.25 + 0.35 * rng.unit()), tone: (rng.unit() - 0.4) * 0.15)
         }
-        // Crust cracks and powder grain.
-        let period = 16
+        // Powder grain and a soft lumpy undulation (no crust polygons: the reference
+        // frames show none at this scale, only clods and pits).
         f.h.withUnsafeMutableBufferPointer { hb in
             f.tone.withUnsafeMutableBufferPointer { tb in
                 let hp = hb.baseAddress!, tp = tb.baseAddress!
                 DispatchQueue.concurrentPerform(iterations: n) { y in
                     for x in 0..<n {
                         let u = (Float(x) + 0.5) / Float(n), v = (Float(y) + 0.5) / Float(n)
-                        let crack = cellEdge(u * Float(period), v * Float(period), period: period, seed: seed)
-                        let undul = Noise.tileableFBM(u * 8, v * 8, period: 8, octaves: 4, seed: seed &+ 5) - 0.5
+                        let undul = Noise.tileableFBM(u * 8, v * 8, period: 8, octaves: 5, seed: seed &+ 5) - 0.5
+                        let lumps = Noise.tileableFBM(u * 64, v * 64, period: 64, octaves: 3, seed: seed &+ 7) - 0.5
                         let grain = Noise.tileable(u * 700, v * 700, period: 700, seed: seed &+ 9) - 0.5
                         let i = y * n + x
-                        hp[i] += -1.2 * (1 - TMath.smoothstep(0.0, 0.05, crack)) + undul * 6 + grain * 0.5
+                        hp[i] += undul * 6 + lumps * 1.6 + grain * 0.5
                         tp[i] += grain * 0.25 + (Noise.tileable(u * 300, v * 300, period: 300, seed: seed &+ 11) - 0.5) * 0.18
-                            - 0.05 * (1 - TMath.smoothstep(0, 0.05, crack))
                     }
                 }
             }
@@ -148,23 +147,6 @@ enum RegolithTextures {
             }
         }
         return finish(f, name: "regolith.far", strength: 1.0)
-    }
-
-    /// Distance to the nearest edge between jittered cells (periodic), for cracks.
-    static func cellEdge(_ x: Float, _ y: Float, period: Int, seed: UInt32) -> Float {
-        let ix = Int(floor(x)), iy = Int(floor(y))
-        var d1: Float = 9, d2: Float = 9
-        for dy in -1...1 {
-            for dx in -1...1 {
-                let cx = ix + dx, cy = iy + dy
-                let wx = ((cx % period) + period) % period, wy = ((cy % period) + period) % period
-                var st = TMath.hash(Int32(wx), Int32(wy), seed)
-                let px = Float(cx) + TMath.next(&st), py = Float(cy) + TMath.next(&st)
-                let d = (px - x) * (px - x) + (py - y) * (py - y)
-                if d < d1 { d2 = d1; d1 = d } else if d < d2 { d2 = d }
-            }
-        }
-        return (sqrt(d2) - sqrt(d1)) * 0.5
     }
 
     /// Height field (texel units) → tangent-space normal map; tone → albedo detail (mean `albedoMean`).

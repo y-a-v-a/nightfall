@@ -27,12 +27,12 @@ struct RockPlacement: Sendable {
     var filletReach: Float { radius * 1.05 + 3 * filletWidth }
 }
 
-/// Rock size law (reference 3.5): cumulative N(>D) = 0.2 (D / 0.1 m)^-2.52 per m²
-/// near the lander: a few per m² of 2-5 cm, 0.2 per m² over 10 cm, 6e-4 per m²
+/// Rock size law (reference 3.5): cumulative N(>D) = 0.13 (D / 0.1 m)^-2.52 per m²
+/// near the lander: a few per m² of 2-5 cm, 0.13 per m² over 10 cm, 4e-4 per m²
 /// over 1 m (the mapped ≥ 1 m rocks are a lower bound of this). More in West
 /// Crater's blocky rays and on its apron.
 enum RockLaw {
-    static let reference: Float = 0.2
+    static let reference: Float = 0.13
     static let exponent: Float = 2.52
 
     static func cumulative(_ d: Float) -> Float { reference * pow(d / 0.1, -exponent) }

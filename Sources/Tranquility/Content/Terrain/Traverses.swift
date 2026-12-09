@@ -66,7 +66,8 @@ struct Strider {
 
     mutating func press(_ p: SIMD2<Float>, heading: Float, foot: Foot, depth: Float, tilt: Float = 0, scuff: Float = 0) {
         guard !blocked(p) else { return }
-        var b = Bootprint(centre: p, heading: heading, foot: foot, sole: sole, depth: depth)
+        // Prints are 0.3-3 cm deep (reference 3.3); toe-heavy lope prints are capped at 2.8 cm.
+        var b = Bootprint(centre: p, heading: heading, foot: foot, sole: sole, depth: min(max(depth, 0.003), 0.028))
         b.tilt = tilt
         b.scuff = scuff
         b.softening = sole == .modern ? 0 : softening(at: p)
@@ -245,6 +246,9 @@ enum Traverses {
         for pad in LunarTerrain.footpads { a.append((pad, 0.62)) }
         a += [(flag, 0.22), (swc, 0.15), (tv, 0.45), (lrrr, 0.55), (psep, 0.7), (SIMD2(-0.4, 25.9), 0.45),
               (famousPrint, 0.75)]
+        // The EASEP and the TV stand on undisturbed soil: no print reaches under them.
+        let standing: Set<String> = ["psep", "psep.pins", "lrrr", "lrrr.cover", "lrrr.fitting", "swc", "tv"]
+        for f in ItemLayout.footprints where standing.contains(f.name) { a.append((f.centre, f.radius + 0.12)) }
         return a
     }
 

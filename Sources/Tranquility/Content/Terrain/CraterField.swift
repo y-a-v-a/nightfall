@@ -222,13 +222,15 @@ struct CraterPopulation: Sendable {
                         let fade = TMath.smoothstep(footprint, 2.5 * footprint, diameter) * octaveScale
                         guard fade > 0 else { return }
                         // Uneven rim: second and third azimuthal harmonics.
+                        // (Faded in from 0.3 to 0.7 of the radius: no step inside the bowl.)
                         var rimScale: Float = 1
-                        if r > 0.6 {
+                        if r > 0.3 {
                             let inv = 1 / max(r, 1e-4)
                             let cs = d.x * inv, sn = d.y * inv
                             let c2 = cs * cs - sn * sn, s2 = 2 * cs * sn
                             let c3 = cs * (4 * cs * cs - 3), s3 = sn * (3 - 4 * sn * sn)
-                            rimScale = 1 + c.harmonic.x * c2 + c.harmonic.y * s2 + c.harmonic.z * c3 + c.harmonic.w * s3
+                            let wobble = c.harmonic.x * c2 + c.harmonic.y * s2 + c.harmonic.z * c3 + c.harmonic.w * s3
+                            rimScale = 1 + wobble * TMath.smoothstep(0.3, 0.7, r)
                         }
                         var shape = c.shape
                         shape.rim *= rimScale
@@ -293,6 +295,13 @@ struct CraterExclusions: Sendable {
         if diameter > 3 && dist < 45 + 15 * TMath.smoothstep(3, 8, diameter) { return false }
         if diameter > 8 && dist < 80 { return false }
         let reach = c.radius * 1.3
+        // The TV cable lies in trampled, scuffed soil: no small crater under it.
+        if diameter >= 0.15 && diameter < 1.5 {
+            let b = SiteFeatures.cableBounds
+            let p = c.centre
+            if p.x > b.0.x, p.y > b.0.y, p.x < b.1.x, p.y < b.1.y,
+               abs(SiteFeatures().cableDistance(p).across) < 0.45 + reach { return false }
+        }
         for d in discs where diameter >= d.minDiameter {
             if simd_distance(c.centre, d.centre) < d.radius + reach { return false }
         }

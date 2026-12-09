@@ -17,19 +17,35 @@ enum TerrainDetail {
         var radius: Float
         var cell: Float
         var slope: Float
+        /// Beyond this distance the cells grow faster (`farSlope`).
+        var knee: Float = .greatestFiniteMagnitude
+        var farSlope: Float = 0
+
+        @inline(__always)
+        func cell(atDistance d: Float) -> Float {
+            let e = max(0, d - radius)
+            return cell + slope * min(e, knee) + farSlope * max(0, e - knee)
+        }
     }
 
-    /// Cell size of mesh level 0 (m); level L has cells of base · 2^L, 64 per tile side.
+    /// Cell size of mesh level 0 (m); level L has cells of base · 2^L, 32 per tile side.
     static let baseCell: Float = 1.0 / 320.0
-    static let quads = 64
-    /// Root of the quadtree: level 17, a tile of 26.2 km centred on the lander.
-    static let rootLevel = 17
+    static let quads = 32
+    /// Root of the quadtree: level 18, a tile of 26.2 km centred on the lander.
+    static let rootLevel = 18
+    /// Debug builds (the test suite) mesh the ground 4× coarser: unoptimised Swift takes
+    /// many minutes over the full mesh. Heights, layout and rocks are the same.
+    #if DEBUG
+    static let meshScale: Float = 4
+    #else
+    static let meshScale: Float = 1
+    #endif
     /// Cell size the trampled soil gets.
     static let trampledCell: Float = 0.025
 
     static let foci: [Focus] = [
         // The site, out to the horizon and beyond (2.5 cm under the lander, ~9 m cells at 1 km).
-        Focus(centre: .zero, radius: 6, cell: 0.025, slope: 0.009),
+        Focus(centre: .zero, radius: 6, cell: 0.025, slope: 0.009, knee: 60, farSlope: 0.014),
         // The AS11-40-5878 print: 3 mm cells so the ribs are geometry.
         Focus(centre: Traverses.famousPrint, radius: 0.3, cell: 0.0033, slope: 0.06),
         // Camera foregrounds (TerrainCameras): 1.25 cm.
@@ -46,10 +62,7 @@ enum TerrainDetail {
     @inline(__always)
     static func fociCell(_ p: SIMD2<Float>) -> Float {
         var g = Float.greatestFiniteMagnitude
-        for f in foci {
-            let d = simd_distance(p, f.centre)
-            g = min(g, f.cell + f.slope * max(0, d - f.radius))
-        }
+        for f in foci { g = min(g, f.cell(atDistance: simd_distance(p, f.centre))) }
         return min(g, 400)
     }
 
@@ -58,8 +71,7 @@ enum TerrainDetail {
         var g = Float.greatestFiniteMagnitude
         for f in foci {
             let q = simd_clamp(f.centre, lo, hi)
-            let d = simd_distance(q, f.centre)
-            g = min(g, f.cell + f.slope * max(0, d - f.radius))
+            g = min(g, f.cell(atDistance: simd_distance(q, f.centre)))
         }
         return min(g, 400)
     }
@@ -69,13 +81,13 @@ enum TerrainDetail {
     static func trampledCell(_ p: SIMD2<Float>, layout: TerrainLayout) -> Float {
         let d = layout.disturbanceMap.sample(p)
         if d <= 0.01 { return .greatestFiniteMagnitude }
-        return TMath.lerp(0.12, trampledCell, TMath.smoothstep(0.02, 0.2, d))
+        return TMath.lerp(0.12, trampledCell, TMath.smoothstep(0.1, 0.3, d))
     }
 
     /// Desired mesh cell size at p.
     @inline(__always)
     static func cell(_ p: SIMD2<Float>, layout: TerrainLayout) -> Float {
-        min(fociCell(p), trampledCell(p, layout: layout))
+        meshScale * min(fociCell(p), trampledCell(p, layout: layout))
     }
 
     /// Smallest rock worth placing at p: below this a pebble is a pixel or less from

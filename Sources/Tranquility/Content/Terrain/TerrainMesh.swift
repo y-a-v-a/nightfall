@@ -275,7 +275,7 @@ struct TerrainMeshGenerator {
         var groups: [TerrainTile: (MeshGeometry, MeshGeometry)] = [:]
         var order: [TerrainTile] = []
         for t in tiles.compactMap({ $0 }) {
-            let gl = min(tree.rootLevel, max(t.tile.level + 2, 8))
+            let gl = min(tree.rootLevel, max(t.tile.level + 3, 9))
             let shift = gl - t.tile.level
             let key = TerrainTile(level: gl, i: t.tile.i >> shift, j: t.tile.j >> shift)
             if groups[key] == nil { groups[key] = (MeshGeometry(), MeshGeometry()); order.append(key) }

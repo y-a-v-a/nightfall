@@ -85,7 +85,7 @@ enum TerrainBuilder {
         return TerrainQuadtree(rootLevel: TerrainDetail.rootLevel, quads: TerrainDetail.quads, baseCell: TerrainDetail.baseCell) { lo, hi in
             // A tile may be up to 25 % coarser than asked at its nearest point (the mesh footprint is
             // twice the asked cell, so features stay at least ~1.6 cells wide).
-            1.25 * min(TerrainDetail.fociCell(lo: lo, hi: hi), trample.minimum(lo, hi))
+            1.25 * TerrainDetail.meshScale * min(TerrainDetail.fociCell(lo: lo, hi: hi), trample.minimum(lo, hi))
         }
     }
 

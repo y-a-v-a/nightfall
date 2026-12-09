@@ -52,7 +52,7 @@ enum RockMeshes {
     static func shape(_ index: Int) -> Shape {
         var rng = SplitMix(seed: UInt64(index) &* 0x9E37_79B9 ^ 0x0C0B)
         let angular = index % 5 != 4            // one in five sub-rounded
-        let count = angular ? 9 + Int(rng.unit() * 8) : 6 + Int(rng.unit() * 4)
+        let count = angular ? 12 + Int(rng.unit() * 9) : 6 + Int(rng.unit() * 4)
         var planes: [SIMD4<Float>] = []
         for _ in 0..<count {
             let z = rng.unit() * 2 - 1, a = rng.unit() * 2 * .pi
@@ -60,8 +60,14 @@ enum RockMeshes {
             let n = SIMD3<Float>(r * cos(a), z, r * sin(a))
             planes.append(SIMD4(n, 0.55 + 0.4 * rng.unit()))
         }
-        // A flatter underside so it sits.
+        // A flatter underside so it sits, and a tilted top face so few planes meeting
+        // high up do not make a pyramid (basalt blocks break along joints).
         planes.append(SIMD4(0, -1, 0, 0.5 + 0.2 * rng.unit()))
+        let capped = rng.unit() < 0.5
+        if angular && capped {
+            let t = simd_normalize(SIMD3<Float>(rng.unit() - 0.5, 1.6, rng.unit() - 0.5))
+            planes.append(SIMD4(t, 0.6 + 0.2 * rng.unit()))
+        }
         var pits: [SIMD4<Float>] = []
         for _ in 0..<(index % 3 == 1 ? 14 : 4) {
             let z = rng.unit() * 2 - 1, a = rng.unit() * 2 * .pi
@@ -100,7 +106,11 @@ enum RockMeshes {
             if ang < p.w { r -= 0.04 * r * (1 - (ang / p.w) * (ang / p.w)) }
         }
         // Fine roughness.
-        let nz = Noise.perlin(d.x * 9 + d.z * 3 + Float(s.seed), d.y * 9 + d.z * 7, seed: s.seed) * 0.015
+        // Knobbly, chipped surface at three scales (the mesh carries it; there is no rock normal map).
+        let q = d * 9 + SIMD3(Float(s.seed), 0, 0)
+        var nz = Noise.perlin(q.x + q.z * 0.3, q.y + q.z * 0.7, seed: s.seed) * 0.02
+        nz += Noise.perlin(q.x * 2.6 - q.z * 0.8, q.y * 2.6 + q.z * 1.1, seed: s.seed &+ 1) * 0.011
+        nz += Noise.perlin(q.x * 6.1 + q.z * 1.7, q.y * 6.1 - q.z * 2.3, seed: s.seed &+ 2) * 0.006
         return r * (1 + nz)
     }
 
@@ -168,11 +178,11 @@ enum RockMeshes {
         return t * tilt * yaw * scale
     }
 
-    /// World-space bottom of a placed rock and the terrain height under it (tests).
+    /// World-space bottom and top of a placed rock and the bed (no fillet) under its centre (tests).
     static func restingHeights(_ r: RockPlacement, terrain: LunarTerrain) -> (bottom: Float, top: Float, ground: Float) {
         let m = transform(r, terrain: terrain)
         let centre = m.columns.3.y
         let half = 0.5 * r.size.y
-        return (centre - half, centre + half, terrain.height(x: r.position.x, z: r.position.y))
+        return (centre - half, centre + half, terrain.bedHeight(x: r.position.x, z: r.position.y, footprint: max(0.01, r.radius * 0.3)))
     }
 }

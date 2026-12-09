@@ -14,9 +14,9 @@ struct SiteFeatures: Sendable {
     static let probeDirection = SIMD2<Float>(sin(350 * Float.pi / 180), -cos(350 * Float.pi / 180))
     /// The −Y probe's gouge, ending under the engine bell.
     static let gouge: (SIMD2<Float>, SIMD2<Float>) = (SIMD2(0.55, 2.9), SIMD2(0.12, 0.35))
-    /// The TV cable from the MESA, past the flag's north-east side, to the tripod.
-    static let cable: [SIMD2<Float>] = [SIMD2(-2.4, -1.8), SIMD2(-5.0, -3.9), SIMD2(-7.4, -6.6), SIMD2(-7.7, -7.8),
-                                        SIMD2(-10.2, -11.6), SIMD2(-13.2, -15.6), SIMD2(-15.3, -18.6)]
+    /// The TV cable from the MESA, past the flag's north-east side, to the tripod: the
+    /// items' guide line (the route's centre without its loops, points ~0.5 m apart).
+    static let cable: [SIMD2<Float>] = ItemLayout.cableGuide
     static let coreHoles: [SIMD2<Float>] = [SIMD2(-3.5, -6.5), SIMD2(-5.2, -8.9)]
 
     /// Radius of the engine-swept zone in direction `dir` (unit, xz): ~6 m, ~10 m to the north.
@@ -132,6 +132,22 @@ struct SiteFeatures: Sendable {
             acc += len
         }
         return (best < 1 ? across : 1e3, along)
+    }
+
+    /// Bounds of the cable route, grown by 0.5 m (cheap rejection).
+    static let cableBounds: (SIMD2<Float>, SIMD2<Float>) = {
+        var lo = SIMD2<Float>(repeating: .greatestFiniteMagnitude), hi = -lo
+        for p in cable { lo = simd_min(lo, p); hi = simd_max(hi, p) }
+        return (lo - 0.5, hi + 0.5)
+    }()
+
+    /// 1 in the band the cable's loops lie in and were dragged across (prints there are
+    /// scuffed smooth and the cable bridges what is left), 0 outside.
+    @inline(__always)
+    func cableBand(_ p: SIMD2<Float>) -> Float {
+        let b = Self.cableBounds
+        guard p.x > b.0.x, p.y > b.0.y, p.x < b.1.x, p.y < b.1.y else { return 0 }
+        return 1 - TMath.smoothstep(0.3, 0.45, abs(cableDistance(p).across))
     }
 
     /// Albedo multiplier from the engine, the blast and the cable (prints are separate).
