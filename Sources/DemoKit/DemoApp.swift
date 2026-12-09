@@ -23,11 +23,10 @@ package struct DemoApp {
         self.defaultScene = defaultScene
     }
 
-    /// The scene named by `requested`, else by the NIGHTFALL_SCENE environment
-    /// variable, else `defaultScene`. Nil when there is no scene of that name.
-    package func makeProvider(named requested: String?) -> SceneProvider? {
-        let key = requested ?? ProcessInfo.processInfo.environment["NIGHTFALL_SCENE"] ?? defaultScene
-        return scenes[key]?()
+    /// The scene name in effect: `requested` (`--scene`), else the NIGHTFALL_SCENE
+    /// environment variable, else `defaultScene`.
+    func sceneName(requested: String?) -> String {
+        requested ?? ProcessInfo.processInfo.environment["NIGHTFALL_SCENE"] ?? defaultScene
     }
 
     /// Parses `arguments` (the program name first, as in `CommandLine.arguments`) and runs the
@@ -37,7 +36,8 @@ package struct DemoApp {
         let args = Array(arguments.dropFirst())
         var requestedScene: String?
         if let i = args.firstIndex(of: "--scene"), i + 1 < args.count { requestedScene = args[i + 1] }
-        guard let provider = makeProvider(named: requestedScene) else {
+        let scene = sceneName(requested: requestedScene)
+        guard let provider = scenes[scene]?() else {
             FileHandle.standardError.write("\(name): unknown scene. Scenes: \(scenes.keys.sorted().joined(separator: ", "))\n".data(using: .utf8)!)
             exit(2)
         }
@@ -47,6 +47,10 @@ package struct DemoApp {
             print("Debug views: " + DebugView.allCases.map(\.name).joined(separator: ", "))
             print("Cameras: " + provider.cameras.keys.sorted().joined(separator: ", "))
             exit(0)
+        }
+        if options.flythrough || options.flyAt != nil || options.video != nil, provider.flythroughStops.count < 2 {
+            let flag = options.video != nil ? "--video" : options.flyAt != nil ? "--fly-at" : "--flythrough"
+            fail("\(flag) needs a flythrough path, and the scene '\(scene)' has none")
         }
         if options.bench {
             shell.runBenchmark()
@@ -85,6 +89,6 @@ struct Shell {
 
     /// The scene's flythrough, starting from `start`'s optics and exposure.
     func flythrough(start: Camera) throws -> Flythrough {
-        try Flythrough(provider: provider, start: start)
+        try Flythrough(stops: provider.flythroughStops, start: start)
     }
 }

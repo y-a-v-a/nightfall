@@ -33,11 +33,24 @@ package protocol SceneProvider {
     /// vignette, ...). Applied on top of the quality preset and before any
     /// `--set` overrides, in both the window and headless paths.
     func look(forCamera name: String) -> CameraLook
+
+    /// The stops of the looping flythrough path (`--flythrough` and the F key
+    /// in the window, `--fly-at`, `--video`), in order. Only each stop's
+    /// position and view direction are used; the optics and exposure stay
+    /// those of the camera the run started from. Fewer than two stops means
+    /// the scene has no flythrough, and those flags fail. Default: none.
+    var flythroughStops: [Camera] { get }
+
+    /// The cameras `--bench` times when `--cameras` is not given (names in
+    /// `cameras`). Default: all of them, sorted by name.
+    var benchmarkCameras: [String] { get }
 }
 
 extension SceneProvider {
     package func update(scene: Scene, time: Double) {}
     package func look(forCamera name: String) -> CameraLook { CameraLook() }
+    package var flythroughStops: [Camera] { [] }
+    package var benchmarkCameras: [String] { cameras.keys.sorted() }
 }
 
 /// Per-shot presentation settings, the way a photographer sets white balance

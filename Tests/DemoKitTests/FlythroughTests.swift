@@ -30,4 +30,10 @@ final class FlythroughTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(y, floor - 1e-4, "t = \(time)")
         }
     }
+
+    func testFewerThanTwoStopsIsNoPath() {
+        XCTAssertThrowsError(try Flythrough(stops: [], start: Camera()))
+        XCTAssertThrowsError(try Flythrough(stops: [key(0, 1, 0)], start: Camera()))
+        XCTAssertNoThrow(try Flythrough(stops: [key(0, 1, 0), key(5, 1, 0)], start: Camera()))
+    }
 }

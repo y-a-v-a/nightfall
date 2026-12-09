@@ -9,6 +9,14 @@ import simd
 enum StahlCameras {
     static let defaultName = "shulman"
 
+    /// The flythrough path (`SceneProvider.flythroughStops`): the terrace, across the pool,
+    /// the glass corner of the living room, then up and out over the city.
+    static let flythrough = ["terrace", "pool", "shulman", "interior", "house", "aerial"]
+
+    /// The cameras `--bench` times by default: every real view (not the views for checking
+    /// the model).
+    static let benchmark = ["shulman", "pool", "interior", "terrace", "house", "aerial", "grid", "skyline"]
+
     /// White balance (K) each camera is rendered at (applied through `look(for:)`). The
     /// renderer's default is 6500 K; hero cameras use 3200-3800 K so incandescent reads
     /// warm-neutral and the city keeps its mix of 2700 K, 4000 K and sodium.

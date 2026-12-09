@@ -240,6 +240,10 @@ final class ViewController: NSObject, MTKViewDelegate {
             print("per-pass timing \(renderer.settings.debug.perPassTiming ? "on (one command buffer per pass)" : "off")")
         case "t": print(renderer.timings.table)
         case "f":
+            if flythrough == nil, shell.provider.flythroughStops.count < 2 {
+                print("This scene has no flythrough path.")
+                return
+            }
             flythrough = flythrough == nil ? try? shell.flythrough(start: camera) : nil
             if flythrough == nil { renderer.resetHistory() }
         case "r": resetCamera()

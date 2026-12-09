@@ -32,6 +32,10 @@ struct StahlDuskScene: SceneProvider {
         }
     }
 
+    /// The night's path and benchmark list: the stops' positions and directions are the same.
+    var flythroughStops: [Camera] { night.flythroughStops }
+    var benchmarkCameras: [String] { night.benchmarkCameras }
+
     func look(forCamera name: String) -> CameraLook {
         var look = night.look(forCamera: name)
         // Daylight white balance instead of the night's warm-light balance.

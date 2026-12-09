@@ -26,9 +26,6 @@ struct BenchCase {
     var passes: [GPUTimings.Entry]
 }
 
-/// Default camera list of the benchmark: every real camera of the stahl scene.
-let benchmarkCameras = ["shulman", "pool", "interior", "terrace", "house", "aerial", "grid", "skyline"]
-
 /// Dolly speed (m per frame at 60 fps) and yaw (degrees per frame) of the moving case.
 let benchDolly: Float = 0.02
 let benchYaw: Float = 0.05
@@ -49,7 +46,7 @@ extension Shell {
             let context = try DevSwitches.makeContext()
             let scene = try provider.makeScene()
             let target = try ImageExport.makeTarget(context: context, width: o.width, height: o.height)
-            let cameras = o.benchCameras ?? benchmarkCameras.filter { provider.cameras[$0] != nil }
+            let cameras = o.benchCameras ?? provider.benchmarkCameras.filter { provider.cameras[$0] != nil }
             let motions: [Bool] = o.benchMotion == "still" ? [false] : o.benchMotion == "motion" ? [true] : [false, true]
             var renderer: Renderer?
             var results: [BenchCase] = []

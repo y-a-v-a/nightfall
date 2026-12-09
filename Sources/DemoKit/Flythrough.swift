@@ -2,27 +2,29 @@ import Nightfall
 import QuartzCore
 import simd
 
-/// A looping camera path through the scene's named viewpoints: the terrace,
-/// across the pool, the glass corner of the living room, then up and out
-/// over the city. Positions follow a closed Catmull-Rom spline; the view
-/// direction turns smoothly from one viewpoint's to the next. The optics and
-/// exposure stay those of the camera the window started with.
+/// A looping camera path through the scene's flythrough stops
+/// (`SceneProvider.flythroughStops`), used by `--flythrough` and the F key in
+/// the window, `--fly-at` and `--video`. Positions follow a closed Catmull-Rom
+/// spline; the view direction turns smoothly from one stop's to the next. The
+/// optics and exposure stay those of the camera the run started with.
 struct Flythrough {
-    static let stops = ["terrace", "pool", "shulman", "interior", "house", "aerial"]
     static let secondsPerStop = 7.0
 
     let keys: [Camera]
     let start: Camera
     let startTime = CACurrentMediaTime()
 
-    init(provider: SceneProvider, start: Camera) throws {
-        let found = Self.stops.compactMap { provider.cameras[$0] }
-        guard found.count >= 2 else { throw FlythroughError.notEnoughViewpoints }
-        keys = found
+    init(stops: [Camera], start: Camera) throws {
+        guard stops.count >= 2 else { throw FlythroughError.notEnoughViewpoints }
+        keys = stops
         self.start = start
     }
 
-    enum FlythroughError: Error { case notEnoughViewpoints }
+    enum FlythroughError: Error, CustomStringConvertible {
+        case notEnoughViewpoints
+
+        var description: String { "the scene has no flythrough path (it needs at least two stops)" }
+    }
 
     var duration: Double { Double(keys.count) * Self.secondsPerStop }
 

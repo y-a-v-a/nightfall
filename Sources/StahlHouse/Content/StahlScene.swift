@@ -33,6 +33,13 @@ struct StahlScene: SceneProvider {
 
     func look(forCamera name: String) -> CameraLook { StahlCameras.look(for: name) }
 
+    var flythroughStops: [Camera] {
+        let all = cameras
+        return StahlCameras.flythrough.compactMap { all[$0] }
+    }
+
+    var benchmarkCameras: [String] { StahlCameras.benchmark }
+
     func makeScene() throws -> Scene {
         let t0 = Date()
         let scene = Scene()
