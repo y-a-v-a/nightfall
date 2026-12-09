@@ -25,18 +25,20 @@ struct CraterShape: Sendable {
         let inner = -depth + (depth + rim) * tn
         // Ejecta: a cubic falloff from the crest to `reach`; inside the crest it
         // keeps rising so the smooth minimum has something to meet.
+        // (The inner branch meets the ejecta's slope at the crest: no crease there.)
         let outer: Float
         if r >= 1 {
             let s = 1 - (r - 1) / (reach - 1)
             outer = rim * s * s * s
         } else {
-            outer = rim + (depth + rim) * 2.5 * (1 - r)
+            let u = 1 - r
+            outer = rim + 3 * rim / (reach - 1) * u + (depth + rim) * 2.5 * u * u
         }
         // The crest rounding fades out before `reach`, so the profile reaches 0 there
         // continuously (a rounded crest must not leave a step at the ejecta's edge).
         let fadeOut = 1 - TMath.smoothstep(1, reach, r)
         let k = (crest + crestWidening) * (depth + rim) * fadeOut
-        return TMath.smin(inner, outer, k)
+        return TMath.smin3(inner, outer, 1.5 * k)
     }
 }
 

@@ -24,6 +24,14 @@ enum TMath {
         return min(a, b) - h * h * k * 0.25
     }
 
+    /// Cubic smooth minimum: C2, so no curvature step shows as a ring under grazing light.
+    @inline(__always)
+    static func smin3(_ a: Float, _ b: Float, _ k: Float) -> Float {
+        guard k > 1e-9 else { return min(a, b) }
+        let h = max(k - abs(a - b), 0) / k
+        return min(a, b) - h * h * h * k * (1.0 / 6.0)
+    }
+
     /// 32-bit integer hash (lowbias32).
     @inline(__always)
     static func hash(_ x: UInt32) -> UInt32 {

@@ -120,9 +120,11 @@ enum RegolithTextures {
     static func makeFar(size n: Int, seed: UInt32) -> (TextureAsset, TextureAsset) {
         var f = Field(n: n)
         var rng = SplitMix(seed: UInt64(seed) &* 131)
-        // Diameters 4 … 120 texels; N(>D) = 0.034 D^-2 per texel², times 1.2 for saturation.
+        // Diameters 4 … 28 texels (half a cell to 3.5 cells: anything larger is geometry, and
+        // larger normal-only bowls band into concentric rings in an 8-bit normal map);
+        // N(>D) = 0.034 D^-2 per texel², times 1.2 for saturation.
         let area = Float(n * n)
-        let dmin: Float = 4, dmax: Float = 120
+        let dmin: Float = 4, dmax: Float = 28
         let count = Int(1.2 * 0.034 * area * (1 / (dmin * dmin) - 1 / (dmax * dmax)))
         for _ in 0..<count {
             let u = rng.unit()
