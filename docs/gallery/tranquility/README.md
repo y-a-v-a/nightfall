@@ -55,7 +55,6 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 |---|---|---|
 | ![visitor-companion](visitor-companion.png) | Our companion by the marker stake | `visitor-companion` |
 | ![visitor-visor](visitor-visor.png) | The site in the visor | `visitor-visor` |
-| ![visitor-shadow](visitor-shadow.png) | Our own shadow, looking down-sun | `visitor-shadow` |
 
 ## Night
 

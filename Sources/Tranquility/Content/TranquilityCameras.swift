@@ -91,6 +91,7 @@ enum TranquilityCameras {
         return look
     }
 
-    /// Cameras that look at the shadowed west face of the stage.
-    static let shadowSide: Set<String> = ["lander.ladder", "lander.pad.ladder"]
+    /// Cameras whose subject is in shadow: the west face of the stage, what lies in its shadow, and the
+    /// retroreflector, which faces away from the morning sun.
+    static let shadowSide: Set<String> = ["lander.ladder", "lander.pad.ladder", "jettison", "lrrr"]
 }
