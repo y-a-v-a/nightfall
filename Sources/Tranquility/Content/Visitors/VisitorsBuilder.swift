@@ -120,6 +120,9 @@ enum VisitorsBuilder {
         VisitorGear.cameraCase(into: &gear, m: m, terrain: terrain, rng: rng.fork("case"))
         VisitorGear.stake(into: &gear, m: m, terrain: terrain)
         gear.addInstance(to: scene, name: "visitor gear")
+        for (name, b) in [("companion", figure.batch), ("photographer", stand.batch), ("gear", gear)] {
+            contentLog(String(format: "visitors:   %@ %.1f k triangles, %d draws", name, Double(b.triangleCount) / 1000, b.parts.count))
+        }
 
         guard config.time == .night else { return }
         for panel in lights {

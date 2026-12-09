@@ -111,28 +111,88 @@ enum VisitorGear {
         return simd_float4x4(translation: terrain.point(x: p.x, z: p.y) - n * sink) * simd_float4x4(q)
     }
 
-    /// A hard case, set down at a slant by the photographer: lid seam, latches, a handle.
+    /// A modern moulded hard case for camera gear, set down by the photographer: a lower shell and
+    /// a lid with a parting-line groove, a reinforcing rib round the shell, ribs across the lid, two
+    /// double-throw latches and padlock tabs either side of a fold-down handle on the front, a hinge
+    /// along the back, a pressure-purge valve and an inventory tag. It has settled 2.5 cm into the
+    /// soft soil, one corner deeper, and the soil it was set down in has dusted its lower half.
     static func cameraCase(into batch: inout MeshBatch, m: VisitorMaterials, terrain: LunarTerrain, rng: ContentRNG) {
         let yaw = (180 - VisitorLayout.cameraCaseBearing) * .pi / 180
-        let f = groundFrame(at: VisitorLayout.cameraCase, yaw: yaw, terrain: terrain, sink: 0.012)
+        // Settled: a degree or two off the ground's own slope, the front-left corner lowest.
+        let settle = simd_float4x4(simd_quatf(angle: 0.022, axis: SIMD3(1, 0, 0)) * simd_quatf(angle: -0.018, axis: SIMD3(0, 0, 1)))
+        let f = groundFrame(at: VisitorLayout.cameraCase, yaw: yaw, terrain: terrain, sink: 0.025) * settle
         let w: Float = 0.46, d: Float = 0.33, h: Float = 0.19
-        let grey = SIMD3<Float>(0.4, 0.41, 0.42)
-        // Dust on the lower half from being set down.
-        let body = SuitShapes.painted(Soft.box(SIMD3(-w / 2, 0, -d / 2), SIMD3(w / 2, h, d / 2), radius: 0.025,
-                                               bulge: SIMD3(0, 0.004, 0), arc: 3)) { p in
-            grey * SuitFigure.dusty(0.5 * (1 - SuitShapes.smoothstep(0.0, 0.07, p.y)))
+        let split = h * 0.62                      // parting line between the shell and the lid
+        let grey = SIMD3<Float>(0.6, 0.61, 0.62)
+        // Dust: thick where it sat in the soil, a film over the rest, a few prints of dusty gloves on the lid.
+        var dustRng = rng.fork("dust")
+        let dustSeed = UInt32(truncatingIfNeeded: dustRng.next() & 0xFFFF)
+        func paint(_ base: SIMD3<Float>) -> (SIMD3<Float>) -> SIMD3<Float> {
+            { p in
+                let n = Noise.fbm(p.x * 30 + 5, p.z * 30 + p.y * 20, octaves: 3, seed: dustSeed)
+                var a = 0.75 * (1 - SuitShapes.smoothstep(0.0, 0.06 + 0.02 * n, p.y)) + 0.12 + 0.08 * n
+                let glove = SIMD2<Float>(p.x - 0.1, p.z - 0.05)
+                if p.y > h - 0.01 { a += 0.25 * exp(-simd_length_squared(glove) / 0.002) }
+                return base * SuitFigure.dusty(min(max(a, 0), 0.9))
+            }
         }
-        batch.add(body, m.hard, transform: f)
-        batch.add(Soft.piping(SIMD3(-w / 2, 0, -d / 2), SIMD3(w / 2, 0, d / 2), y: h * 0.62, radius: 0.005, cornerRadius: 0.025),
-                  m.dark, transform: f)
+        func box(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>, _ r: Float, _ colour: SIMD3<Float>, _ material: MaterialID, arc: Int = 2) {
+            batch.add(SuitShapes.painted(Soft.box(lo, hi, radius: r, arc: arc), paint(colour)), material, transform: f)
+        }
+        // Shell (a little draft towards the base) and lid.
+        let shell = SuitShapes.deformed(Soft.box(SIMD3(-w / 2, 0, -d / 2), SIMD3(w / 2, split, d / 2), radius: 0.024, arc: 3)) { p in
+            let k = 1 - 0.025 * (1 - p.y / split)
+            return SIMD3(p.x * k, p.y, p.z * k)
+        }
+        batch.add(SuitShapes.painted(shell, paint(grey)), m.casePlastic, transform: f)
+        box(SIMD3(-w / 2, split + 0.003, -d / 2), SIMD3(w / 2, h, d / 2), 0.024, grey, m.casePlastic, arc: 3)
+        // Parting-line groove, and the rib moulded round the shell.
+        batch.add(Soft.piping(SIMD3(-w / 2 + 0.006, 0, -d / 2 + 0.006), SIMD3(w / 2 - 0.006, 0, d / 2 - 0.006), y: split + 0.0015,
+                              radius: 0.004, cornerRadius: 0.02), m.dark, transform: f)
+        batch.add(SuitShapes.painted(Soft.piping(SIMD3(-w / 2 + 0.003, 0, -d / 2 + 0.003), SIMD3(w / 2 - 0.003, 0, d / 2 - 0.003),
+                                                 y: split * 0.45, radius: 0.0045, cornerRadius: 0.024), paint(grey)),
+                  m.casePlastic, transform: f)
+        // Ribs across the lid, and a raised rim round its top.
+        for x in [Float(-0.12), -0.06, 0.06, 0.12] {
+            box(SIMD3(x - 0.008, h - 0.002, -d / 2 + 0.04), SIMD3(x + 0.008, h + 0.005, d / 2 - 0.05), 0.003, grey, m.casePlastic, arc: 1)
+        }
+        // Front (+Z): latches and padlock tabs across the parting line, the handle between them.
+        let front = d / 2
         for s in [Float(-1), 1] {
-            // Latches on the front face (+Z).
-            batch.add(Soft.box(SIMD3(s * 0.12 - 0.025, h * 0.5, d / 2 - 0.004), SIMD3(s * 0.12 + 0.025, h * 0.74, d / 2 + 0.014),
-                               radius: 0.004, arc: 1), m.dark, transform: f)
+            let x = s * 0.135
+            box(SIMD3(x - 0.028, split - 0.045, front - 0.006), SIMD3(x + 0.028, split - 0.012, front + 0.008), 0.004,
+                SIMD3(repeating: 0.2), m.dark, arc: 1)
+            box(SIMD3(x - 0.024, split - 0.03, front + 0.004), SIMD3(x + 0.024, split + 0.035, front + 0.016), 0.005,
+                SIMD3(repeating: 0.32), m.casePlastic, arc: 1)
+            box(SIMD3(x - 0.01, split + 0.012, front + 0.014), SIMD3(x + 0.01, split + 0.03, front + 0.019), 0.003,
+                SIMD3(repeating: 0.7), m.casePlastic, arc: 1)
+            // Padlock tabs: a pair, one on the shell and one on the lid.
+            let px = s * 0.205
+            box(SIMD3(px - 0.009, split - 0.022, front - 0.004), SIMD3(px + 0.009, split - 0.002, front + 0.012), 0.003, grey, m.casePlastic, arc: 1)
+            box(SIMD3(px - 0.009, split + 0.005, front - 0.004), SIMD3(px + 0.009, split + 0.025, front + 0.012), 0.003, grey, m.casePlastic, arc: 1)
         }
-        let handle = [SIMD3<Float>(-0.07, h * 0.66, d / 2), SIMD3(-0.07, h * 0.62, d / 2 + 0.035),
-                      SIMD3(0.07, h * 0.62, d / 2 + 0.035), SIMD3(0.07, h * 0.66, d / 2)]
-        batch.add(Soft.tube(handle, radius: 0.009, bend: 0.015, sides: 8), m.dark, transform: f)
+        for s in [Float(-1), 1] {
+            box(SIMD3(s * 0.07 - 0.012, split - 0.04, front - 0.004), SIMD3(s * 0.07 + 0.012, split - 0.01, front + 0.014), 0.004,
+                SIMD3(repeating: 0.2), m.dark, arc: 1)
+        }
+        let grip = [SIMD3<Float>(-0.068, split - 0.03, front + 0.012), SIMD3(-0.06, split - 0.06, front + 0.03),
+                    SIMD3(0.06, split - 0.06, front + 0.03), SIMD3(0.068, split - 0.03, front + 0.012)]
+        batch.add(Soft.tube(grip, radius: 0.0095, bend: 0.018, sides: 10), m.rubber, transform: f)
+        // Hinge along the back, in knuckles.
+        for k in 0..<6 {
+            let x0 = -w / 2 + 0.05 + Float(k) * (w - 0.1) / 6
+            batch.add(Shapes.cylinder(from: SIMD3(x0 + 0.003, split, -d / 2 - 0.006), to: SIMD3(x0 + (w - 0.1) / 6 - 0.003, split, -d / 2 - 0.006),
+                                      radius: 0.0085, segments: 12), m.dark, transform: f)
+        }
+        // Pressure-purge valve on the lid's front, and an inventory tag beside it.
+        batch.add(Shapes.cylinder(from: SIMD3(0.0, split + 0.03, front - 0.002), to: SIMD3(0.0, split + 0.03, front + 0.009),
+                                  radius: 0.014, segments: 20), m.dark, transform: f)
+        box(SIMD3(-0.205, h - 0.0015, 0.04), SIMD3(-0.105, h + 0.0015, 0.1), 0.0015, SIMD3(0.75, 0.62, 0.12), m.casePlastic, arc: 1)
+        for k in 0..<7 {
+            let x = -0.195 + Float(k) * 0.0115
+            box(SIMD3(x, h + 0.001, 0.05), SIMD3(x + 0.004 + 0.003 * Float(k % 3), h + 0.0022, 0.075), 0.0005,
+                SIMD3(repeating: 0.06), m.casePlastic, arc: 1)
+        }
     }
 
     /// A survey stake: an aluminium pole with a small stiffened pennant (no air to

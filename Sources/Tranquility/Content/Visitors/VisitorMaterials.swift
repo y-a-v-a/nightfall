@@ -15,6 +15,8 @@ struct VisitorMaterials {
     let metal: MaterialID
     /// The gold-coated sun visor.
     let gold: MaterialID
+    /// The camera case: moulded polypropylene with a fine matte texture.
+    let casePlastic: MaterialID
     /// Boot soles, tripod feet, cable.
     let rubber: MaterialID
     /// Black plastics: lamp housings, displays, knobs, panel housings.
@@ -40,6 +42,9 @@ struct VisitorMaterials {
 
         m = Material(name: "visitor.hard", baseColor: SIMD3(0.76, 0.76, 0.745), roughness: 0.36)
         hard = scene.add(m)
+
+        m = Material(name: "visitor.case", baseColor: SIMD3(0.8, 0.8, 0.8), roughness: 0.62)
+        casePlastic = scene.add(m)
 
         m = Material(name: "visitor.metal", baseColor: SIMD3(0.86, 0.865, 0.87), metallic: 1, roughness: 0.3)
         metal = scene.add(m)
