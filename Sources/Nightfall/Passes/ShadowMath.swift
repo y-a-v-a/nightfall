@@ -65,12 +65,12 @@ public enum CascadeFitting {
     ///     has moved that far. That is what lets a cascade be cached.
     public static func fit(cameraView: simd_float4x4, tanHalfFovY: Float, aspect: Float, near: Float, maxDistance: Float,
                            count: Int, resolution: Int, towardsLight: SIMD3<Float>, casterBounds: AABB,
-                           snapFraction: Float = 0) -> [Cascade] {
+                           snapFraction: Float = 0, splitLambda: Float = 0.9) -> [Cascade] {
         let invView = cameraView.inverse
         let camPos = invView.columns.3.xyz
         let forward = -simd_normalize(invView.columns.2.xyz)
         let k = tanHalfFovY * (1 + aspect * aspect).squareRoot()
-        let splitFars = splits(count: count, near: near, far: maxDistance)
+        let splitFars = splits(count: count, near: near, far: maxDistance, lambda: splitLambda)
         let rotation = lightRotation(towardsLight: towardsLight)
         let dir = simd_normalize(towardsLight)
         var cascades: [Cascade] = []

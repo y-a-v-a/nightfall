@@ -105,7 +105,7 @@ public final class ReflectionPass: RenderPass {
         params.frame = UInt32(truncatingIfNeeded: frame.frameIndex)
         params.maxDistance = Self.maxDistance
         params.emissiveClamp = Self.emissiveClamp
-        params.maxRadiance = Self.maxRadiance
+        params.maxRadiance = Self.fireflyClamp(frame, base: Self.maxRadiance)
         let prevOffset = RTPixelPattern.offset(frame: frame.frameIndex - 1, scale: scale)
         params.tuning = SIMD4(Self.screenIterations, max(settings.maxRoughness, 0.01), Self.maxHistoryRough, Self.spatialRadius)
         params.tuning2 = SIMD4(Float(prevOffset.x), Float(prevOffset.y), Self.maxHistoryMirror,

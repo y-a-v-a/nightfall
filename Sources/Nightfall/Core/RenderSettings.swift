@@ -26,6 +26,16 @@ public struct RenderSettings: Equatable, Sendable {
         public var contactShadows = true
         /// Length of the contact-shadow ray (m).
         public var contactShadowLength: Float = 0.25
+        /// Contact shadows for the directional light (sun or moon) too, over the same length.
+        /// Worth it under a low sun on open ground, where the cascades' bias lifts the start of
+        /// every long shadow off its caster by a few texels. Off by default (the night scenes
+        /// were tuned without it).
+        public var directionalContactShadows = false
+        /// How the cascade splits are spread between the near plane and `maxDistance`: 0 =
+        /// uniform, 1 = logarithmic ("practical split scheme"). Large ranges (a horizon
+        /// kilometres away with centimetre detail at the feet) want values close to 1 so the
+        /// first cascade stays small.
+        public var splitLambda: Float = 0.9
         /// Work out shadow visibility at half resolution and upsample it
         /// with a depth-aware filter (cheaper; edges a little softer). On in
         /// every real-time preset (saves 3-4 ms on an M2 at 1440p output; the
@@ -62,6 +72,14 @@ public struct RenderSettings: Equatable, Sendable {
         /// which with a flickering light is nearly every frame (the `film`
         /// look was rendered that way and keeps it).
         public var ignoreLightFlicker = true
+        /// Rays (GI, reflections, cache probes) that leave the traced range above the highest
+        /// point of the scene and going up see the sky, not the irradiance cache. The cache's L1
+        /// probes cannot hold a dark sky over a lit ground: their radiance rings into the sky
+        /// directions, which lights open ground from above. Under a black sky (an airless world)
+        /// that is most of the bounce light on open ground; under Earth's sky it makes open
+        /// ground 20-40 % darker by day and lighter at night than it should be. Off by default
+        /// so scenes tuned with the cache keep their look.
+        public var exactSkyAboveScene = false
     }
 
     public struct Reflections: Equatable, Sendable {
@@ -425,6 +443,7 @@ public struct RenderSettings: Equatable, Sendable {
         let floatFields: [WritableKeyPath<RenderSettings, Float>] = [
             \.shadows.maxDistance,
             \.shadows.contactShadowLength,
+            \.shadows.splitLambda,
             \.reflections.maxRoughness,
             \.reflections.mirrorRayLength,
             \.volumetrics.froxelRange,
@@ -525,6 +544,7 @@ public struct RenderSettings: Equatable, Sendable {
         s.shadows.maxDistance = max(Float.leastNonzeroMagnitude, s.shadows.maxDistance)
         // Contact shadow length: at least 0.
         s.shadows.contactShadowLength = max(0, s.shadows.contactShadowLength)
+        s.shadows.splitLambda = clamp(s.shadows.splitLambda, 0, 1)
         // GI rays per pixel: 1...16.
         s.gi.raysPerPixel = clamp(s.gi.raysPerPixel, 1, 16)
         // GI history: 1...1024 frames.

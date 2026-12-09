@@ -213,6 +213,9 @@ public struct NFSceneUniforms {
     public var waterSurfaceCount: UInt32 = 0
     public var textureCount: UInt32 = 0
     public var flags: UInt32 = 0
+    public var planetDirection = SIMD4<Float>(0, 1, 0, 0)
+    public var planetRadiance = SIMD4<Float>(repeating: 0)
+    public var sceneExtent = SIMD4<Float>(repeating: 0)
     public init() {}
 }
 

@@ -39,6 +39,7 @@ final class ShaderTypesLayoutTests: XCTestCase {
             Probe(name: "NFSceneUniforms", metal: "sizeof(NFSceneUniforms)", swift: MemoryLayout<NFSceneUniforms>.stride),
             Probe(name: "NFSceneUniforms.directionalColor", metal: "__builtin_offsetof(NFSceneUniforms, directionalColor)", swift: MemoryLayout<NFSceneUniforms>.offset(of: \.directionalColor)!),
             Probe(name: "NFSceneUniforms.areaLightCount", metal: "__builtin_offsetof(NFSceneUniforms, areaLightCount)", swift: MemoryLayout<NFSceneUniforms>.offset(of: \.areaLightCount)!),
+            Probe(name: "NFSceneUniforms.planetRadiance", metal: "__builtin_offsetof(NFSceneUniforms, planetRadiance)", swift: MemoryLayout<NFSceneUniforms>.offset(of: \.planetRadiance)!),
             Probe(name: "NFDrawData", metal: "sizeof(NFDrawData)", swift: MemoryLayout<NFDrawData>.stride),
             Probe(name: "NFShadowData", metal: "sizeof(NFShadowData)", swift: MemoryLayout<NFShadowData>.stride),
             Probe(name: "NFShadowData.cascadeCount", metal: "__builtin_offsetof(NFShadowData, cascadeCount)", swift: MemoryLayout<NFShadowData>.offset(of: \.cascadeCount)!),
@@ -60,7 +61,7 @@ final class ShaderTypesLayoutTests: XCTestCase {
         XCTAssertEqual(MemoryLayout<NFDistantLight>.stride, 32)
         XCTAssertEqual(MemoryLayout<NFDistantLightTile>.stride, 48)
         XCTAssertEqual(MemoryLayout<NFWaterSurface>.stride, 144)
-        XCTAssertEqual(MemoryLayout<NFSceneUniforms>.stride, 272)
+        XCTAssertEqual(MemoryLayout<NFSceneUniforms>.stride, 320)
         XCTAssertEqual(MemoryLayout<NFDrawData>.stride, 16)
         XCTAssertEqual(MemoryLayout<NFShadowData>.stride, 320)
         XCTAssertEqual(MemoryLayout<NFLocalShadow>.stride, 96)

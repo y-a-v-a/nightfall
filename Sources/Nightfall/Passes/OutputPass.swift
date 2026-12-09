@@ -88,7 +88,56 @@ public final class OutputPass: RenderPass {
         var lutGeneration: Int
     }
 
+    /// Mirrors SunGlareParams in Output.metal.
+    struct SunGlareParams {
+        var dir = SIMD4<Float>.zero
+        var excess = SIMD4<Float>.zero
+        var weights: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>,
+                      SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero, .zero, .zero, .zero, .zero)
+        var levels: UInt32 = 0
+        var pad0: UInt32 = 0, pad1: UInt32 = 0, pad2: UInt32 = 0
+    }
+    private let sunVisibilityKernel: ComputeKernel
+    /// float4: visible share of the sun's disc, its centre in output uv (written by the GPU each frame).
+    private let sunVisibility: MTLBuffer
+
+    /// The sun's glare for this frame (zero levels = none): the illuminance the sky pass had to
+    /// clip off the disc (NF_RADIANCE_MAX), spread with the bloom levels' weights.
+    func sunGlare(frame: FrameContext, glareApplied: Bool) -> SunGlareParams {
+        var g = SunGlareParams()
+        let env = frame.sceneModel.environment
+        guard glareApplied, env.sunIlluminance > 0, frame.settings.post.bloom,
+              let levels = frame.resources.textureIfPresent(BloomPass.downKey)?.mipmapLevelCount, levels > 1 else { return g }
+        let atmo = AtmosphereModel.params(frame: frame)
+        let r = atmo.sunDir.w
+        // What the clamped disc still holds: NF_RADIANCE_MAX over its solid angle.
+        let stored = Self.radianceMax * Float.pi * r * r
+        let excess = simd_max(atmo.sunDisc.xyz - SIMD3(repeating: stored), .zero)
+        guard excess.max() > 0 else { return g }
+        let pixelAngle = 2 * frame.uniforms.tanHalfFovY / max(Float(frame.outputSize.y), 1)
+        let post = frame.settings.post
+        let w = GlareModel.bloomWeights(levels: levels, strength: post.bloomStrength, tail: post.bloomTail,
+                                        halation: post.halation, halationRadius: post.halationRadius,
+                                        optics: GlareModel.optics(frame: frame), diffraction: post.diffractionGlare)
+        var list = [SIMD4<Float>](repeating: .zero, count: 8)
+        for i in 0..<min(levels, 8) { list[i] = SIMD4(w[i], 0.75 * GlareModel.bloomLevelRadius(i)) }
+        g.weights = (list[0], list[1], list[2], list[3], list[4], list[5], list[6], list[7])
+        g.dir = SIMD4(atmo.sunDir.xyz, r)
+        g.excess = SIMD4(excess / (pixelAngle * pixelAngle), atmo.horizon.x)
+        g.levels = UInt32(min(levels, 8))
+        return g
+    }
+
+    /// NF_RADIANCE_MAX in Common.h.
+    static let radianceMax: Float = 60000
+
     public init(context: RenderContext) throws {
+        sunVisibilityKernel = try ComputeKernel(context, file: "Output.metal", function: "output_sun_visibility")
+        guard let vis = context.device.makeBuffer(length: 16, options: .storageModePrivate) else {
+            throw NightfallError.resourceCreationFailed("output.sunVisibility")
+        }
+        vis.label = "output.sunVisibility"
+        sunVisibility = vis
         device = context.device
         fullscreen = try FullscreenPass(context, file: "Output.metal", fragment: "output_fragment",
                                         prewarm: [.bgra8Unorm_srgb])
@@ -204,9 +253,19 @@ public final class OutputPass: RenderPass {
             }
             bakedKey = key
         }
+        let sun = sunGlare(frame: frame, glareApplied: glareApplied && frame.debugView == .final)
+        if sun.levels > 0 {
+            try sunVisibilityKernel.dispatch(frame, width: 1, label: "sunVisibility") { enc in
+                enc.setTexture(r.texture(.depth), index: 0)
+                enc.setValue(sun, index: NFBufferIndex.pass)
+                enc.setBuffer(sunVisibility, offset: 0, index: NFBufferIndex.pass + 1)
+            }
+        }
         try fullscreen.draw(frame, to: [target]) { enc in
             enc.setFragmentBuffer(r.buffer(.exposure), offset: 0, index: NFBufferIndex.pass)
             enc.setFragmentValue(params, index: NFBufferIndex.pass + 1)
+            enc.setFragmentValue(sun, index: NFBufferIndex.pass + 2)
+            enc.setFragmentBuffer(sunVisibility, offset: 0, index: NFBufferIndex.pass + 3)
             // One call per slot (an array literal here was a heap allocation every frame).
             enc.setFragmentTexture(r.texture(.postColor), index: 0)
             enc.setFragmentTexture(r.texture(.bloomPyramid), index: 1)

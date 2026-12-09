@@ -124,7 +124,7 @@ public final class DiffuseGIPass: RenderPass {
         params.maxDistance = Self.maxDistance
         params.aoRadius = Self.aoRadius
         params.emissiveClamp = Self.emissiveClamp
-        params.maxRadiance = Self.maxRadiance
+        params.maxRadiance = Self.fireflyClamp(frame, base: Self.maxRadiance)
         let prevOffset = RTPixelPattern.offset(frame: frame.frameIndex - 1, block: block)
         // A light changed in the last few frames: keep the history short, so the
         // new bounce light shows within about ten frames.

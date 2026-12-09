@@ -609,7 +609,7 @@ public final class ShadowPass: RenderPass {
         let fitted = CascadeFitting.fit(cameraView: u.view, tanHalfFovY: u.tanHalfFovY, aspect: u.aspect, near: u.nearPlane,
                                         maxDistance: s.maxDistance, count: count, resolution: s.cascadeResolution,
                                         towardsLight: light.direction, casterBounds: casterBounds,
-                                        snapFraction: cascadeSnapFraction)
+                                        snapFraction: cascadeSnapFraction, splitLambda: s.splitLambda)
         if cascadeRecords.count != count { cascadeRecords = Array(repeating: nil, count: count) }
         let depth = frame.texture(.shadowCascades)
         let cache = frame.texture(Self.cascadeCacheKey)

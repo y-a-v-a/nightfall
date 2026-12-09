@@ -282,8 +282,8 @@ A pass's private textures use keys prefixed with the pass name
 (`BufferSpec(perFrame: true)`) for data the CPU writes every frame.
 
 Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
-5 unlit emissive. Skin is identified by this id; there is no stencil buffer
-(`depth` has no stencil).
+5 unlit emissive, 6 regolith (see "Airless worlds"). Skin is identified by this
+id; there is no stencil buffer (`depth` has no stencil).
 
 ### Pass order (maps to the article's stages)
 
@@ -454,7 +454,8 @@ Each header has one owner. Others include it but ask the owner for changes.
   expected.
 - `Environment`: atmosphere, moon direction/phase/illuminance, star field,
   cloud layer, fog density and height falloff, city emission map, wind,
-  ambient term (fallback for GI misses, glass and in-water scattering).
+  ambient term (fallback for GI misses, glass and in-water scattering),
+  optional planet in the sky (see "Airless worlds").
 - `WaterSurface`: plane or mesh, wave spectrum parameters, absorption, scattering.
 - `PlanarMirror`: a plane, its bounds and its glass area. `Scene.planarMirrors`
   lists them; when it is nil (the default) they are found automatically from
@@ -476,6 +477,92 @@ argument buffer), and the instance acceleration structure (one compacted
 BLAS per mesh, built once; the TLAS is refit every frame while dynamic
 instances exist). TLAS instance i is scene instance i, and BLAS geometry g is
 submesh g. `RayTracing.h` turns a hit into a shaded surface.
+
+## Airless worlds, the planet and regolith
+
+**Vacuum.** `Environment.airless(planetRadius:)` turns off everything that
+scatters or glows: Rayleigh, Mie and ozone scales 0, no fog or marine layer, no
+clouds, sky glow, city light, ambient fallback or star twinkle, and no moon
+light. With no air (`Atmosphere.isVacuum`):
+
+- The sky above the horizon is exactly 0 apart from the sun disc, stars, a
+  visible moon and the planet; below it, the sky-view LUT's ground (lit
+  ground of albedo `Atmosphere.groundAlbedo`), sampled at least 2.5 texels
+  below the horizon row so its B-spline does not smear it upwards.
+- The horizon is the geometric horizon of a sphere of `planetRadius` seen from
+  the camera's altitude h: cos = −sqrt(h (2R + h)) / (R + h), computed in
+  double on the CPU (`AtmosphereParams.horizon`). The sun's light fades over
+  its own disc across it; the disc, moon and stars are cut pixel by pixel.
+- The sun reaches the ground undimmed and unreddened (transmittance exactly 1,
+  `AtmosphereModel.sunThroughAir`).
+- `VolumetricFogPass` is skipped when nothing fills the air
+  (`Environment.hasNoParticipatingMedium`), and its neutral composite is
+  skipped when there are no clouds to blend.
+
+**Sun disc.** Drawn at its real luminance: illuminance / (pi r^2) with limb
+darkening 1 − 0.6 (1 − mu) (mean 0.8), r = 0.00465 rad, about 1.9e9 nits in
+space. Every lighting buffer is clamped below the fp16 limit with the colour
+kept (`nf_clamp_radiance`, 60 000 nits), which also stops a mirror's or gold
+foil's sun glint (the disc-widened GGX in `nf_eval_moon`) from turning into
+inf. The light the clamp takes off the disc is put back by OutputPass in fp32
+as the same glare the bloom levels make: level i as a Gaussian of sigma 0.75 ·
+2^(i+1) output pixels with the level's RGB weight, times the share of the disc
+that is visible (64 points against the depth buffer, the screen edge and the
+horizon; `output_sun_visibility`). Ray misses never add the sun: its glint on
+every surface comes from the direct light. Ray-traced GI and reflections clamp
+each ray at max(4000 nits, 2 / exposure), so daylight bounces are not cut.
+
+**Planet.** `Environment.planet` (`Planet`: direction, angular radius, optional
+equirectangular albedo `TextureID` with pole axis and rotation, fallback
+colour, albedo scale, optional limb glow) is drawn by SkyPass as a sphere lit
+by the sun with Lambert's law, opaque on its night side (it hides the stars).
+Ray misses see a disc of its mean radiance E A / pi · (2/3) · Phi(alpha), with
+Phi(alpha) = (sin alpha + (pi − alpha) cos alpha) / pi the phase law of a
+Lambert sphere (Russell 1916) at phase angle alpha. `Environment.planetLight`
+gives the illuminance it sends to the ground (Earth full from the Moon, 10-15
+lux) and `usePlanetAsNightLight()` makes it the night's directional light
+through the moon slot with `Moon.discVisible = false`; ray misses then leave
+the disc out so its light is not counted twice.
+
+**Regolith (shading model 6).** `BRDF.h nf_regolith_factor`:
+
+    f_r = baseColor / pi · s(mu0, mu, g) / A(mu0)
+    s   = P(g) · [2 L(g) / (mu0 + mu) + 1 − L(g)] · (1 + B(g))
+    L(g) = clamp(1 − 0.019 g + 2.42e-4 g^2 − 1.46e-6 g^3, 0, 1)    (g in degrees)
+    P(g) = (1 − xi^2) / (1 + xi^2 − 2 xi cos g)^1.5,  xi = 0.25
+    B(g) = B0 / (1 + tan(g/2) / h),  B0 = 1,  h = 0.06
+    A(m) = 1.006 (2.2707 + 1.22899 m − 0.408521 m^2 − 1.596575 m ln(1 + 1/m))
+
+mu0 = N·L, mu = N·V, g the phase angle (cos g = L·V). L(g) is McEwen's
+lunar-Lambert weight (McEwen 1996, Clementine; L = 1 is Lommel-Seeliger, the
+flat full moon). P is a Henyey-Greenstein backscattering lobe in phase angle
+(Hapke's single-particle phase function; lunar b = 0.2-0.3, Hapke 2012). B is
+Hapke's shadow-hiding opposition surge (Hapke 1986); lunar fits give
+h = 0.05-0.07 and B0 near 1 (Helfenstein & Veverka 1987, Hapke 2012). A(mu0)
+is a fit (within 0.6 %) of the shape's directional albedo (1/pi) ∫ s mu dω,
+raised 0.6 % so it is never below it: the directional-hemispherical
+reflectance is baseColor (−1.2 %, +0 %) at every incidence, so baseColor ≤ 1
+conserves energy and baseColor means the same albedo as for a Lambert surface.
+The hemispherical-directional reflectance (uniform light) is baseColor ± 4 %,
+so the bounce light is applied as Lambert's (GI times baseColor). No specular
+lobe; metallic is forced to 0 and roughness to 1, so the reflection passes
+leave it alone. Used by the deferred directional light, area lights (towards
+the light's centre; the Monte Carlo reference per sample) and the ray-traced
+hit lighting (the direct sample); SkinPass and the forward passes (glass,
+water) do not see it.
+
+**Irradiance cache under a black sky.** The cache's L1 probes cannot hold a
+black sky over a lit ground: their radiance rings into the sky directions.
+With `gi.exactSkyAboveScene`, rays that leave the traced range above the
+highest point of the scene and going up take the sky instead of the cache
+(`NFSceneUniforms.sceneExtent`, `rt_beyond_scene_top`). Off by default (it
+makes open ground under Earth's sky 20-40 % brighter by day and darker at
+night than the scenes were tuned with); on for airless scenes.
+
+**Shadows for a low sun on open ground.** `shadows.maxDistance` up to the
+horizon (2.5 km), `shadows.splitLambda` close to 1 (0.97) so the first
+cascade stays a few metres deep, and `shadows.directionalContactShadows` to
+close the gap the cascades' bias leaves at the foot of every caster.
 
 ## Settings
 

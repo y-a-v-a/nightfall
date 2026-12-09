@@ -59,12 +59,15 @@ struct RTLightingContext {
 
 // Sky radiance along `dir`: skyViewLUT through Sky.h when SkyPass has
 // registered it, otherwise a local gradient from the environment's sky glow.
+// The planet's disc (Environment.planet) is added where the ray points at it (Sky.h); the sun is
+// not: the directional light already accounts for it at every surface.
 inline float3 rt_sky_radiance(constant NFSceneResources& scene, RTLightingContext ctx, float3 dir) {
-    if (ctx.hasSkyLUT) return nf_sample_sky(ctx.skyLUT, dir);
     constant NFSceneUniforms& su = *scene.uniforms;
+    float3 planet = nf_sky_planet_disc(su, dir);
+    if (ctx.hasSkyLUT) return nf_sample_sky(ctx.skyLUT, dir) + planet;
     float e = max(dir.y, 0.0f);
     float3 glow = su.skyGlow.rgb * pow(1.0f - e, max(su.skyGlow.w, 1.0f));
-    return dir.y >= 0.0f ? glow + su.ambient.rgb : su.skyGlow.rgb * 0.3f;
+    return (dir.y >= 0.0f ? glow + su.ambient.rgb : su.skyGlow.rgb * 0.3f) + planet;
 }
 
 // MARK: - Tracing through glass
@@ -364,6 +367,13 @@ inline bool rt_emission_counts(constant NFSceneResources& scene, float3 P) {
     return true;
 }
 
+// True when the ray from P along dir can only reach the sky: P is above the highest point of
+// any geometry (NFSceneUniforms.sceneExtent) and the ray does not go down.
+inline bool rt_beyond_scene_top(constant NFSceneResources& scene, float3 P, float3 dir) {
+    float4 e = scene.uniforms->sceneExtent;
+    return e.y > 0.0f && dir.y >= 0.0f && P.y > e.x;
+}
+
 // MARK: - Lighting a hit
 
 // The simplified material rays see: Lambert, with a metal's colour folded in
@@ -448,10 +458,15 @@ inline RTHitResult rt_shade_hit(constant NFSceneResources& scene, RTLightingCont
             E = 0.0f;
         }
     }
+    // Regolith (BRDF.h): the direct sample through its lobe towards the sampled light; the
+    // cached bounce light as Lambert (its hemispherical-directional reflectance is its albedo
+    // within 4 %), and no specular.
+    bool regolith = s.surface.shadingModel == NFShadingModelRegolith;
+    if (regolith && any(E > 0.0f)) E *= nf_regolith_factor(N, Ll, V);
     E += Ec;
     float3 radiance = Le + diffuseColor * NF_INV_PI * E * s.surface.occlusion;
 
-    if ((flags & RT_SHADE_SPECULAR) != 0u) {
+    if ((flags & RT_SHADE_SPECULAR) != 0u && !regolith) {
         float NdotV = saturate(dot(N, V));
         float3 R = reflect(dir, N);
         float3 Ls;

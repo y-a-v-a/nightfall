@@ -338,7 +338,8 @@ inline float3 sky_stars(float3 d, float pixelAngle, constant AtmosphereParams& a
     float t = a.misc.x;
     float flick = sin(t * 7.3f + phase) * 0.6f + sin(t * 13.1f + phase * 2.3f) * 0.4f;
     float airmass = 1.0f - smoothstep(0.0f, 0.6f, d.y);
-    float twinkle = 1.0f + a.stars.w * (0.15f + 0.6f * airmass) * flick;
+    // Twinkling is the air's turbulence: none in vacuum (horizon.y = 0).
+    float twinkle = 1.0f + a.stars.w * a.horizon.y * (0.15f + 0.6f * airmass) * flick;
     float fade = saturate(limit - mag);                 // faint stars fade in, no popping
     float peak = a.stars.x * exp2(-1.3287712f * mag);   // 10^(-0.4 m)
     return sky_blackbody(kelvin) * peak * w * twinkle * fade;
@@ -356,6 +357,64 @@ inline float sky_moon_albedo(float2 p) {
     return 1.0f - 0.38f * saturate(m) + 0.04f;
 }
 
+// MARK: - Planet
+
+// The planet (Environment.planet, AtmosphereParams planet*) along `dir`: its radiance (nits)
+// and how much of the pixel it covers (`coverage`, 0..1, antialiased over about a pixel).
+// A sphere of angular radius R lit by the sun with Lambert's law (so its phase follows from
+// the directions), albedo from the equirectangular texture or the mean colour, plus an
+// optional thin limb glow for a planet with air. The night side is black and opaque.
+inline float3 sky_planet(float3 dir, float pixelAngle, constant NFSceneResources& scene, constant AtmosphereParams& a,
+                         thread float& coverage) {
+    coverage = 0.0f;
+    if (a.planetSun.w <= 0.0f) return float3(0.0f);
+    float R = a.planetDir.w;
+    float3 C = a.planetDir.xyz;
+    float cosA = dot(dir, C);
+    if (cosA < cos(R + 2.0f * pixelAngle)) return float3(0.0f);
+    // sin and angle of the offset from the centre, accurate for small discs (acos of a cosine
+    // near 1 is not).
+    float d = length(cross(dir, C));
+    float ang = atan2(d, cosA);
+    coverage = 1.0f - smoothstep(R - 0.6f * pixelAngle, R + 0.6f * pixelAngle, ang);
+    if (coverage <= 0.0f) return float3(0.0f);
+    // The visible point of the sphere (centre at distance 1, radius sin R) and its normal.
+    float sR = sin(R);
+    float dd = min(d, sR * 0.9995f);
+    float t = cosA - sqrt(max(sR * sR - dd * dd, 0.0f));
+    float3 N = normalize(dir * t - C);
+    float mu0 = dot(N, a.sunDir.xyz);
+    float3 albedo = a.planetAlbedo.rgb;
+    int tex = int(a.planetAlbedo.w);
+    if (tex >= 0 && uint(tex) < scene.uniforms->textureCount) {
+        // Planet frame: z = pole, x = the meridian facing the viewer at rotation 0, y = east.
+        float3 pole = a.planetAxis.xyz;
+        float3 x = -C - dot(-C, pole) * pole;
+        if (dot(x, x) < 1e-8f) { float3 b; nf_basis(pole, x, b); }
+        x = normalize(x);
+        float3 y = cross(pole, x);
+        float lon = atan2(dot(N, y), dot(N, x)) + a.planetAxis.w;
+        float lat = asin(clamp(dot(N, pole), -1.0f, 1.0f));
+        float2 tuv = float2(fract(lon * (0.5f * NF_INV_PI) + 1.0f), 0.5f - lat * NF_INV_PI);
+        texture2d<float> t2 = scene.textures[tex].texture;
+        // A pixel spans pixelAngle / sin R of the unit sphere: that many radians of longitude.
+        float lod = log2(max(float(t2.get_width()) * 0.5f * NF_INV_PI * pixelAngle / max(sR, 1e-6f), 1.0f));
+        constexpr sampler planetSampler(filter::linear, mip_filter::linear, s_address::repeat, t_address::clamp_to_edge);
+        albedo = t2.sample(planetSampler, tuv, level(lod)).rgb * a.planetLimb.w;
+    }
+    float3 E = a.planetSun.rgb;
+    float3 L = albedo * E * (max(mu0, 0.0f) * NF_INV_PI);
+    if (any(a.planetLimb.rgb > 0.0f)) {
+        // Thin air along the limb: brightest at grazing view, on the day side, reaching a little
+        // past the terminator (sunlight crosses the atmosphere there).
+        float z = saturate(dot(N, -dir));
+        float rim = pow(1.0f - z, 3.0f);
+        float day = smoothstep(-0.15f, 0.35f, mu0);
+        L += a.planetLimb.rgb * E * (NF_INV_PI * rim * day);
+    }
+    return L;
+}
+
 // MARK: - Background
 
 kernel void sky_background(depth2d<float, access::read> depth [[texture(0)]],
@@ -363,30 +422,56 @@ kernel void sky_background(depth2d<float, access::read> depth [[texture(0)]],
                            texture2d<float> transmittance [[texture(2)]],
                            texture2d<float, access::write> sceneColor [[texture(3)]],
                            constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
+                           constant NFSceneResources& scene [[buffer(NFBufferIndexScene)]],
                            constant AtmosphereParams& a [[buffer(NFBufferIndexPass)]],
                            uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= sceneColor.get_width() || gid.y >= sceneColor.get_height()) return;
+    if (gid.x >= uint(frame.renderSize.x) || gid.y >= uint(frame.renderSize.y)) return;
     if (depth.read(gid) > 0.0f) return;
     float2 uv = nf_pixel_uv(gid, frame.invRenderSize);
     float3 dir = nf_view_ray(uv, frame);
-    float3 c = sky_sample_bspline(skyView, nf_sky_view_uv(dir));
-
     float pixelAngle = 2.0f * frame.tanHalfFovY * frame.invRenderSize.y;
     float r0 = a.planet.x + max(a.camera.w, 0.0005f);
+    // How much of this pixel lies above the planet's geometric horizon: below it the planet
+    // itself hides the sun, moon, planet and stars.
+    float above = atmo_horizon_coverage(a, dir, pixelAngle);
+
+    float3 c;
+    if (a.horizon.y > 0.0f) {
+        c = sky_sample_bspline(skyView, nf_sky_view_uv(dir));
+    } else {
+        // No air: nothing scatters, so above the horizon the sky is black (or the painted glow,
+        // if the content asks for one) and below it is the planet's lit surface from the LUT.
+        // The horizon is a hard edge here, which the LUT's smooth filter would smear: the ground
+        // is sampled at least 2.5 texels below the horizon row and the edge is the pixel's own.
+        float3 sky = 0.0f;
+        if (a.city.w <= 0.0f && dir.y >= 0.0f) {
+            sky = a.skyGlowFallback.rgb * pow(1.0f - saturate(dir.y), max(a.skyGlowFallback.w, 1.0f));
+        }
+        float3 ground = 0.0f;
+        if (above < 1.0f) {
+            float eH = asin(clamp(a.horizon.x, -1.0f, 0.0f));
+            float vH = 0.5f + 0.5f * sqrt(abs(eH) / (0.5f * NF_PI));
+            float2 guv = nf_sky_view_uv(dir);
+            guv.y = max(guv.y, vH + 2.5f / float(skyView.get_height()));
+            ground = sky_sample_bspline(skyView, guv);
+        }
+        c = mix(ground, sky, above);
+    }
 
     // Moon disc: Lommel-Seeliger shading for the phase, mild limb darkening,
     // maria, faint earthshine; normalised on the CPU so the disc integrates
-    // to the content's moon illuminance.
+    // to the content's moon illuminance. Not drawn when the content uses the
+    // moon only as a light (Environment.Moon.discVisible).
     float coverage = 0.0f;
     float R = a.moonDir.w;
     float cosA = dot(dir, a.moonDir.xyz);
-    if (cosA > cos(R + 4.0f * pixelAngle) && a.moonGround.x + a.moonGround.y + a.moonGround.z > 0.0f) {
+    if (a.horizon.z > 0.0f && cosA > cos(R + 4.0f * pixelAngle) && a.moonGround.x + a.moonGround.y + a.moonGround.z > 0.0f) {
         float3 ax = a.moonDisc.xyz;
         float3 ay = cross(a.moonDir.xyz, ax);
         float2 p = float2(dot(dir, ax), dot(dir, ay)) / R;
         float rr = length(p);
         float px = pixelAngle / R;
-        coverage = 1.0f - smoothstep(1.0f - 0.6f * px, 1.0f + 0.6f * px, rr);
+        coverage = (1.0f - smoothstep(1.0f - 0.6f * px, 1.0f + 0.6f * px, rr)) * above;
         float2 q = rr > 0.999f ? p * (0.999f / rr) : p;
         float z = sqrt(max(0.0f, 1.0f - dot(q, q)));
         float alpha = a.moonGround.w;
@@ -399,24 +484,36 @@ kernel void sky_background(depth2d<float, access::read> depth [[texture(0)]],
         c += a.moonGround.rgb * shade * a.moonDisc.w * coverage;
     }
 
-    // Stars on the un-jittered ray, dimmed by the air along the view.
+    // The planet (Environment.planet): a lit sphere that hides the stars behind it.
+    float planetCoverage = 0.0f;
+    float3 planetL = sky_planet(dir, pixelAngle, scene, a, planetCoverage);
+    c = mix(c, planetL, planetCoverage * above);
+    coverage = max(coverage, planetCoverage * above);
+
+    // Stars on the un-jittered ray, dimmed by the air along the view, hidden by the planet's
+    // horizon and by the moon and planet discs.
     float4 ps = frame.invViewProjNoJitter * float4(nf_uv_to_ndc(uv), 1.0f, 1.0f);
     float3 stableDir = normalize(ps.xyz / ps.w - frame.cameraPosition.xyz);
     float3 stars = sky_stars(stableDir, pixelAngle, a);
     if (any(stars > 0.0f)) {
-        c += stars * atmo_transmittance(transmittance, a, r0, stableDir.y) * (1.0f - coverage);
+        c += stars * atmo_transmittance(transmittance, a, r0, stableDir.y) * (1.0f - coverage) * above;
     }
 
-    // Sun disc (day scenes only).
+    // Sun disc: illuminance / solid angle with limb darkening (mean 0.8 over the disc), dimmed by
+    // the air along its direction and cut by the horizon pixel by pixel. About 1.9e9 nits in
+    // space, far past what rgba16Float holds: the pixel is clamped to NF_RADIANCE_MAX and the
+    // light the clamp removes reaches the picture as glare (SkyPass's sun glare, OutputPass).
     if (a.sunE.w > 0.0f) {
         float Rs = a.sunDir.w;
-        float ang = acos(clamp(dot(dir, a.sunDir.xyz), -1.0f, 1.0f));
+        // atan2 of sine and cosine: acos of a cosine this close to 1 is off by 0.0003 rad in
+        // float, 7 % of the disc's radius.
+        float ang = atan2(length(cross(dir, a.sunDir.xyz)), dot(dir, a.sunDir.xyz));
         if (ang < Rs + 2.0f * pixelAngle) {
             float cov = 1.0f - smoothstep(Rs - pixelAngle, Rs + pixelAngle, ang);
             float mu = sqrt(saturate(1.0f - (ang / Rs) * (ang / Rs)));
             float limb = 1.0f - 0.6f * (1.0f - mu);
-            c += a.sunGround.rgb / (NF_PI * Rs * Rs * 0.8f) * limb * cov;
+            c += a.sunDisc.rgb / (NF_PI * Rs * Rs * 0.8f) * limb * cov * above * (1.0f - coverage);
         }
     }
-    sceneColor.write(float4(c, 1.0f), gid);
+    sceneColor.write(float4(nf_clamp_radiance(c), 1.0f), gid);
 }

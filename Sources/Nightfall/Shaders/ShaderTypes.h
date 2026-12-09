@@ -105,6 +105,7 @@ enum NFShadingModel {
     NFShadingModelWater        = 3,
     NFShadingModelFoliage      = 4,
     NFShadingModelUnlitEmissive = 5,
+    NFShadingModelRegolith     = 6,   // airless soil: lunar-Lambert, backscatter, opposition surge (BRDF.h), no specular
 };
 
 enum NFAlphaMode {
@@ -340,6 +341,12 @@ typedef struct NFSceneUniforms {
     uint32_t waterSurfaceCount;
     uint32_t textureCount;
     uint32_t flags;                 // NF_SCENE_FLAG_*
+    // The planet in the sky (Environment.planet), as reflection and GI rays that miss see it:
+    // a disc of its mean radiance.
+    simd_float4 planetDirection;    // xyz unit vector towards its centre, w = angular radius (rad)
+    simd_float4 planetRadiance;     // rgb mean radiance of the disc (nits), w = 1 when rays see it (0: none,
+                                    // or its light is already the directional light)
+    simd_float4 sceneExtent;        // x = highest point of any geometry (world y, m), y = 1 when x is valid, zw = 0
 } NFSceneUniforms;
 
 // Per-draw data for rasterised scene geometry, set with setVertexBytes /
