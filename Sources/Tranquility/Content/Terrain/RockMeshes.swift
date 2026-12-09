@@ -85,16 +85,20 @@ enum RockMeshes {
     }
 
     /// Radial distance to the chiselled surface along unit direction d.
-    static func radius(_ s: Shape, _ d: SIMD3<Float>) -> Float {
+    static func radius(_ s: Shape, _ d: SIMD3<Float>) -> Float { surface(s, d).radius }
+
+    /// Radial distance along unit direction d, and the plane (facet) the surface lies on there.
+    static func surface(_ s: Shape, _ d: SIMD3<Float>) -> (radius: Float, plane: Int) {
         // Soft minimum over the planes' distances along d (log-sum-exp).
         var acc: Float = 0
         let k = s.softness
         var hard = Float.greatestFiniteMagnitude
-        for p in s.planes {
+        var plane = 0
+        for (i, p) in s.planes.enumerated() {
             let c = simd_dot(d, SIMD3(p.x, p.y, p.z))
             guard c > 0.02 else { continue }
             let t = p.w / c
-            hard = min(hard, t)
+            if t < hard { hard = t; plane = i }
             acc += exp(-(t - 0.5) / k)
         }
         var r = acc > 0 ? 0.5 - k * log(acc) : 1
@@ -111,13 +115,14 @@ enum RockMeshes {
         var nz = Noise.perlin(q.x + q.z * 0.3, q.y + q.z * 0.7, seed: s.seed) * 0.02
         nz += Noise.perlin(q.x * 2.6 - q.z * 0.8, q.y * 2.6 + q.z * 1.1, seed: s.seed &+ 1) * 0.011
         nz += Noise.perlin(q.x * 6.1 + q.z * 1.7, q.y * 6.1 - q.z * 2.3, seed: s.seed &+ 2) * 0.006
-        return r * (1 + nz)
+        return (r * (1 + nz), plane)
     }
 
     /// The rock as unit-box geometry with vertex colours for `kind`.
     static func geometry(_ s: Shape, subdivisions: Int, kind: RockKind, colorScale: Float) -> MeshGeometry {
         let sphere = spheres[min(subdivisions, spheres.count - 1)]
-        var pts = sphere.positions.map { $0 * radius(s, $0) }
+        let surf = sphere.positions.map { surface(s, $0) }
+        var pts = zip(sphere.positions, surf).map { $0 * $1.radius }
         // Normalise into the unit box.
         var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude), hi = -lo
         for p in pts { lo = simd_min(lo, p); hi = simd_max(hi, p) }
@@ -142,13 +147,24 @@ enum RockMeshes {
         case .glass: base = SIMD3(0.05, 0.045, 0.04)
         }
         let tint = 0.9 + 0.2 * rng.unit()
+        // Each facet a little lighter or darker (they are fracture faces of different age);
+        // the facets nearest the `fresh` directions are freshly broken, very dark grey. Whole
+        // facets, not a threshold on the bumpy vertex normals: that left soil-like blotches.
+        var facetTone = [Float](repeating: 1, count: s.planes.count)
+        for i in facetTone.indices { facetTone[i] = 0.9 + 0.2 * rng.unit() }
+        for fd in s.fresh {
+            var best = 0, bestDot: Float = -2
+            for (i, p) in s.planes.enumerated() where simd_dot(SIMD3(p.x, p.y, p.z), fd) > bestDot {
+                bestDot = simd_dot(SIMD3(p.x, p.y, p.z), fd); best = i
+            }
+            facetTone[best] = 0.55
+        }
         for (i, p) in pts.enumerated() {
             let n = simd_normalize(normals[i] + SIMD3(0, 1e-6, 0))
-            var c = base * tint
-            // Dark fresh fracture faces.
-            for fd in s.fresh where simd_dot(n, fd) > 0.82 { c *= 0.5 }
-            // Dust settles on the upper faces: towards the soil colour.
-            let dust = TMath.smoothstep(0.55, 0.95, n.y) * 0.45
+            var c = base * tint * facetTone[surf[i].plane]
+            // A little dust on the upper faces, towards the soil colour: the rock stays a
+            // lighter grey than the soil round it (reference 3.1), so it never reads as ground.
+            let dust = TMath.smoothstep(0.6, 0.95, n.y) * 0.2
             c = c + (SIMD3<Float>(0.1, 0.09, 0.076) - c) * dust
             // Speckle per vertex (white minerals, breccia clasts).
             if kind == .speckled || kind == .breccia { c *= 0.92 + 0.2 * rng.unit() }
