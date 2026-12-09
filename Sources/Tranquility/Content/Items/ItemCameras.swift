@@ -55,8 +55,8 @@ enum ItemCameras {
         // The sunlit edge of the pile from the south: a trash bag, the PLSS on its side, a
         // LiOH canister, the LEC's loops.
         cams["jettison.sun"] = look(from: SIMD2(-6.25, 4.75), height: 0.85, at: SIMD2(-6.15, 2.85), targetHeight: 0.05, focal: 32)
-        // Two overshoes at the foot of the ladder, in the lander's shadow (exposed for it).
-        cams["overshoes"] = look(from: SIMD2(-6.95, -1.25), height: 0.7, at: SIMD2(-6.3, -0.38), targetHeight: 0.04, focal: 40, shutter: 1.0 / 8)
+        // Two overshoes at the foot of the ladder, in the lander's shadow, exposed for it (f/5.6, 1/15 s: under 0.1 s, so the night set still re-exposes it).
+        cams["overshoes"] = look(from: SIMD2(-6.95, -1.25), height: 0.7, at: SIMD2(-6.3, -0.38), targetHeight: 0.04, focal: 40, aperture: 5.6, shutter: 1.0 / 15)
         // The cameras and tools by the MESA.
         cams["mesa-tools"] = look(from: SIMD2(-6.0, -4.9), height: 1.45, at: SIMD2(-3.7, -2.3), focal: 30)
         // The scoop, tongs and gnomon close up, from the sunward side.
