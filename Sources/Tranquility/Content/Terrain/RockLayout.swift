@@ -13,7 +13,7 @@ struct RockPlacement: Sendable {
     var yaw: Float
     /// Which of the unique rock shapes.
     var shape: Int
-    /// Fraction of the height below the surface (0.1-0.5).
+    /// Fraction of the height below the surface (0.12-0.6).
     var burial: Float
     var kind: RockKind
     /// Name of a mapped rock (reference 3.5), nil for the population.
@@ -163,7 +163,8 @@ enum RockScatter {
                         // Pebbles are chunky fragments, not flat discs.
                         let flat = (d < 0.12 ? 0.6 : 0.45) + 0.35 * rng.unit()
                         let width = 0.6 + 0.35 * rng.unit()
-                        let burial = 0.12 + 0.38 * rng.unit()
+                        // Rocks under half a metre sit deeper: many are humps half sunk in the soil.
+                        let burial = d < 0.5 ? 0.18 + 0.42 * rng.unit() : 0.12 + 0.38 * rng.unit()
                         let kindU = rng.unit()
                         guard d >= dmin(p) else { continue }
                         var blocked = false

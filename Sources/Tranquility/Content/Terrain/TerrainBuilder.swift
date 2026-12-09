@@ -131,21 +131,64 @@ enum TerrainBuilder {
 
     // MARK: Rocks
 
+    /// How the far LODs and the small rocks are toned: at 15-40 m a rock in the Apollo 11 pans is a
+    /// soil-toned lump with a dark shadow side, its lit faces about as bright as the soil (they face
+    /// the low sun and catch 2-3× the flat ground's light, so they need a darker, dustier albedo
+    /// than the clean stone seen up close), and many are just rounded humps.
+    enum RockLook {
+        /// Instanced LODs 1-3: tone and extra dust coat.
+        static let lodTone: [Float] = [0.58, 0.5, 0.46]
+        static let lodDust: [Float] = [0.45, 0.55, 0.6]
+        /// Extra rounding of the instanced LODs 1-3 (soft edges at a distance, not crisp cubes).
+        static let lodErosion = [2, 3, 3]
+        /// A faint swelling on every LOD of the instanced blocks, so their outline is not a
+        /// perfect convex polygon at any distance.
+        static let blockLumps: Float = 0.045
+        /// The instanced blocks seen up close: a little darker than clean stone and dust-coated.
+        static let blockTone: Float = 0.85
+        static let blockDust: Float = 0.2
+        /// Merged rocks under 0.5 m (they stay at their one mesh out to ~200 m).
+        static let smallTone: Float = 0.74
+        static let pebbleTone: Float = 0.68
+        static let smallDust: Float = 0.3
+        /// Low-frequency swelling of the merged rocks' outline (fraction of the radius).
+        static let smallLumps: Float = 0.07
+        /// Erosion passes of the merged rocks by shape: worn round, a little, or not at all.
+        static let smallErosion = [2, 1, 0]
+        /// Instanced shapes whose nearest instance is farther than this from the site (no camera
+        /// comes within ~100 m of them) start at the 5 k-triangle mesh, not the 20 k one.
+        static let farMeshDistance: Float = 120
+    }
+
     static func buildRocks(scene: Scene, terrain: LunarTerrain, materials: Materials, stats: inout Stats) {
         let rocks = terrain.layout.rocks
         let shapes = (0..<RockScatter.shapeCount).map { RockMeshes.shape($0) }
         // Instanced shapes with LODs for the rocks ≥ 0.5 m (and every mapped rock).
+        func isInstanced(_ r: RockPlacement) -> Bool { r.name != nil || r.diameter >= 0.5 }
+        var nearest: [Int: Float] = [:]
+        for r in rocks where isInstanced(r) {
+            let key = r.shape * 8 + Int(r.kind.rawValue)
+            nearest[key] = min(nearest[key] ?? .greatestFiniteMagnitude, simd_length(r.position))
+        }
         var shapeMeshes: [Int: MeshID] = [:]
         func instancedMesh(_ shape: Int, kind: RockKind) -> MeshID {
             let key = shape * 8 + Int(kind.rawValue)
             if let m = shapeMeshes[key] { return m }
             let s = shapes[shape % shapes.count]
             let mat = kind == .glass ? materials.glass : (kind == .vesicular ? materials.rockVesicular : materials.rock)
-            var mesh = RockMeshes.geometry(s, subdivisions: 5, kind: kind, colorScale: Materials.rockColorScale).mesh(name: "rock.\(shape).\(kind)", material: mat)
+            let top = (nearest[key] ?? 0) > RockLook.farMeshDistance ? 4 : 5
+            func lod(_ k: Int, sub: Int) -> Mesh {
+                RockMeshes.geometry(s, subdivisions: sub, kind: kind, colorScale: Materials.rockColorScale,
+                                    tone: RockLook.lodTone[k - 1], erosion: RockLook.lodErosion[k - 1],
+                                    dust: RockLook.lodDust[k - 1], lumps: RockLook.blockLumps)
+                    .mesh(name: "rock.\(shape).lod\(k)", material: mat)
+            }
+            var mesh = RockMeshes.geometry(s, subdivisions: top, kind: kind, colorScale: Materials.rockColorScale,
+                                           tone: RockLook.blockTone, dust: RockLook.blockDust, lumps: RockLook.blockLumps).mesh(name: "rock.\(shape).\(kind)", material: mat)
             mesh.lods = [
-                MeshLOD(mesh: RockMeshes.geometry(s, subdivisions: 4, kind: kind, colorScale: Materials.rockColorScale).mesh(name: "rock.\(shape).lod1", material: mat), screenFraction: 0.08),
-                MeshLOD(mesh: RockMeshes.geometry(s, subdivisions: 3, kind: kind, colorScale: Materials.rockColorScale).mesh(name: "rock.\(shape).lod2", material: mat), screenFraction: 0.02),
-                MeshLOD(mesh: RockMeshes.geometry(s, subdivisions: 1, kind: kind, colorScale: Materials.rockColorScale).mesh(name: "rock.\(shape).lod3", material: mat), screenFraction: 0.006),
+                MeshLOD(mesh: lod(1, sub: top - 1), screenFraction: 0.08),
+                MeshLOD(mesh: lod(2, sub: top - 2), screenFraction: 0.02),
+                MeshLOD(mesh: lod(3, sub: 2), screenFraction: 0.006),
             ]
             stats.rockMeshTriangles += mesh.triangleCount
             let id = scene.add(mesh)
@@ -157,10 +200,14 @@ enum TerrainBuilder {
         func smallGeometry(_ shape: Int, sub: Int, kind: RockKind, pebble: Bool) -> MeshGeometry {
             let key = ((shape * 8 + Int(kind.rawValue)) * 8 + sub) * 2 + (pebble ? 1 : 0)
             if let g = small[key] { return g }
-            // Pebbles are coated in soil: nearly its tone, not pale lumps lying on it. Half the small
-            // rocks are worn round (the low-resolution meshes would otherwise be crisp little cubes).
+            // Pebbles and small rocks are coated in soil: nearly its tone, not pale lumps lying on it.
+            // Two in three are worn round, one in three into a hump, and all swell irregularly (the
+            // low-resolution meshes would otherwise be crisp convex little cubes).
+            let glass = kind == .glass
             let g = RockMeshes.geometry(shapes[shape % shapes.count], subdivisions: sub, kind: kind, colorScale: Materials.rockColorScale,
-                                        tone: pebble && kind != .glass ? 0.85 : 1, erosion: kind != .glass && shape % 2 == 0 ? 1 : 0)
+                                        tone: glass ? 1 : (pebble ? RockLook.pebbleTone : RockLook.smallTone),
+                                        erosion: glass ? 0 : RockLook.smallErosion[shape % 3], dust: glass ? 0 : RockLook.smallDust,
+                                        lumps: glass ? 0 : RockLook.smallLumps)
             small[key] = g
             return g
         }
@@ -175,8 +222,40 @@ enum TerrainBuilder {
         // Merge the small ones into cells: 6 m near the site, 40 m beyond 120 m.
         struct CellKey: Hashable { var i: Int; var j: Int; var big: Bool }
         var cells: [CellKey: (MeshBatch, MeshBatch)] = [:]
+        func cellKey(_ p: SIMD2<Float>) -> CellKey {
+            let far = simd_length(p) > 120
+            let cs: Float = far ? 40 : 6
+            return CellKey(i: Int(floor(p.x / cs)), j: Int(floor(p.y / cs)), big: far)
+        }
+        // Soil fillets: a ring of soil banked against each rock of 8 cm or more within 150 m, in the
+        // terrain's own material and albedo, so it reads at any distance (the terrain mesh only
+        // carries the fillets where its cells resolve them, and there it covers this ring).
+        var fillets = [MeshGeometry?](repeating: nil, count: rocks.count)
+        let candidates = rocks.indices.filter { RockFillet.wanted(rocks[$0]) }
+        fillets.withUnsafeMutableBufferPointer { buf in
+            let base = buf.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: (candidates.count + 63) / 64) { chunk in
+                for k in (chunk * 64)..<min(candidates.count, chunk * 64 + 64) {
+                    let i = candidates[k], r = rocks[i]
+                    let small = !isInstanced(r)
+                    let unit = RockMeshes.geometry(shapes[r.shape % shapes.count], subdivisions: 3, kind: r.kind,
+                                                   colorScale: Materials.rockColorScale,
+                                                   erosion: small ? RockLook.smallErosion[r.shape % 3] : 0,
+                                                   lumps: small ? RockLook.smallLumps : RockLook.blockLumps)
+                    base[i] = RockFillet.ring(r, rock: unit, transform: transforms[i], terrain: terrain)
+                }
+            }
+        }
+        var filletTriangles = 0
         for (i, r) in rocks.enumerated() {
-            if r.name != nil || r.diameter >= 0.5 {
+            if let f = fillets[i] {
+                let key = cellKey(r.position)
+                var entry = cells[key] ?? (MeshBatch(), MeshBatch())
+                entry.0.add(f, materials.near)
+                cells[key] = entry
+                filletTriangles += f.indices.count / 3
+            }
+            if isInstanced(r) {
                 let id = instancedMesh(r.shape, kind: r.kind)
                 // Only blocks of a metre or more go into the ray-tracing scene (software ray
                 // tracing pays per TLAS instance); smaller ones are raster and shadow only.
@@ -185,9 +264,7 @@ enum TerrainBuilder {
                 stats.rockInstances += 1
                 continue
             }
-            let far = simd_length(r.position) > 120
-            let cs: Float = far ? 40 : 6
-            let key = CellKey(i: Int(floor(r.position.x / cs)), j: Int(floor(r.position.y / cs)), big: far)
+            let key = cellKey(r.position)
             let sub = r.diameter < 0.04 ? 0 : (r.diameter < 0.12 ? 1 : (r.diameter < 0.3 ? 2 : 3))
             let mat = r.kind == .glass ? materials.glass : materials.rock
             var entry = cells[key] ?? (MeshBatch(), MeshBatch())
@@ -200,6 +277,7 @@ enum TerrainBuilder {
             cells[key] = entry
             stats.rocksMerged += 1
         }
+        contentLog(String(format: "  rock fillets: %d rings, %.1f k triangles", fillets.compactMap { $0 }.count, Double(filletTriangles) / 1e3))
         for (key, entry) in cells {
             let name = "pebbles.\(key.big ? "far" : "near").\(key.i).\(key.j)"
             guard var mesh = entry.0.mesh(name: name) else { continue }
