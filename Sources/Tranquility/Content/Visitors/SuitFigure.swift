@@ -534,37 +534,76 @@ enum SuitFigure {
 
     // MARK: Shadow stand-in
 
-    /// The same build in coarse pieces, holding a camera at the chest.
+    /// The same build as the full figure without its surface detail, holding a camera at the
+    /// chest. Under the 14° sun its shadow is 7 m long and every facet of a coarse polygon is
+    /// stretched four times along it, so the limbs are smooth sweeps of the full figure's
+    /// profiles, the helmet a fine sphere with its lamps, the backpack the real clamshell.
     private static func buildShadow(_ sk: SuitSkeleton, m: VisitorMaterials) -> Built {
         var out = Built()
         var g = MeshGeometry()
-        let pelvisUp = sk.pelvis.transformDirection(SIMD3(0, 1, 0))
-        for leg in [sk.left, sk.right] {
-            let rings = SuitShapes.spine([leg.hip + pelvisUp * 0.08, leg.hip, leg.knee, leg.ankle], hinge: leg.hinge,
-                                         bend: 0.07, step: 0.03)
+        let pelvis = sk.pelvis, chest = sk.chest
+        let pelvisUp = pelvis.transformDirection(SIMD3(0, 1, 0))
+        for (leg, s) in [(sk.left, Float(1)), (sk.right, Float(-1))] {
+            let top = leg.hip + pelvisUp * 0.08 - pelvis.transformDirection(SIMD3(s * 0.012, 0, 0))
+            let rings = SuitShapes.spine([top, leg.hip, leg.knee, leg.ankle], hinge: leg.hinge, bend: 0.075, step: 0.012)
             let total = rings.last?.s ?? 1
-            g.append(SuitShapes.sweep(rings, sides: 10) { sv, _ in
-                SuitShapes.profile([(0, 0.118), (0.4, 0.1), (0.55, 0.092), (total, 0.072)], sv)
+            let sKnee = 0.08 + sk.body.thigh
+            g.append(SuitShapes.sweep(rings, sides: 20) { sv, a in
+                SuitShapes.profile([(0, 0.125), (0.08, 0.124), (0.22, 0.117), (0.42, 0.105), (sKnee, 0.1),
+                                    (sKnee + 0.08, 0.097), (sKnee + 0.2, 0.09), (total - 0.1, 0.078), (total, 0.072)], sv)
+                    + SuitShapes.bellows(s: sv, a: a, centre: sKnee + 0.005, count: 5, pitch: 0.027, depth: 0.0085,
+                                         inside: -.pi / 2, bendGain: 1)
             })
-            g.append(Soft.box(SIMD3(-0.065, 0, -0.1), SIMD3(0.065, 0.13, 0.235), radius: 0.035, arc: 1), transform: leg.foot)
+            // Boot: sole and upper, and the shaft up the shin.
+            g.append(Soft.box(SIMD3(-0.067, 0, -0.1), SIMD3(0.067, 0.046, 0.24), radius: 0.012, arc: 2), transform: leg.foot)
+            g.append(Soft.box(SIMD3(-0.059, 0.04, -0.088), SIMD3(0.059, 0.145, 0.212), radius: 0.042, arc: 3), transform: leg.foot)
+            let shin = simd_normalize(leg.knee - leg.ankle)
+            g.append(SuitShapes.tube(from: leg.ankle - shin * 0.05, to: leg.ankle + shin * 0.1, sides: 20, step: 0.03) { _, _ in 0.073 })
             out.soles.append(leg.foot.transformPoint(SIMD3(0, 0, 0.07)))
         }
-        g.append(Soft.box(SIMD3(-0.19, -0.14, -0.14), SIMD3(0.19, 0.155, 0.14), radius: 0.1, arc: 2), transform: sk.pelvis)
-        g.append(Soft.box(SIMD3(-0.21, -0.335, -0.15), SIMD3(0.21, 0.075, 0.155), radius: 0.08, arc: 2), transform: sk.chest)
-        g.append(Soft.box(SIMD3(-0.245, -0.57, -0.405), SIMD3(0.245, 0.1, -0.15), radius: 0.05, arc: 1), transform: sk.chest)
-        g.append(MeshBuilder.sphere(radius: sk.body.helmetRadius, segments: 16, rings: 10,
-                                    center: SIMD3(0, sk.body.helmetAboveShoulders, 0.03)), transform: sk.chest)
-        for arm in [sk.leftArm, sk.rightArm] {
-            let rings = SuitShapes.spine([arm.shoulder, arm.elbow, arm.wrist], hinge: arm.upper.act(SIMD3(1, 0, 0)),
-                                         bend: 0.05, step: 0.03)
-            g.append(SuitShapes.sweep(rings, sides: 8, caps: true) { sv, _ in 0.078 - 0.05 * sv })
-            g.append(Soft.box(SIMD3(-0.025, -0.15, -0.045), SIMD3(0.025, 0.0, 0.045), radius: 0.02, arc: 1), transform: arm.handMatrix)
+        g.append(Soft.box(SIMD3(-0.195, -0.14, -0.145), SIMD3(0.195, 0.155, 0.142), radius: 0.11, arc: 4), transform: pelvis)
+        g.append(Soft.box(SIMD3(-0.215, -0.335, -0.15), SIMD3(0.215, 0.075, 0.155), radius: 0.085, arc: 4), transform: chest)
+        // Backpack with its cap, side handles and the bottom connectors.
+        g.append(Soft.box(SIMD3(-0.222, -0.565, -0.414), SIMD3(0.222, 0.05, -0.152), radius: 0.05, arc: 3), transform: chest)
+        g.append(Soft.box(SIMD3(-0.15, 0.03, -0.36), SIMD3(0.15, 0.085, -0.2), radius: 0.025, arc: 2), transform: chest)
+        for sd in [Float(1), -1] {
+            g.append(Soft.tube([SIMD3(sd * 0.21, -0.07, -0.215), SIMD3(sd * 0.24, -0.07, -0.222), SIMD3(sd * 0.24, -0.27, -0.222),
+                                SIMD3(sd * 0.21, -0.27, -0.215)], radius: 0.008, bend: 0.02, sides: 6), transform: chest)
         }
-        // The camera, held in both hands in front of the chest.
-        let cam = 0.5 * (sk.leftArm.wrist + sk.rightArm.wrist) + sk.chest.transformDirection(SIMD3(0, -0.04, 0.06))
-        let camFrame = simd_float4x4(translation: cam) * simd_float4x4(simd_quatf(sk.chest.upperLeft3x3))
-        g.append(Soft.box(SIMD3(-0.07, -0.05, -0.05), SIMD3(0.07, 0.05, 0.05), radius: 0.01, arc: 1), transform: camFrame)
-        g.append(Shapes.cylinder(from: SIMD3(0, 0, 0.05), to: SIMD3(0, 0, 0.12), radius: 0.035, segments: 10), transform: camFrame)
+        // Helmet and its lamps.
+        let hc = SIMD3<Float>(0, sk.body.helmetAboveShoulders, 0.03)
+        g.append(MeshBuilder.sphere(radius: sk.body.helmetRadius, segments: 40, rings: 22, center: hc), transform: chest)
+        for sd in [Float(1), -1] {
+            let a = sd * 86 * Float.pi / 180, e = 6 * Float.pi / 180
+            let base = hc + SIMD3(cos(e) * sin(a), sin(e), cos(e) * cos(a)) * (sk.body.helmetRadius + 0.012)
+            let housing = simd_float4x4(translation: base) * simd_float4x4(simd_quatf(from: SIMD3(0, 0, 1), to: simd_normalize(SIMD3(0, -0.17, 1))))
+            g.append(Soft.box(SIMD3(-0.016, -0.018, -0.045), SIMD3(0.016, 0.018, 0.034), radius: 0.011, arc: 2), transform: chest * housing)
+        }
+        g.append(SuitShapes.ring(centre: chest.transformPoint(SIMD3(0, 0.075, 0.02)), axis: chest.transformDirection(SIMD3(0, 1, 0.08)),
+                                 radius: 0.138, tube: 0.02, segments: 32, sides: 6))
+        // Arms and mitts.
+        for arm in [sk.leftArm, sk.rightArm] {
+            let dir = simd_normalize(arm.elbow - arm.shoulder)
+            let rings = SuitShapes.spine([arm.shoulder - dir * 0.045, arm.shoulder, arm.elbow, arm.wrist], hinge: arm.upper.act(SIMD3(1, 0, 0)),
+                                         bend: 0.06, step: 0.012)
+            let total = rings.last?.s ?? 1
+            let sElbow = 0.045 + sk.body.upperArm
+            g.append(SuitShapes.sweep(rings, sides: 16, caps: true) { sv, _ in
+                SuitShapes.profile([(0, 0.084), (0.05, 0.082), (0.17, 0.073), (sElbow - 0.03, 0.067), (sElbow + 0.02, 0.066),
+                                    (sElbow + 0.1, 0.062), (total - 0.06, 0.053), (total, 0.048)], sv)
+            })
+            let capCentre = chest.transformPoint(SIMD3(arm.side * 0.2, -0.045, -0.005))
+            let capFrame = simd_float4x4(translation: capCentre) * simd_float4x4(simd_quatf(chest.upperLeft3x3))
+            g.append(SuitShapes.deformed(MeshBuilder.sphere(radius: 1, segments: 20, rings: 12)) { SIMD3($0.x * 0.085, $0.y * 0.078, $0.z * 0.098) },
+                     transform: capFrame)
+            g.append(Soft.box(SIMD3(-0.022, -0.16, -0.046), SIMD3(0.024, -0.005, 0.045), radius: 0.019, arc: 2), transform: arm.handMatrix)
+        }
+        // The camera, held in both hands in front of the chest: body, lens and hood.
+        let cam = 0.5 * (sk.leftArm.wrist + sk.rightArm.wrist) + chest.transformDirection(SIMD3(0, -0.04, 0.06))
+        let camFrame = simd_float4x4(translation: cam) * simd_float4x4(simd_quatf(chest.upperLeft3x3))
+        g.append(Soft.box(SIMD3(-0.07, -0.05, -0.05), SIMD3(0.07, 0.05, 0.05), radius: 0.012, arc: 2), transform: camFrame)
+        g.append(Shapes.cylinder(from: SIMD3(0, 0, 0.05), to: SIMD3(0, 0, 0.12), radius: 0.035, segments: 24), transform: camFrame)
+        g.append(Shapes.cylinder(from: SIMD3(0, 0, 0.12), to: SIMD3(0, 0, 0.15), radius: 0.042, segments: 24), transform: camFrame)
         out.camera = cam
         out.batch.add(g, m.shadowOnly)
         return out

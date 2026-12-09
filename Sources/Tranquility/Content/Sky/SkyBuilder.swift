@@ -48,9 +48,17 @@ enum SkyBuilder {
 
     /// Settings that belong to the place: shadows out to the horizon, and a sky that is
     /// exactly black for bounce light (the only fill in the shadows is the sunlit ground).
+    ///
+    /// Under the 14° sun a shadow-map texel lies on the ground 1 / sin 14° ≈ 4 times longer
+    /// than it is wide, along the shadow, and the sun's penumbra is only ~1 cm per metre
+    /// from the caster, so the long shadows of people a few metres away show the texels as
+    /// stair steps. Nearly logarithmic splits keep the first cascade to the nearest ~10 m
+    /// (texels of ~7 mm for a 35 mm lens, ~1.7 cm before, when it reached 23 m; the second
+    /// cascade gets finer too); stills also get maps of twice the resolution.
     static func configure(settings: inout RenderSettings, config: TranquilityConfig) {
         settings.shadows.maxDistance = 2500
-        settings.shadows.splitLambda = 0.97
+        settings.shadows.splitLambda = 0.99
+        if settings.quality == .film { settings.shadows.cascadeResolution = 4096 }
         settings.shadows.directionalContactShadows = true
         settings.gi.exactSkyAboveScene = true
     }
