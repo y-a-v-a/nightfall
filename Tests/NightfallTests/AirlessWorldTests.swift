@@ -113,4 +113,104 @@ final class AirlessWorldTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(maxL, 50_000, "the sun disc should be in frame and clipped near the fp16 limit")
         XCTAssertLessThanOrEqual(maxL, 65_504)
     }
+
+    // MARK: Planet
+
+    /// Renders the sky towards a planet of angular radius `radius` through a lens of vertical field
+    /// `fov` (radians), lit at phase angle `phaseDegrees`, and returns the sky
+    /// pixels and, per pixel, the angle from the planet's centre (radians).
+    private func renderPlanet(phaseDegrees: Float, planet: Bool, stars: Bool, radius: Float = 0.05, fov: Float = 0.25) throws
+        -> (pixels: [SIMD4<Float>], angle: [Float], pixelAngle: Float, env: Environment) {
+        let context = try RenderContext()
+        var settings = RenderSettings.high
+        settings.dynamicResolution.enabled = false
+        settings.upscaling.renderScale = 1
+        settings.upscaling.mode = .native
+        let renderer = try Renderer(context: context, settings: settings)
+        renderer.fixedTimeStep = 1.0 / 60.0
+        let scene = Scene()
+        var env = Environment.airless(planetRadius: Self.moonRadius)
+        let toPlanet = simd_normalize(SIMD3<Float>(0, sin(Float.pi / 6), -cos(Float.pi / 6)))
+        // Sun at phase angle alpha: the angle between the sun and the viewer seen from the planet.
+        let side = simd_normalize(simd_cross(toPlanet, SIMD3(0, 1, 0)))
+        let alpha = phaseDegrees * .pi / 180
+        // Direction from the planet to the sun = cos(alpha) * (towards viewer) + sin(alpha) * side.
+        env.sunDirection = simd_normalize(cos(alpha) * -toPlanet + sin(alpha) * side)
+        env.sunIlluminance = 128_000
+        env.stars.luminance = stars ? 5 : 0
+        env.stars.density = 1
+        if planet {
+            var p = Environment.Planet(direction: toPlanet, angularRadius: radius)
+            p.color = SIMD3(repeating: 0.3)
+            env.planet = p
+        }
+        scene.environment = env
+        let ground = scene.add(Material(name: "ground", baseColor: SIMD3(repeating: 0.12), roughness: 1))
+        scene.addInstance(of: scene.add(MeshBuilder.plane(size: SIMD2(100, 100)).mesh(name: "ground", material: ground)))
+        let eye = SIMD3<Float>(0, 1.7, 0)
+        var camera = Camera.lookingAt(eye: eye, target: eye + toPlanet * 10)
+        camera.focalLength = 12 / tan(0.5 * fov)
+        let size = 256
+        let target = try ImageExport.makeTarget(context: context, width: size, height: size)
+        for _ in 0..<3 { try renderer.render(scene: scene, camera: camera, to: target) }
+        renderer.waitUntilIdle()
+        let tex = renderer.resources.texture(.sceneColor)
+        let all = try readRGBA16Float(tex, context: context)
+        let tanY = tan(0.5 * camera.verticalFOV(aspect: 1))
+        var pixels: [SIMD4<Float>] = [], angle: [Float] = []
+        for y in 0..<size { for x in 0..<size {
+            pixels.append(all[y * tex.width + x])
+            let nx = (Float(x) + 0.5) / Float(size) * 2 - 1, ny = 1 - (Float(y) + 0.5) / Float(size) * 2
+            let d = simd_normalize(camera.forward + camera.right * (nx * tanY) + camera.up * (ny * tanY))
+            angle.append(atan2(simd_length(simd_cross(d, toPlanet)), simd_dot(d, toPlanet)))
+        } }
+        return (pixels, angle, 2 * tanY / Float(size), env)
+    }
+
+    /// The lit part of the disc follows the phase: (1 + cos alpha) / 2 of its area, and its mean
+    /// radiance is that of a Lambert sphere (the value ray misses use).
+    func testPlanetPhase() throws {
+        for phase: Float in [60, 90, 120] {
+            // Earth's size from the Moon (the mean-radiance model is the distant, orthographic
+            // Lambert sphere; seen from close by, less of the limb is visible).
+            let R: Float = 0.0166
+            let r = try renderPlanet(phaseDegrees: phase, planet: true, stars: false, radius: R, fov: 0.08)
+            // Every pixel the disc touches, weighted by how much of it the disc covers (the
+            // render blends the edge the same way), so the thin crescent at the limb counts.
+            var inside: Float = 0, lit: Float = 0, sum: Float = 0
+            for (p, a) in zip(r.pixels, r.angle) where a < R + 2 * r.pixelAngle {
+                let w = simd_clamp((R - a) / r.pixelAngle + 0.5, 0, 1)
+                inside += w
+                if p.y > 0.5 * w { lit += w }
+                sum += p.y
+            }
+            let discPixels = 2 * Float.pi * (1 - cos(R)) / (r.pixelAngle * r.pixelAngle)
+            XCTAssertEqual(inside / discPixels, 1, accuracy: 0.01)
+            let expected = (1 + cos(phase * .pi / 180)) / 2
+            XCTAssertEqual(lit / inside, expected, accuracy: 0.02, "phase \(phase)")
+            let mean = sum / discPixels
+            let model = AtmosphereModel.luminance(AtmosphereModel.planetMeanRadiance(r.env))
+            XCTAssertEqual(mean / model, 1, accuracy: 0.05, "phase \(phase): disc mean \(mean), model \(model)")
+        }
+    }
+
+    /// The planet hides the stars, on its night side too.
+    func testPlanetHidesStars() throws {
+        let without = try renderPlanet(phaseDegrees: 120, planet: false, stars: true)
+        let with = try renderPlanet(phaseDegrees: 120, planet: true, stars: true)
+        let R: Float = 0.05
+        var starsBehind = 0, starsLeft = 0, starsOutside = 0
+        for i in 0..<with.pixels.count where with.angle[i] < R - 2 * with.pixelAngle && without.pixels[i].y > 1e-3 {
+            // A star behind the disc. Where the planet is lit it is far brighter than any star
+            // (thousands of nits); on its night side it must be exactly black.
+            starsBehind += 1
+            if with.pixels[i].y > 0 && with.pixels[i].y < 1 { starsLeft += 1 }
+        }
+        for i in 0..<with.pixels.count where with.angle[i] > R + 3 * with.pixelAngle && with.pixels[i].y > 1e-3 {
+            starsOutside += 1
+        }
+        XCTAssertGreaterThan(starsBehind, 0, "no stars behind the disc to hide: the test is not testing anything")
+        XCTAssertGreaterThan(starsOutside, 0, "stars outside the disc must stay")
+        XCTAssertEqual(starsLeft, 0, "stars show through the planet")
+    }
 }

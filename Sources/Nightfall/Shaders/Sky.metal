@@ -505,7 +505,9 @@ kernel void sky_background(depth2d<float, access::read> depth [[texture(0)]],
     // light the clamp removes reaches the picture as glare (SkyPass's sun glare, OutputPass).
     if (a.sunE.w > 0.0f) {
         float Rs = a.sunDir.w;
-        float ang = acos(clamp(dot(dir, a.sunDir.xyz), -1.0f, 1.0f));
+        // atan2 of sine and cosine: acos of a cosine this close to 1 is off by 0.0003 rad in
+        // float, 7 % of the disc's radius.
+        float ang = atan2(length(cross(dir, a.sunDir.xyz)), dot(dir, a.sunDir.xyz));
         if (ang < Rs + 2.0f * pixelAngle) {
             float cov = 1.0f - smoothstep(Rs - pixelAngle, Rs + pixelAngle, ang);
             float mu = sqrt(saturate(1.0f - (ang / Rs) * (ang / Rs)));
