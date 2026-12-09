@@ -115,7 +115,7 @@ enum RegolithTextures {
                         let grain = Noise.tileable(u * 700, v * 700, period: 700, seed: seed &+ 9) - 0.5
                         let i = y * n + x
                         let white = Float(TMath.hash(UInt32(i) &* 2_654_435_761 ^ seed) >> 8) / 16_777_216 - 0.5
-                        hp[i] += undul * 8 + lumps * 1.6 + grain * 0.6 + white * 0.35
+                        hp[i] += undul * 8 + lumps * 1.6 + grain * 0.5 + white * 0.25
                         tp[i] += grain * 0.25 + white * 0.12 + (Noise.tileable(u * 300, v * 300, period: 300, seed: seed &+ 11) - 0.5) * 0.18
                     }
                 }
