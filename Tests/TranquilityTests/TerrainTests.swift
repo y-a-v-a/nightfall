@@ -453,6 +453,29 @@ final class TerrainTests: XCTestCase {
         XCTAssertLessThanOrEqual(TerrainDetail.cell(SIMD2(-4, -3), layout: layout), 0.026 * TerrainDetail.meshScale, "2.5 cm cells in the trampled core")
     }
 
+    /// The fine ray-tracing ground round the companion (what his visor reflects) follows the rendered
+    /// ground closely: rays that hit it are lit through the sun's shadow map, drawn from that ground.
+    func testVisorGround() {
+        let groups = TerrainBuilder.visorGround(terrain: terrain)
+        var deviations: [Float] = []
+        var triangles = 0
+        for g in groups {
+            XCTAssertTrue(g.near.indices.isEmpty)
+            triangles += g.mid.indices.count / 3
+            for v in g.mid.vertices {
+                let p = SIMD2(v.position.x, v.position.z)
+                XCTAssertLessThan(simd_distance(p, VisitorLayout.companion), 16, "only round the companion")
+                deviations.append(v.position.y - terrain.sample(p, footprint: 0.01).height)
+            }
+        }
+        XCTAssertGreaterThan(triangles, 10_000)
+        XCTAssertLessThan(triangles, 400_000, "ray-tracing budget")
+        deviations.sort()
+        let median = deviations[deviations.count / 2]
+        XCTAssertEqual(median, 0.002, accuracy: 0.002 * TerrainDetail.meshScale, "lifted 2 mm")
+        XCTAssertGreaterThan(deviations[deviations.count / 20], -0.006 * TerrainDetail.meshScale, "rarely below the shadow map's bias")
+    }
+
     /// Two terrains with the same seed agree exactly.
     func testDeterministic() {
         let other = LunarTerrain(seed: LunarTerrain.defaultSeed)

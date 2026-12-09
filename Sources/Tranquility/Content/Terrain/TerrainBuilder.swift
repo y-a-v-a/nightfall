@@ -10,7 +10,8 @@ import simd
 ///     from 3 mm cells at the AS11-40-5878 print and 2.5 cm over the trampled soil
 ///     to ~100 m cells 13 km out (the limb seen from 30 m up is 10 km away). Edges
 ///     next to a coarser tile are stitched and every tile has a skirt. Raster only.
-///   - Ray-tracing proxy: the same quadtree logic with coarse cells, a little lower.
+///   - Ray-tracing proxy: the same quadtree logic with coarse cells, a little lower; a fine
+///     patch round the companion for the ground his visor reflects (`visorGround`).
 ///   - Rocks: the mapped rocks and big blocks as instances of ~40 chiselled shapes with
 ///     LODs (in the ray-tracing scene); pebbles and small rocks merged per cell
 ///     (raster and shadows only).
@@ -66,6 +67,11 @@ enum TerrainBuilder {
                 stats.proxyTriangles += mesh.triangleCount
                 scene.addInstance(of: scene.add(mesh), flags: .rayTracingOnly, name: g.name + ".rt")
             }
+            for g in visorGround(terrain: terrain) {
+                guard let mesh = MeshBatch.single(g.mid, materials.far, name: g.name + ".visor.rt") else { continue }
+                stats.proxyTriangles += mesh.triangleCount
+                scene.addInstance(of: scene.add(mesh), flags: .rayTracingOnly, name: g.name + ".visor.rt")
+            }
         }
 
         timed("  rocks") { buildRocks(scene: scene, terrain: terrain, materials: materials, stats: &stats) }
@@ -78,6 +84,38 @@ enum TerrainBuilder {
                           stats.tiles, Double(stats.renderTriangles) / 1e6, Double(stats.proxyTriangles) / 1e3,
                           stats.rockInstances, Double(stats.rockMeshTriangles) / 1e6, stats.rocksMerged, Double(stats.pebbleTriangles) / 1e6))
         return stats
+    }
+
+    /// A fine ray-tracing ground around the companion, for the ground his gold visor reflects.
+    ///
+    /// The coarse proxy lies 1.5-7 cm under the rendered ground, so that the GI rays leaving the
+    /// rendered surface never start beneath it. But a ray that hits it is lit through the sun's
+    /// shadow map, which was drawn from the rendered ground: under the 14° sun a point 4 cm down
+    /// is 16 cm deep along the light, far past the map's ~2 cm bias, so the near ground in the
+    /// visor (all of it off screen, so all from the BVH) came out black in scalloped patches.
+    /// Here the cells are 2.5 cm by the helmet, growing to ~15 cm 12 m out, and the surface is
+    /// lifted 2 mm: within the window between the shadow map's bias below (~5 mm at 14°) and the
+    /// GI rays' 1 cm start offset above. It lies over the coarse proxy, which rays no longer reach.
+    static func visorGround(terrain: LunarTerrain) -> [(name: String, near: MeshGeometry, mid: MeshGeometry)] {
+        let centre = VisitorLayout.companion
+        let radius: Float = 12
+        let scale = TerrainDetail.meshScale
+        let cell: (SIMD2<Float>) -> Float = { p in scale * (0.025 + 0.01 * simd_distance(p, centre)) }
+        let tree = TerrainQuadtree(rootLevel: TerrainDetail.rootLevel, quads: 32, baseCell: TerrainDetail.baseCell * 2) { lo, hi in
+            let q = simd_clamp(centre, lo, hi)
+            let d = simd_distance(q, centre)
+            return d > radius ? .greatestFiniteMagnitude : 1.4 * scale * (0.025 + 0.01 * d)
+        }
+        // Only the fine tiles near the companion: the rest of the tree is the coarse proxy again.
+        let maxCell = scale * (0.025 + 0.01 * radius) * 1.4
+        let near = tree.keepingLeaves { t in
+            let (lo, hi) = tree.bounds(t)
+            return tree.cellSize(t.level) <= maxCell && simd_distance(simd_clamp(centre, lo, hi), centre) <= radius
+        }
+        var generator = TerrainMeshGenerator(terrain: terrain, tree: near, cellAt: cell)
+        generator.drop = { _ in -0.002 }
+        generator.nearMaxLevel = -1
+        return generator.buildMeshes(skirts: false)
     }
 
     /// The render quadtree for a layout.
