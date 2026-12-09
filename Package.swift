@@ -17,9 +17,17 @@ let package = Package(
             resources: [.copy("Shaders")],
             swiftSettings: swift5
         ),
+        // The demo apps' shared shell (window, headless stills, benchmark, video,
+        // stability) and content helpers. Its API is `package`, not public: it is
+        // for the executables in this package only.
+        .target(
+            name: "DemoKit",
+            dependencies: ["Nightfall"],
+            swiftSettings: swift5
+        ),
         .executableTarget(
             name: "StahlHouse",
-            dependencies: ["Nightfall"],
+            dependencies: ["DemoKit", "Nightfall"],
             swiftSettings: swift5
         ),
         .testTarget(
@@ -27,10 +35,16 @@ let package = Package(
             dependencies: ["Nightfall"],
             swiftSettings: swift5
         ),
+        // Tests for the shell (flythrough path, flicker measurement).
+        .testTarget(
+            name: "DemoKitTests",
+            dependencies: ["DemoKit", "Nightfall"],
+            swiftSettings: swift5
+        ),
         // Tests for the demo's content generators (terrain, house, city).
         .testTarget(
             name: "StahlHouseTests",
-            dependencies: ["StahlHouse", "Nightfall"],
+            dependencies: ["StahlHouse", "DemoKit", "Nightfall"],
             swiftSettings: swift5
         ),
     ]
