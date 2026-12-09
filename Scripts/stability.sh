@@ -7,7 +7,7 @@
 # preset at a fixed render scale (RENDER_SCALE, default 0.4: where dynamic
 # resolution sits on the heavy views), once standing still and once moving
 # (a slow pan), and analyses the last 32 frames
-# (`--stability`, Sources/StahlHouse/Stability.swift). The content's own
+# (`--stability`, Sources/DemoKit/Stability.swift). The content's own
 # animation (fire, twinkle) is frozen and grain and dither are off, so what is
 # left is the renderer's own flicker. The water's waves and the clouds still
 # move.

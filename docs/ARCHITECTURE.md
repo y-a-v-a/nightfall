@@ -22,8 +22,13 @@ Sources/Nightfall/            the library (no demo content, no AppKit windows)
   Passes/                     one file (or folder) per render pass
   Shaders/                    .metal + .h sources, shipped as resources
   Renderer.swift              pass list, per-frame uniforms, render(scene:camera:to:)
-Sources/StahlHouse/           demo executable: content generation + window + headless capture
+Sources/DemoKit/              shared shell of the demo apps + content helpers (package access only)
+Sources/StahlHouse/           demo executable: the Stahl House content, test scenes
+Sources/Tranquility/          demo executable: the Apollo 11 landing site (placeholder)
 Tests/NightfallTests/         math, packing, culling, cluster assignment, shader compile
+Tests/DemoKitTests/           shell: flythrough path, flicker measurement
+Tests/StahlHouseTests/        terrain, house, city, whole-scene and smoke renders
+Tests/TranquilityTests/       the placeholder scene validates and renders
 ```
 
 Build with `swift build -c release`. SwiftPM does not compile `.metal`, so
@@ -479,7 +484,27 @@ reflections, volumetrics, clouds, post, upscaling, debug) and quality presets
 `low / medium / high / ultra`, mirroring the tier idea in the article.
 Every pass must behave when its feature is disabled (write neutral output).
 
-## Demo executable
+## Demo executables
+
+The demo apps share `DemoKit`, a library target whose API is `package`
+(visible to the targets of this package, never outside it). It holds the
+shell: command-line parsing (`Options.swift`), the window with its fly camera
+(`WindowApp.swift`), headless stills, `--bench`, `--video`, `--stability`,
+`--set` options, the flythrough path, and the `NIGHTFALL_*` developer
+switches. It also holds the generic content helpers: `ContentRNG` and `Hash`
+(deterministic random numbers), `Noise`, `Shapes` and `Soft` (mesh
+geometry), `TextureGen`, `MeshBatch` (merging geometry per material),
+`Photometry`, `contentLog` / `timed`, `ContentRuntime` and
+`contentAnimationFrozen` (`--set freeze=1`).
+
+An app's `main.swift` is its scene registry and one call:
+
+```swift
+DemoApp(name: "StahlHouse", scenes: sceneRegistry, defaultScene: "stahl").run()
+```
+
+The name prefixes error messages and content log lines. `--scene name`
+picks a scene from the registry (or `NIGHTFALL_SCENE`).
 
 `StahlHouse` builds its content procedurally (no downloaded assets):
 the house (steel frame, glass walls, cantilevered deck, pool, interior
@@ -488,10 +513,14 @@ the long boulevards, downtown and Century City skylines, freeway light
 streams, the basin fading into haze).
 
 Content comes from a type that conforms to `SceneProvider`
-(`Sources/StahlHouse/SceneProvider.swift`): it builds the `Scene`, names the
-cameras, and animates the scene each frame. `StahlScene` is the real content
-(`--scene stahl`); `DemoScene.swift` and the other test scenes exercise single
-pass groups.
+(`Sources/DemoKit/SceneProvider.swift`): it builds the `Scene`, names the
+cameras, gives each camera's look, and animates the scene each frame. It may
+also supply `flythroughStops`, the viewpoints of the looping path that
+`--flythrough`, `--fly-at` and `--video` follow (default none: those flags
+then fail), and `benchmarkCameras` (default all cameras). `StahlScene` is
+the real content (`--scene stahl`); `DemoScene.swift` and the other test
+scenes exercise single pass groups. `TranquilityScene` is the second app's
+placeholder.
 
 It runs two ways:
 

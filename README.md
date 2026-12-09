@@ -5,7 +5,9 @@ follows the stages of Ben Houston's
 ["GTA 6 graphics rendering: what we know so far"](https://ben3d.ca/blog/gta-6-graphics-rendering-what-we-know-so-far):
 deferred opaque pass, clustered area lights, shadow maps, ray-traced
 diffuse GI, hybrid reflections, volumetric fog, water and a temporal resolve.
-`StahlHouse` is the demo app that uses it.
+`StahlHouse` is the demo app that uses it. A second app, `Tranquility` (the
+Apollo 11 landing site on the Moon), is a placeholder for now. Both are built
+on `DemoKit`, the shared shell (window, headless stills, benchmark, video).
 
 `docs/ARCHITECTURE.md` is the contract between modules. Read it before you
 change a shared file.
@@ -121,7 +123,7 @@ try ImageExport.writePNG(image, to: URL(fileURLWithPath: "quickstart.png"))
 wrong: an invalid scene, a texture it cannot create, a failed GPU command.
 The renderer stays usable after a failed frame. Any target size works, down
 to 1×1. To draw into a window, pass a `CAMetalDrawable` to
-`render(scene:camera:to:)` instead (see `Sources/StahlHouse/WindowApp.swift`).
+`render(scene:camera:to:)` instead (see `Sources/DemoKit/WindowApp.swift`).
 
 ## Run
 
@@ -150,9 +152,11 @@ The window title shows the debug view, frame rate, GPU and CPU time per
 frame, and the render scale (dynamic resolution changes it to keep the GPU
 under 28 ms per frame). Window flags:
 
-- `--flythrough`: fly a looping path (terrace, across the pool, the glass
-  corner, the living room, out over the city) and print frame timing every
-  2 seconds; `--log-timing` prints the timing without the path
+- `--flythrough`: fly the scene's looping path (in the `stahl` scenes: the
+  terrace, across the pool, the glass corner, the living room, out over the
+  city) and print frame timing every 2 seconds; `--log-timing` prints the
+  timing without the path. `--flythrough`, `--fly-at` and `--video` fail on a
+  scene that has no path (the test scenes)
 - `--quit-after seconds`: quit by itself, printing a summary
 - `--drawable WxH`: render and show at this size whatever the window size,
   for example `--drawable 2560x1440`
@@ -194,7 +198,7 @@ Extra flags:
   sun low in the west, same cameras) or a test scene: `lighting`, `rt`,
   `atmosphere`, `post`, `forward`, `demo`
 - `--set name=value`: switch a pass group off or tune it (see
-  `Sources/StahlHouse/PostOptions.swift`). Examples: `--set bloom=0`,
+  `Sources/DemoKit/PostOptions.swift`). Examples: `--set bloom=0`,
   `--set renderScale=0.44 --set dynres=0` (a fixed render scale),
   `--set freeze=1` (stop the fire, aircraft and twinkling, so any flicker
   left comes from the renderer), `--set fogHalfRate=0` (light every fog cell
@@ -205,6 +209,10 @@ Cameras in the `stahl` scenes: `shulman` (default), `terrace`, `pool`,
 views for checking the model: `hills`, `cantilever`, `plan`.
 
 `Scripts/render-gallery.sh` renders all the pictures in `docs/gallery/`.
+
+`.build/release/Tranquility` takes the same flags. Its one scene,
+`tranquility`, is a placeholder: a grey plain, a box and a low sun, with the
+cameras `hero` and `overview`.
 
 ## Debug views
 
@@ -238,7 +246,13 @@ Sources/Nightfall/         the renderer library
   Passes/                  one Swift file per render pass
   Shaders/                 .metal and .h files, compiled at run time
   Renderer.swift           pass order, per-frame uniforms, render(scene:camera:to:)
-Sources/StahlHouse/        demo: window, headless capture, scene content
+Sources/DemoKit/           shared shell of the demo apps (window, headless, benchmark, video,
+                           stability, --set options, SceneProvider) and content helpers
+Sources/StahlHouse/        demo app: the Stahl House and Los Angeles, test scenes
+Sources/Tranquility/       demo app: the Apollo 11 landing site (placeholder)
 Tests/NightfallTests/      math, layout, culling, mesh, shader and render tests
+Tests/DemoKitTests/        flythrough path, flicker measurement
+Tests/StahlHouseTests/     terrain, house, city and whole-scene tests
+Tests/TranquilityTests/    the placeholder scene validates and renders
 docs/ARCHITECTURE.md       the contract
 ```

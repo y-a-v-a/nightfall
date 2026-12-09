@@ -38,7 +38,7 @@ Other tools:
 - `NIGHTFALL_BENCH_TRACE=1` with `--bench`: every frame's GPU time and render
   scale, to watch dynamic resolution.
 - `--set name=0` switches a feature off (list in
-  `Sources/StahlHouse/PostOptions.swift`). Turning one thing off and
+  `Sources/DemoKit/PostOptions.swift`). Turning one thing off and
   measuring the whole frame is how most of the costs below were found.
 - In the window: `--flythrough` (a looping path through the scene) prints
   timing every 2 s; `--drawable 2560x1440` renders and presents at that size
