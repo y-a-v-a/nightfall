@@ -184,7 +184,7 @@ enum RockScatter {
             }
             all[k] = out
         }
-        var rocks = all.flatMap { $0 }
+        var rocks = removeOverlaps(all.flatMap { $0 })
         // Solder blebs: glassy drops 2-10 cm in the bottoms of six or eight fresh ~1 m craters.
         var blebRng = SplitMix(seed: seed ^ 0xB1EB)
         let candidates = craters.craters(in: SIMD2(-40, -40), SIMD2(40, 40), minOctave: 2)
@@ -201,6 +201,38 @@ enum RockScatter {
             }
         }
         return rocks
+    }
+}
+
+extension RockScatter {
+    /// No rock inside a bigger one: a rock whose centre lies within a larger rock's outline (plus
+    /// part of its own size) is dropped, so the population never stacks into piles of blobs.
+    /// Pebbles under 6 cm are not checked against each other. Keeps the input order.
+    static func removeOverlaps(_ rocks: [RockPlacement]) -> [RockPlacement] {
+        let order = rocks.indices.sorted { a, b in
+            rocks[a].diameter != rocks[b].diameter ? rocks[a].diameter > rocks[b].diameter : a < b
+        }
+        let cell: Float = 4                       // > the largest radius plus reach (3.2 m rocks)
+        var grid: [SIMD2<Int32>: [Int]] = [:]
+        var keep = [Bool](repeating: false, count: rocks.count)
+        for i in order {
+            let r = rocks[i]
+            let c = SIMD2<Int32>(Int32(floor(r.position.x / cell)), Int32(floor(r.position.y / cell)))
+            var clear = true
+            search: for dz: Int32 in -1...1 {
+                for dx: Int32 in -1...1 {
+                    for j in grid[c &+ SIMD2(dx, dz)] ?? [] {
+                        let b = rocks[j]
+                        let reach = 0.95 * b.radius + 0.6 * r.radius
+                        if simd_distance_squared(b.position, r.position) < reach * reach { clear = false; break search }
+                    }
+                }
+            }
+            guard clear else { continue }
+            keep[i] = true
+            if r.diameter >= 0.06 { grid[c, default: []].append(i) }
+        }
+        return rocks.indices.filter { keep[$0] }.map { rocks[$0] }
     }
 }
 

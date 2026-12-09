@@ -22,6 +22,7 @@ enum TerrainBuilder {
         var rockInstances = 0
         var pebbleTriangles = 0
         var rocksMerged = 0
+        var rockMeshTriangles = 0
     }
 
     static func build(scene: Scene, config: TranquilityConfig, terrain: LunarTerrain, rng: ContentRNG) {
@@ -73,9 +74,9 @@ enum TerrainBuilder {
         if let path = config.debugPath("terrain-sitemap.png") {
             writeSiteMap(terrain: terrain, to: path)
         }
-        contentLog(String(format: "  terrain: %d tiles, %.2f M render triangles, %.0f k proxy, %d rock instances, %d merged rocks (%.2f M tris)",
+        contentLog(String(format: "  terrain: %d tiles, %.2f M render triangles, %.0f k proxy, %d rock instances (%.2f M tris in their meshes, LOD 0), %d merged rocks (%.2f M tris)",
                           stats.tiles, Double(stats.renderTriangles) / 1e6, Double(stats.proxyTriangles) / 1e3,
-                          stats.rockInstances, stats.rocksMerged, Double(stats.pebbleTriangles) / 1e6))
+                          stats.rockInstances, Double(stats.rockMeshTriangles) / 1e6, stats.rocksMerged, Double(stats.pebbleTriangles) / 1e6))
         return stats
     }
 
@@ -95,6 +96,7 @@ enum TerrainBuilder {
         let near: MaterialID
         let far: MaterialID
         let rock: MaterialID
+        let rockVesicular: MaterialID
         let glass: MaterialID
 
         static let rockColorScale: Float = 0.25
@@ -111,9 +113,17 @@ enum TerrainBuilder {
             f.baseColorTexture = scene.add(textures.farAlbedo)
             f.normalTexture = scene.add(textures.farNormal)
             far = scene.add(f)
-            var r = Material(name: "rock.basalt", baseColor: SIMD3(repeating: Self.rockColorScale), roughness: 1)
+            // Rocks: albedo in vertex colours (scaled by `rockColorScale`), grain and pits in the detail textures.
+            let rockTextures = RockTextures.make()
+            var r = Material(name: "rock.basalt", baseColor: SIMD3(repeating: Self.rockColorScale / RockTextures.albedoMean), roughness: 1)
             r.shadingModel = .regolith
+            r.baseColorTexture = scene.add(rockTextures.fine.albedo)
+            r.normalTexture = scene.add(rockTextures.fine.normal)
             rock = scene.add(r)
+            r.name = "rock.vesicular"
+            r.baseColorTexture = scene.add(rockTextures.vesicular.albedo)
+            r.normalTexture = scene.add(rockTextures.vesicular.normal)
+            rockVesicular = scene.add(r)
             // The glassy "solder" blebs: dark, smooth, specular.
             glass = scene.add(Material(name: "rock.glass", baseColor: SIMD3(0.035, 0.032, 0.03), metallic: 0, roughness: 0.12))
         }
@@ -130,13 +140,14 @@ enum TerrainBuilder {
             let key = shape * 8 + Int(kind.rawValue)
             if let m = shapeMeshes[key] { return m }
             let s = shapes[shape % shapes.count]
-            let mat = kind == .glass ? materials.glass : materials.rock
+            let mat = kind == .glass ? materials.glass : (kind == .vesicular ? materials.rockVesicular : materials.rock)
             var mesh = RockMeshes.geometry(s, subdivisions: 5, kind: kind, colorScale: Materials.rockColorScale).mesh(name: "rock.\(shape).\(kind)", material: mat)
             mesh.lods = [
                 MeshLOD(mesh: RockMeshes.geometry(s, subdivisions: 4, kind: kind, colorScale: Materials.rockColorScale).mesh(name: "rock.\(shape).lod1", material: mat), screenFraction: 0.08),
                 MeshLOD(mesh: RockMeshes.geometry(s, subdivisions: 3, kind: kind, colorScale: Materials.rockColorScale).mesh(name: "rock.\(shape).lod2", material: mat), screenFraction: 0.02),
                 MeshLOD(mesh: RockMeshes.geometry(s, subdivisions: 1, kind: kind, colorScale: Materials.rockColorScale).mesh(name: "rock.\(shape).lod3", material: mat), screenFraction: 0.006),
             ]
+            stats.rockMeshTriangles += mesh.triangleCount
             let id = scene.add(mesh)
             shapeMeshes[key] = id
             return id
@@ -146,9 +157,10 @@ enum TerrainBuilder {
         func smallGeometry(_ shape: Int, sub: Int, kind: RockKind, pebble: Bool) -> MeshGeometry {
             let key = ((shape * 8 + Int(kind.rawValue)) * 8 + sub) * 2 + (pebble ? 1 : 0)
             if let g = small[key] { return g }
-            // Pebbles are coated in soil: nearly its tone, not pale lumps lying on it.
+            // Pebbles are coated in soil: nearly its tone, not pale lumps lying on it. Half the small
+            // rocks are worn round (the low-resolution meshes would otherwise be crisp little cubes).
             let g = RockMeshes.geometry(shapes[shape % shapes.count], subdivisions: sub, kind: kind, colorScale: Materials.rockColorScale,
-                                        tone: pebble && kind != .glass ? 0.85 : 1)
+                                        tone: pebble && kind != .glass ? 0.85 : 1, erosion: kind != .glass && shape % 2 == 0 ? 1 : 0)
             small[key] = g
             return g
         }
