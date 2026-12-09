@@ -346,7 +346,7 @@ typedef struct NFSceneUniforms {
     simd_float4 planetDirection;    // xyz unit vector towards its centre, w = angular radius (rad)
     simd_float4 planetRadiance;     // rgb mean radiance of the disc (nits), w = 1 when rays see it (0: none,
                                     // or its light is already the directional light)
-    simd_float4 _reservedScene;     // zero
+    simd_float4 sceneExtent;        // x = highest point of any geometry (world y, m), y = 1 when x is valid, zw = 0
 } NFSceneUniforms;
 
 // Per-draw data for rasterised scene geometry, set with setVertexBytes /

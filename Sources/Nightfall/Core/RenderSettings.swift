@@ -72,6 +72,14 @@ public struct RenderSettings: Equatable, Sendable {
         /// which with a flickering light is nearly every frame (the `film`
         /// look was rendered that way and keeps it).
         public var ignoreLightFlicker = true
+        /// Rays (GI, reflections, cache probes) that leave the traced range above the highest
+        /// point of the scene and going up see the sky, not the irradiance cache. The cache's L1
+        /// probes cannot hold a dark sky over a lit ground: their radiance rings into the sky
+        /// directions, which lights open ground from above. Under a black sky (an airless world)
+        /// that is most of the bounce light on open ground; under Earth's sky it makes open
+        /// ground 20-40 % darker by day and lighter at night than it should be. Off by default
+        /// so scenes tuned with the cache keep their look.
+        public var exactSkyAboveScene = false
     }
 
     public struct Reflections: Equatable, Sendable {

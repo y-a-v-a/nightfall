@@ -293,7 +293,8 @@ public final class SceneGPU {
     /// `NFSceneUniforms.fogAlbedo.w` for passes that apply the fog (Fog.h).
     /// `cameraPosition` picks the directional light (`Environment.directionalLight`).
     public func update(scene: Scene, slot: Int, time: Float, fogRange: Float = 160,
-                       cameraPosition: SIMD3<Float> = .zero, commandBuffer: MTLCommandBuffer) throws {
+                       cameraPosition: SIMD3<Float> = .zero, exactSkyAboveScene: Bool = false,
+                       commandBuffer: MTLCommandBuffer) throws {
         frameSlot = slot
         guard scene.instances.count == instanceCount else {
             throw NightfallError.invalidScene("instance count changed from \(instanceCount) to \(scene.instances.count) without a re-upload")
@@ -399,6 +400,17 @@ public final class SceneGPU {
         u.materialCount = UInt32(materials.count)
         u.waterSurfaceCount = UInt32(waterSurfaceCount)
         u.textureCount = UInt32(textures.count)
+        // The top of the scene: a ray above it going up can only reach the sky (rt_far_radiance;
+        // RenderSettings.GI.exactSkyAboveScene).
+        var top = -Float.greatestFiniteMagnitude
+        for b in worldBounds where b.min.y <= b.max.y { top = max(top, b.max.y) }
+        if exactSkyAboveScene && top > -Float.greatestFiniteMagnitude {
+            for w in scene.waterSurfaces {
+                // Mesh water is an instance (in worldBounds); a plane is not: its level plus its waves.
+                if case .plane(let c, _) = w.geometry { top = max(top, c.y + 4 * max(w.waves.amplitude, 0) + 1) }
+            }
+            u.sceneExtent = SIMD4(top, 1, 0, 0)
+        }
         // NF_SCENE_FLAG_RAY_TRACING, NF_SCENE_FLAG_CUTOUTS, NF_SCENE_FLAG_SUN_KEY
         u.flags = (hasRayTracing ? 1 : 0) | (hasRayTracing && hasCutouts ? 2 : 0) | (light.source == .sun ? 4 : 0)
         uniformBuffers[slot].contents().storeBytes(of: u, as: NFSceneUniforms.self)

@@ -367,6 +367,13 @@ inline bool rt_emission_counts(constant NFSceneResources& scene, float3 P) {
     return true;
 }
 
+// True when the ray from P along dir can only reach the sky: P is above the highest point of
+// any geometry (NFSceneUniforms.sceneExtent) and the ray does not go down.
+inline bool rt_beyond_scene_top(constant NFSceneResources& scene, float3 P, float3 dir) {
+    float4 e = scene.uniforms->sceneExtent;
+    return e.y > 0.0f && dir.y >= 0.0f && P.y > e.x;
+}
+
 // MARK: - Lighting a hit
 
 // The simplified material rays see: Lambert, with a metal's colour folded in

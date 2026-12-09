@@ -260,6 +260,35 @@ public struct Environment: Sendable {
         return e
     }
 
+    /// The light the planet's lit disc sends to the ground (illuminance on a surface facing it,
+    /// lux, and its normalised colour): its mean radiance times its solid angle. Earth seen
+    /// full from the Moon gives about 10-15 lux. Nil without a planet or a sun.
+    ///
+    /// To light the scene with it (earthlight), make the moon the planet's light and hide the
+    /// moon's own disc: `moon.direction = planet.direction`, `moon.illuminance` and `moon.color`
+    /// from here, `moon.angularRadius = planet.angularRadius`, `moon.discVisible = false`
+    /// (`usePlanetAsNightLight()` does exactly that). Ray misses then stop adding the planet's
+    /// disc, so its light is not counted twice.
+    public var planetLight: (illuminance: Float, color: SIMD3<Float>)? {
+        guard let p = planet, p.angularRadius > 0 else { return nil }
+        let L = AtmosphereModel.planetMeanRadiance(self)
+        let lum = AtmosphereModel.luminance(L)
+        guard lum > 0 else { return nil }
+        let r = min(p.angularRadius, 1.5)
+        let solidAngle = 2 * Float.pi * (1 - cos(r))
+        return (lum * solidAngle, L / lum)
+    }
+
+    /// Makes the moon the light of `planet` (see `planetLight`). No change without a planet.
+    public mutating func usePlanetAsNightLight() {
+        guard let p = planet, let light = planetLight else { return }
+        moon.direction = simd_normalize(p.direction)
+        moon.illuminance = light.illuminance
+        moon.color = light.color
+        moon.angularRadius = p.angularRadius
+        moon.discVisible = false
+    }
+
     /// True when no medium fills the air near the ground: no fog, no marine layer and no
     /// Rayleigh or Mie scattering. VolumetricFogPass then has nothing to do and is skipped.
     public var hasNoParticipatingMedium: Bool {
