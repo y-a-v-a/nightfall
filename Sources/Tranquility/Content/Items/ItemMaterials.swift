@@ -29,6 +29,9 @@ struct ItemMaterials {
     /// The fused-silica corner cubes: a mirror trihedral behind a dusty face; with traced
     /// reflections it sends the view back to the viewer (black sky) as the real ones do.
     let cornerCube: MaterialID
+    /// The LRRR face plate round the cubes: bead-blasted, dust-filmed aluminium (satin, part
+    /// diffuse), so the panel reads silver round the dark eyes even out of the sun.
+    let lrrrFace: MaterialID
     /// Solar cells: dark blue-black glass with the silver contact grid (texture).
     let solarCell: MaterialID
     /// The back of the solar panels: white paint on aluminium honeycomb.
@@ -93,8 +96,16 @@ struct ItemMaterials {
         m.normalScale = 1.3
         mylar = scene.add(m)
 
-        m = Material(name: "items.cornercube", baseColor: SIMD3(0.55, 0.58, 0.62), metallic: 1, roughness: 0.07)
+        // Seen off the retro direction a corner cube sends the eye back out past the viewer, to
+        // the black sky: what shows is the silica's front face (4 % Fresnel, a sun or ground
+        // glint) over black. A single traced bounce off mirror facets would show the ground
+        // instead and turn the dark eyes grey (reference 5.5: "round dark eyes").
+        m = Material(name: "items.cornercube", baseColor: SIMD3(0.004, 0.0045, 0.006), metallic: 0, roughness: 0.05)
         cornerCube = scene.add(m)
+
+        m = Material(name: "items.lrrrface", baseColor: SIMD3(0.62, 0.62, 0.61), metallic: 0.55, roughness: 0.5)
+        m.baseColorTexture = dust
+        lrrrFace = scene.add(m)
 
         m = Material(name: "items.solarcell", baseColor: SIMD3(1, 1, 1), metallic: 0, roughness: 0.42)
         m.baseColorTexture = scene.add(ItemTextures.solarCellAlbedo())
