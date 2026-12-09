@@ -13,6 +13,8 @@ struct ItemPiece {
     var touchesLander = false
     /// Exempt from the on-the-ground check (nothing at present; kept for clarity).
     var floating = false
+    /// Scales `ItemWeather`'s dust on this piece (0 for pieces that lay their own dust in).
+    var weather: Float = 1
 }
 
 /// A group of objects drawn as one mesh (one draw per material).
@@ -22,8 +24,8 @@ struct ItemCluster {
 
     init(name: String) { self.name = name }
 
-    mutating func add(_ name: String, _ batch: MeshBatch, touchesLander: Bool = false) {
-        pieces.append(ItemPiece(name: name, batch: batch, touchesLander: touchesLander))
+    mutating func add(_ name: String, _ batch: MeshBatch, touchesLander: Bool = false, weather: Float = 1) {
+        pieces.append(ItemPiece(name: name, batch: batch, touchesLander: touchesLander, weather: weather))
     }
 
     var merged: MeshBatch {
@@ -116,7 +118,8 @@ enum IG {
 
     /// A flat strap (webbing) swept along a 3D path: `width` across, `thickness` through,
     /// lying flat relative to `up` where it can. Smooth normals; uvs in metres.
-    static func strap(_ path: [SIMD3<Float>], width: Float, thickness: Float, up: SIMD3<Float> = SIMD3(0, 1, 0)) -> MeshGeometry {
+    /// `roll` (radians per path point, optional) turns the strap about its length.
+    static func strap(_ path: [SIMD3<Float>], width: Float, thickness: Float, up: SIMD3<Float> = SIMD3(0, 1, 0), roll: [Float]? = nil) -> MeshGeometry {
         var g = MeshGeometry()
         guard path.count >= 2 else { return g }
         var length: Float = 0
@@ -129,7 +132,11 @@ enum IG {
             side = simd_length_squared(side) > 1e-6 ? simd_normalize(side) : lastSide
             if simd_dot(side, lastSide) < 0 && i > 0 { side = -side }
             lastSide = side
-            let n = simd_cross(t, side)
+            var n = simd_cross(t, side)
+            if let roll, i < roll.count {
+                let c = cos(roll[i]), s = sin(roll[i])
+                (side, n) = (side * c + n * s, n * c - side * s)
+            }
             let hw = width / 2, ht = thickness / 2
             // Four corners: +n side then −n side; each with its face normal.
             let corners: [(SIMD3<Float>, SIMD3<Float>, Float)] = [

@@ -37,7 +37,7 @@ enum SurfaceItems {
         var out = c
         for i in out.pieces.indices {
             let seed = UInt32(truncatingIfNeeded: out.pieces[i].name.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 })
-            out.pieces[i].batch = ItemWeather.apply(out.pieces[i].batch, m, terrain: terrain, amount: amount, seed: seed)
+            out.pieces[i].batch = ItemWeather.apply(out.pieces[i].batch, m, terrain: terrain, amount: amount * out.pieces[i].weather, seed: seed)
         }
         return out
     }

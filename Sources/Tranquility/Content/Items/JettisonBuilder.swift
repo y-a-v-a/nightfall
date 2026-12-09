@@ -57,7 +57,7 @@ enum JettisonBuilder {
             let pad = MeshBatch.single(padding(size: it.radius * 1.6, rng: &r), m.fabric)
             cluster.add(name, IG.settle(pad, IG.groundFrame(terrain, it.position, heading: it.heading, footprint: 0.1), sink: 0.006, terrain))
         }
-        cluster.add("lec", lec(m, terrain: terrain, rng: &r))
+        cluster.add("lec", lec(m, terrain: terrain, rng: &r), weather: 0)
         placeRigid(&cluster, "camera.hasselblad.iva", hasselblad(data: false, m), roll: 90, terrain: terrain)
         placeRigid(&cluster, "camera.hasselblad.data", hasselblad(data: true, m), roll: -90, terrain: terrain)
         placeRigid(&cluster, "camera.alscc", shifted(alscc(m), -0.11), roll: 90, terrain: terrain)
@@ -593,25 +593,28 @@ enum JettisonBuilder {
 
     // MARK: LEC
 
-    /// The Lunar Equipment Conveyor thrown down at the end of the EVA: a long flat strap
-    /// lying in loose overlapping loops, its hook at one end.
+    /// The Lunar Equipment Conveyor thrown down at the end of the EVA: a flat woven strap,
+    /// 2.5 cm wide and a millimetre and a half thick, lying in loose flat loops that ride over
+    /// each other where they cross, an edge curling up here and there, its hook at one end.
+    /// It came down dusty from being dragged through the soil and lies in more: the vertex
+    /// colour carries a grey-tan film over the weave, heavier at the edges and in drifts.
     static func lec(_ m: ItemMaterials, terrain: LunarTerrain, rng: inout ContentRNG) -> MeshBatch {
         var b = MeshBatch()
         let it = L.item("lec")
-        // A wandering loop path that stays within the footprint (curls back towards the centre).
+        // A wandering path that stays within the footprint (curls back towards the centre).
         var plan: [SIMD2<Float>] = []
         var p = it.position + L.bearingVector(it.heading + 180) * 0.5
         var a = IG.deg(it.heading)
-        let step: Float = 0.025
+        let step: Float = 0.02
         let seed = UInt32(truncatingIfNeeded: rng.next())
-        for k in 0..<180 {
+        for k in 0..<230 {
             let s = Float(k) * step
             let toCentre = it.position - p
             let wantA = atan2(toCentre.x, -toCentre.y)
-            // Thrown down, it fell in loops of every size: tight curls, long lazy arcs, a kink
-            // where it doubled back.
-            var turn = 3.2 * Noise.perlin(s * 0.55, 3.1, seed: seed) + 1.6 * Noise.perlin(s * 2.1, 7.7, seed: seed) + 0.6
-            if simd_length(toCentre) > it.radius * 0.7 {
+            // Thrown down, it fell in big lazy loops, a tighter curl or two, a kink where it
+            // doubled back.
+            var turn = 2.4 * Noise.perlin(s * 0.45, 3.1, seed: seed) + 0.7 * Noise.perlin(s * 1.7, 7.7, seed: seed) + 0.9
+            if simd_length(toCentre) > it.radius * 0.72 {
                 var da = wantA - a
                 while da > .pi { da -= 2 * .pi }
                 while da < -.pi { da += 2 * .pi }
@@ -621,29 +624,52 @@ enum JettisonBuilder {
             p += SIMD2(sin(a), -cos(a)) * step
             plan.append(p)
         }
-        // Heights: lying flat; where it crosses an earlier pass it rides over it.
-        var lift = [Float](repeating: 0.002, count: plan.count)
+        // The strap rolls a little about its length (a curled edge), now and then more.
+        let roll = plan.indices.map { i -> Float in
+            let s = Float(i) * step
+            return 0.22 * Noise.perlin(s * 1.3, 11.3, seed: seed &+ 1) + 0.3 * max(0, Noise.perlin(s * 0.6, 4.4, seed: seed &+ 2) - 0.25)
+        }
+        // Heights: lying flat, the low edge on the soil; where it crosses an earlier pass it
+        // rides over it.
+        let width: Float = 0.025, thick: Float = 0.0015
+        var lift = roll.map { 0.0012 + abs(sin($0)) * width / 2 }
         for j in plan.indices {
-            for i in 0..<max(0, j - 6) where simd_distance(plan[i], plan[j]) < 0.03 {
-                lift[j] = max(lift[j], lift[i] + 0.0045)
+            for i in 0..<max(0, j - 8) where simd_distance(plan[i], plan[j]) < 0.028 {
+                lift[j] = max(lift[j], lift[i] + 0.003)
             }
         }
-        // Smooth the lifts so the strap bends over crossings.
-        for _ in 0..<3 {
+        for _ in 0..<4 {
             var s = lift
             for i in 1..<(lift.count - 1) { s[i] = max(lift[i], (lift[i - 1] + lift[i] + lift[i + 1]) / 3) }
             lift = s
         }
-        // The 2.5 cm strap rests on the higher of the exact and the drawn (smoothed) ground, so
-        // it neither sinks into the mesh nor hangs over prints.
+        // It rests on the higher of the exact and the drawn (smoothed) ground, so it neither
+        // sinks into the mesh nor hangs over prints.
         let path = zip(plan, lift).map { SIMD3($0.0.x, TVCable.restingGround($0.0, terrain) + $0.1, $0.0.y) }
-        b.add(IG.tint(IG.strap(path, width: 0.025, thickness: 0.0025), M.dustyWhiteDeep * 0.95), m.webbing)
+        var strap = IG.strap(path, width: width, thickness: thick, roll: roll)
+        // Dust: a film over the weave, drifts of it, the edges and underside caked.
+        let target = ItemWeather.dustAlbedo / 0.86
+        let clean = SIMD3<Float>(0.5, 0.48, 0.44)
+        for i in strap.vertices.indices {
+            let v = strap.vertices[i]
+            let q = v.position
+            let drift = Noise.perlin(q.x * 7, q.z * 7, seed: seed &+ 9) + 0.5 * Noise.perlin(q.x * 31, q.z * 31, seed: seed &+ 10)
+            var d: Float = 0.66 + 0.3 * drift
+            if v.normal.y < 0.5 { d = max(d, 0.85) }     // edges and the underside
+            d = min(max(d, 0.15), 0.9)
+            strap.vertices[i].color = ColorMath.packRGBA8(SIMD4(simd_mix(clean, target, SIMD3(repeating: d)), 1))
+        }
+        b.add(strap, m.webbing)
         // The hook at the end: a bent bar and a snap gate.
         let e = path[path.count - 1], e0 = path[path.count - 3]
         let d = simd_normalize((e - e0) * SIMD3(1, 0, 1))
         let side = simd_cross(SIMD3(0, 1, 0), d)
         let hook = [e, e + d * 0.05, e + d * 0.09 + side * 0.02, e + d * 0.08 + side * 0.05, e + d * 0.04 + side * 0.045]
         b.add(Soft.tube(hook.map { $0 + SIMD3(0, 0.004, 0) }, radius: 0.0045, bend: 0.015, sides: 8), m.aluminium)
+        b.add(Shapes.cylinder(from: e + d * 0.04 + side * 0.045 + SIMD3(0, 0.004, 0), to: e + d * 0.005 + SIMD3(0, 0.004, 0), radius: 0.0025, segments: 6), m.brightMetal)
+        // The strap's sewn loop through the hook's eye.
+        b.add(IG.tint(Shapes.chamferedBox(size: SIMD3(0.03, 0.004, width + 0.002), chamfer: 0.001, center: .zero), SIMD3(0.42, 0.4, 0.36))
+              .transformed(by: IG.translation(e - d * 0.012 + SIMD3(0, 0.002, 0)) * simd_float4x4(simd_quatf(from: SIMD3(1, 0, 0), to: d))), m.webbing)
         return b
     }
 

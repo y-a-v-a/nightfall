@@ -27,7 +27,7 @@ enum ItemWeather {
     /// Fine lunar dust as a film over a surface (linear albedo). The soil is ≈0.16 but shaded
     /// with the regolith model, which is darker than Lambert away from the backscatter peak;
     /// a Lambert film this tone reads as the same dust beside it.
-    static let dustAlbedo = SIMD3<Float>(0.155, 0.145, 0.13)
+    static let dustAlbedo = SIMD3<Float>(0.115, 0.107, 0.096)
 
     /// Weathers one placed (world-space) batch. `amount` scales the dust (0 = clean but the
     /// `clean` multipliers still apply), `seed` decorrelates the blotches between objects.

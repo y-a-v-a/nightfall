@@ -279,13 +279,15 @@ enum ItemLayout {
     /// Loops the cable kept from its storage reel: guide arc length where each starts,
     /// radius, the guide distance covered while it turns, its side and how far it stands up.
     private struct Loop { var s: Float; var radius: Float; var advance: Float; var side: Float; var tilt: Float }
+    /// The storage set left the loops lying mostly flat; a few stand a few centimetres
+    /// (lift ≈ 2 · radius · sin tilt: 2–7 cm).
     private static let loops: [Loop] = [
-        Loop(s: 2.1, radius: 0.13, advance: 0.20, side: 1, tilt: 28),
-        Loop(s: 5.4, radius: 0.16, advance: 0.26, side: -1, tilt: 22),
-        Loop(s: 9.2, radius: 0.12, advance: 0.17, side: 1, tilt: 34),
-        Loop(s: 12.9, radius: 0.15, advance: 0.24, side: -1, tilt: 26),
-        Loop(s: 16.6, radius: 0.11, advance: 0.16, side: 1, tilt: 30),
-        Loop(s: 19.8, radius: 0.15, advance: 0.22, side: 1, tilt: 20),
+        Loop(s: 2.1, radius: 0.13, advance: 0.20, side: 1, tilt: 14),
+        Loop(s: 5.4, radius: 0.16, advance: 0.26, side: -1, tilt: 6),
+        Loop(s: 9.2, radius: 0.12, advance: 0.17, side: 1, tilt: 17),
+        Loop(s: 12.9, radius: 0.15, advance: 0.24, side: -1, tilt: 8),
+        Loop(s: 16.6, radius: 0.11, advance: 0.16, side: 1, tilt: 12),
+        Loop(s: 19.8, radius: 0.15, advance: 0.22, side: 1, tilt: 5),
     ]
 
     /// The route for a meander amplitude (m): the same guide wander, loops and coil at any

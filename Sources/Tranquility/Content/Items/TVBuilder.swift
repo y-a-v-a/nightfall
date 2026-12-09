@@ -10,7 +10,7 @@ enum TVBuilder {
 
     static func build(into cluster: inout ItemCluster, _ m: ItemMaterials, terrain: LunarTerrain, rng: ContentRNG) {
         cluster.add("tv", camera(m, terrain: terrain))
-        cluster.add("tv.cable", cableBatch(m, terrain: terrain))
+        cluster.add("tv.cable", cableBatch(m, terrain: terrain), weather: 0)
     }
 
     // MARK: Camera and tripod
@@ -148,7 +148,37 @@ enum TVBuilder {
     static func cableBatch(_ m: ItemMaterials, terrain: LunarTerrain) -> MeshBatch {
         var b = MeshBatch()
         let path = cablePath(terrain)
-        b.add(Soft.tube(path, radius: ItemLayout.cableRadius, sides: 6), m.cable)
+        let r = ItemLayout.cableRadius
+        var tube = IG.scaleUV(Soft.tube(path, radius: r, sides: 8), 1 / ItemTextures.cableUVScale)
+        // The jacket was grey-white; it picked up dust wherever it touched the ground. Along its
+        // underside and where it lies in the soil it is dust-grey, the top carries a thinner
+        // film, and stretches that were dragged (the scratch band) are dirtier all round.
+        // The hanging ends at the MESA and the camera stayed cleaner.
+        let clean = SIMD3<Float>(0.54, 0.53, 0.515)
+        let dust = ItemWeather.dustAlbedo / (SIMD3(0.6, 0.59, 0.57) * 0.9)
+        var arc: Float = 0
+        let ring = 9   // sides + 1 vertices per path point
+        for i in path.indices {
+            if i > 0 { arc += simd_distance(path[i], path[i - 1]) }
+            let hp = path[i].y - r - TVCable.restingGround(SIMD2(path[i].x, path[i].z), terrain)
+            let drag = (max(0, Noise.perlin(arc * 1.3, 2.3, seed: 931)) * 0.8 + max(0, Noise.perlin(arc * 4.7, 5.9, seed: 932)) * 0.35)
+                * (1 - ItemWeather.smooth(0.04, 0.2, hp))
+            for s in 0..<ring {
+                let vi = i * ring + s
+                let v = tube.vertices[vi]
+                let h = v.position.y - TVCable.restingGround(SIMD2(v.position.x, v.position.z), terrain)
+                // Underside and soil contact: full dust within a few millimetres of the soil.
+                let contact = 1 - ItemWeather.smooth(0.0, 0.009, h)
+                let under = max(0, -v.normal.y)
+                let film = 0.45 + 0.22 * Noise.perlin(v.position.x * 23, v.position.z * 23, seed: 933)
+                let d = min(0.92, max(film + drag, max(contact * 0.9, under * 0.7 * (1 - ItemWeather.smooth(0.01, 0.06, h)))))
+                tube.vertices[vi].color = ColorMath.packRGBA8(SIMD4(simd_mix(clean, simd_min(dust, SIMD3(repeating: 1)), SIMD3(repeating: d)), 1))
+            }
+        }
+        for vi in (path.count * ring)..<tube.vertices.count {
+            tube.vertices[vi].color = ColorMath.packRGBA8(SIMD4(simd_mix(clean, simd_min(dust, SIMD3(repeating: 1)), SIMD3(repeating: 0.4)), 1))
+        }
+        b.add(tube, m.cable)
         // Plug shell at the MESA end.
         let p0 = path[0], p1 = path[min(3, path.count - 1)]
         b.add(Shapes.cylinder(from: p0 + simd_normalize(p0 - p1) * 0.03, to: p0, radius: 0.011, segments: 10), m.black)

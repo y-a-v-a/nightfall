@@ -135,7 +135,7 @@ struct ItemMaterials {
         goldAnodised = scene.add(Material(name: "items.goldanodised", baseColor: SIMD3(0.72, 0.58, 0.36), metallic: 0.6, roughness: 0.5))
         // The TV cable's jacket: grey-white, a little rough; the dust it picked up is in the
         // vertex colour. uvs: 1 unit = `cableUVScale` m.
-        m = Material(name: "items.cable", baseColor: SIMD3(0.6, 0.59, 0.57), roughness: 0.75)
+        m = Material(name: "items.cable", baseColor: SIMD3(0.6, 0.59, 0.57), roughness: 0.9)
         m.baseColorTexture = scene.add(ItemTextures.cableAlbedo())
         m.normalTexture = scene.add(ItemTextures.cableNormal())
         cable = scene.add(m)
