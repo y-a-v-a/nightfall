@@ -53,8 +53,6 @@ enum Cover {
 /// Shared state while building: the geometry batches, materials, randomness and ground.
 struct LanderKit {
     var batch = MeshBatch()
-    /// Alpha-tested dust film (drawn and traced, no shadow).
-    var dust = MeshBatch()
     let m: LanderMaterials
     var rng: ContentRNG
     let ground: LanderGround
@@ -96,28 +94,46 @@ struct LanderKit {
         let t = tint ?? self.tint(c)
         let g = Blanket.sheet(size: size, style: s, rng: &rng, pinned: pinned, wrapU: wrapU, tint: t, base: base, extra: extra,
                               tintAt: tintAt)
-        add(g, material(c))
+        let (clean, dusty) = Self.settleDust(g)
+        add(clean, material(c))
+        if !dusty.indices.isEmpty { add(dusty, m.dusty) }
         return g
     }
 
-    /// Dust settled on a sheet: a copy of its upward-facing facets lifted along their normals,
-    /// drawn with the alpha-tested dust material.
-    mutating func dustCopy(_ g: MeshGeometry, lift: Float, minUp: Float = 0.5) {
-        var d = MeshGeometry()
-        let shift = SIMD2(rng.range(0, 5), rng.range(0, 5))
+    /// Splits a sheet's facets into clean film and facets coated with regolith. Dust settles on
+    /// the facets that face up most squarely, so it gathers on the flats between creases and
+    /// follows the crinkle pattern: often on the deck and the pad tops, now and then on the tops
+    /// of struts and ledges, never on the sides. A slow noise lets it drift in patches.
+    static func settleDust(_ g: MeshGeometry) -> (clean: MeshGeometry, dusty: MeshGeometry) {
+        var clean = MeshGeometry(), dusty = MeshGeometry()
+        clean.vertices.reserveCapacity(g.vertices.count)
+        clean.indices.reserveCapacity(g.indices.count)
+        let deck = LanderLayout.upperDeck - 0.25
         for t in stride(from: 0, to: g.indices.count - 2, by: 3) {
             let vs = (0..<3).map { g.vertices[Int(g.indices[t + $0])] }
-            guard vs[0].normal.y > minUp else { continue }
-            let base = UInt32(d.vertices.count)
-            for var v in vs {
-                v.position += v.normal * lift
-                v.uv0 = SIMD2(v.position.x, -v.position.z) * 0.9 + shift
-                v.color = 0xFFFF_FFFF
-                d.vertices.append(v)
+            let n = simd_normalize(simd_cross(vs[1].position - vs[0].position, vs[2].position - vs[0].position))
+            let up = simd_dot(n, vs[0].normal) < 0 ? -n.y : n.y
+            var isDusty = false
+            if up > 0.75 {
+                let p = (vs[0].position + vs[1].position + vs[2].position) / 3
+                let r = simd_length(SIMD2(p.x, p.z))
+                var threshold: Float = 0.985
+                if p.y > deck { threshold = 0.94 }
+                else if p.y < 0.45 && r > 3.6 { threshold = 0.975 }
+                let drift = 0.08 * Noise.fbm(p.x * 4, p.z * 4 + p.y * 2, octaves: 2, seed: 979)
+                isDusty = up + drift > threshold
             }
-            d.indices += [base, base + 1, base + 2]
+            if isDusty {
+                let base = UInt32(dusty.vertices.count)
+                dusty.vertices += vs
+                dusty.indices += [base, base + 1, base + 2]
+            } else {
+                let base = UInt32(clean.vertices.count)
+                clean.vertices += vs
+                clean.indices += [base, base + 1, base + 2]
+            }
         }
-        dust.add(d, m.dust)
+        return (clean, dusty)
     }
 
     /// A crinkled sheet over a (possibly non-planar) four-cornered patch. The sheet bulges away from `inside`.
@@ -189,15 +205,6 @@ struct LanderKit {
         let g = chamfer > 0 ? Shapes.chamferedBox(size: size, chamfer: chamfer) : MeshBuilder.box(size: size)
         let mtx = simd_float4x4(columns: (SIMD4(axes.0, 0), SIMD4(axes.1, 0), SIMD4(axes.2, 0), SIMD4(c, 1)))
         add(g.transformed(by: mtx), material)
-    }
-
-    /// Dust: an alpha-tested film `lift` above a flat rectangle (centre, axes u/v with half sizes) facing `normal`.
-    mutating func dustPatch(centre: SIMD3<Float>, u: SIMD3<Float>, v: SIMD3<Float>, half: SIMD2<Float>, lift: Float = 0.004) {
-        let n = simd_normalize(simd_cross(u, v))
-        var g = MeshBuilder.quad(center: centre + n * lift, u: u, v: v, halfU: half.x, halfV: half.y,
-                                 uvOrigin: SIMD2(rng.range(0, 5), rng.range(0, 5)))
-        for i in g.vertices.indices { g.vertices[i].uv0 *= 1.5 }
-        dust.add(g, m.dust)
     }
 }
 

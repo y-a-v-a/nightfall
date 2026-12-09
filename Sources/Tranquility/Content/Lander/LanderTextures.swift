@@ -15,80 +15,62 @@ enum LanderTextures {
 
     // MARK: Foil (aluminised Kapton and Mylar), one repeat = 0.5 m
 
-    /// Fine crinkles the geometry cannot carry: creases 4–25 mm wide, plus a few long
-    /// soft folds. Tileable.
-    static func foilNormal(size: Int = 512) -> TextureAsset {
+    /// Fine crinkles the geometry cannot carry: straight, sharp creases a few millimetres to
+    /// a few centimetres apart, so each facet is a small flat mirror. Tileable.
+    static func foilNormal(size: Int = 1024) -> TextureAsset {
         var rng = ContentRNG(seed: 0xF011)
-        let fine = CrinkleField(size: SIMD2(1, 1), density: 700, width: 0.01...0.04, length: 0.03...0.12,
-                                slope: 0.04...0.16, rng: &rng, period: SIMD2(1, 1))
-        let soft = CrinkleField(size: SIMD2(1, 1), density: 90, width: 0.04...0.12, length: 0.1...0.35,
-                                slope: 0.03...0.1, rng: &rng, period: SIMD2(1, 1))
+        // One repeat = 0.5 m, so 0.01 = 5 mm.
+        let fine = CrinkleField(size: SIMD2(1, 1), density: 700, width: 0.012...0.04, length: 0.04...0.14,
+                                slope: 0.04...0.12, rng: &rng, period: SIMD2(1, 1))
+        let mid = CrinkleField(size: SIMD2(1, 1), density: 160, width: 0.04...0.1, length: 0.1...0.3,
+                               slope: 0.05...0.15, rng: &rng, period: SIMD2(1, 1))
         return TextureGen.normalMap(name: "lander.foil.normal", width: size, texelSize: 1 / Float(size), strength: 1) { u, v in
-            fine.height(SIMD2(u, v)) + soft.height(SIMD2(u, v))
+            fine.height(SIMD2(u, v)) + mid.height(SIMD2(u, v))
         }
     }
 
-    /// r = occlusion, g = roughness multiplier (with material roughness 0.4: 0.15–0.4), b = metallic.
+    /// r = occlusion, g = roughness multiplier (material roughness 0.25: 0.12–0.25 inside facets),
+    /// b = metallic.
     static func foilORM(size: Int = 256) -> TextureAsset {
         TextureGen.orm(name: "lander.foil.orm", width: size) { u, v in
-            let patches = Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 4, seed: 11)
-            let streak = Noise.tileable(u * 3, v * 40, period: 40, seed: 12)
+            let n = Noise.tileableFBM(u * 24, v * 24, period: 24, octaves: 3, seed: 11)
             let speck = Noise.tileable(u * 120, v * 120, period: 120, seed: 13)
-            // Mostly glossy (0.15–0.22), with duller patches up to 0.4.
-            let k = CrinkleField.smooth((patches - 0.55) / 0.3)
-            var g = 0.375 + 0.625 * k * k * k + 0.06 * streak
-            if speck > 0.92 { g = min(1, g + 0.2) }
-            return SIMD3(1, min(max(g, 0.375), 1), 1)
+            var g = 0.5 + 0.3 * n
+            if speck > 0.9 { g += 0.2 }
+            return SIMD3(1, min(max(g, 0.48), 1), 1)
         }
     }
 
-    /// Base-colour multiplier for every foil: uneven film, brown age staining, smudges.
-    static func foilAlbedo(size: Int = 512) -> TextureAsset {
+    /// Base-colour multiplier for every foil: nearly uniform, a faint film unevenness and the
+    /// odd fingerprint. Ageing is per panel (vertex tints), not blotches.
+    static func foilAlbedo(size: Int = 256) -> TextureAsset {
         TextureGen.color(name: "lander.foil.albedo", width: size) { u, v in
-            let stain = Noise.tileableFBM(u * 4, v * 4, period: 4, octaves: 5, seed: 21)
-            let film = Noise.tileableFBM(u * 16, v * 16, period: 16, octaves: 3, seed: 22)
-            let smudge = Noise.tileableFBM(u * 9 + 3, v * 9, period: 9, octaves: 4, seed: 23)
-            var c = SIMD3<Float>(repeating: 0.86 + 0.14 * film)
-            // Brown staining (UV-darkened film): lowers blue and green more than red.
-            let s = CrinkleField.smooth((stain - 0.45) / 0.3)
-            c *= SIMD3(1 - 0.1 * s, 1 - 0.18 * s, 1 - 0.26 * s)
-            if smudge > 0.72 { c *= 0.9 }
+            let film = Noise.tileableFBM(u * 32, v * 32, period: 32, octaves: 2, seed: 22)
+            let smudge = Noise.tileableFBM(u * 12 + 3, v * 12, period: 12, octaves: 3, seed: 23)
+            var c = SIMD3<Float>(repeating: 0.95 + 0.05 * film)
+            if smudge > 0.78 { c *= SIMD3(0.96, 0.95, 0.94) }
             return SIMD4(c, 1)
         }
     }
 
     // MARK: Black blanket (black Kapton, painted Inconel), one repeat = 1 m
 
+    /// Broad, shallow billows and a faint grain: the film is dull, not dented.
     static func blackNormal(size: Int = 512) -> TextureAsset {
         var rng = ContentRNG(seed: 0xB1AC)
-        let fine = CrinkleField(size: SIMD2(1, 1), density: 60, width: 0.03...0.12, length: 0.1...0.4,
-                                slope: 0.02...0.07, rng: &rng, period: SIMD2(1, 1))
+        let soft = CrinkleField(size: SIMD2(1, 1), density: 14, width: 0.08...0.25, length: 0.25...0.7,
+                                slope: 0.008...0.025, rng: &rng, period: SIMD2(1, 1))
         return TextureGen.normalMap(name: "lander.black.normal", width: size, texelSize: 1 / Float(size), strength: 1) { u, v in
-            fine.height(SIMD2(u, v)) + 0.0004 * Noise.tileableFBM(u * 24, v * 24, period: 24, octaves: 2, seed: 31)
+            soft.height(SIMD2(u, v)) + 0.0006 * Noise.tileableFBM(u * 10, v * 10, period: 10, octaves: 3, seed: 31)
+                + 0.00004 * Noise.tileable(u * 200, v * 200, period: 200, seed: 32)
         }
     }
 
-    static func blackAlbedo(size: Int = 512) -> TextureAsset {
-        TextureGen.color(name: "lander.black.albedo", width: size) { u, v in
-            let n = Noise.tileableFBM(u * 5, v * 5, period: 5, octaves: 5, seed: 41)
-            let scuff = Noise.tileableFBM(u * 20, v * 3, period: 20, octaves: 3, seed: 42)
-            var k: Float = 0.62 + 0.3 * n
-            if scuff > 0.7 { k += 0.25 * (scuff - 0.7) / 0.3 }
-            // Bits of gold tape and a few squares of tape with rivet heads.
-            let cx = floor(u * 7), cy = floor(v * 7)
-            let h = Hash.unit(Int(cx), Int(cy), 43)
-            let fx = u * 7 - cx, fy = v * 7 - cy
-            if h > 0.86 && abs(fx - 0.5) < 0.09 && abs(fy - 0.5) < 0.05 {
-                return SIMD4(SIMD3<Float>(1.0, 0.62, 0.18) * 0.9, 1)   // multiplied by the dark base: reads as dull tape
-            }
-            return SIMD4(SIMD3(repeating: min(k, 1)), 1)
-        }
-    }
-
+    /// Roughness multiplier on 0.9: 0.81–0.9 (dusty, nearly matte).
     static func blackORM(size: Int = 256) -> TextureAsset {
         TextureGen.orm(name: "lander.black.orm", width: size) { u, v in
             let n = Noise.tileableFBM(u * 7, v * 7, period: 7, octaves: 4, seed: 51)
-            return SIMD3(1, 0.65 + 0.35 * n, 1)
+            return SIMD3(1, 0.9 + 0.1 * n, 1)
         }
     }
 
@@ -121,19 +103,6 @@ enum LanderTextures {
             let warm = SIMD3<Float>(1.0 + 0.12 * v, 1.0 + 0.04 * v, 1.0 - 0.05 * v)
             k = min(max(k, 0.4), 1)
             return SIMD4(simd_clamp(warm * k * 0.95, SIMD3(repeating: 0), SIMD3(repeating: 1)), 1)
-        }
-    }
-
-    // MARK: Dust (alpha-tested overlay on upward faces)
-
-    static func dust(size: Int = 512) -> TextureAsset {
-        TextureGen.color(name: "lander.dust", width: size) { u, v in
-            let n = Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 5, seed: 91)
-            let grain = Noise.tileable(u * 160, v * 160, period: 160, seed: 92)
-            let fine = Noise.tileableFBM(u * 40, v * 40, period: 40, octaves: 3, seed: 93)
-            let a: Float = n + 0.18 * (fine - 0.5) > 0.62 ? 1 : 0
-            let k: Float = 0.8 + 0.3 * grain
-            return SIMD4(SIMD3(repeating: k), a)
         }
     }
 

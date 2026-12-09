@@ -96,12 +96,10 @@ enum LanderGear {
         ps.slope = 0.08...0.26
         ps.lumps = 0.004
         ps.cell = 0.022
-        ps.width = 0.04...0.14
-        ps.density = 60
+        ps.width = 0.025...0.07
+        ps.density = 160
         ps.pin = 0.04
-        let pillow = kit.sheet(.gold, size: SIMD2(circ, rOut - rIn), style: ps, pinned: [.v0, .v1], wrapU: true, base: topBase)
-        kit.dustCopy(pillow, lift: 0.003, minUp: 0.8)
-        kit.dustCopy(pillow, lift: 0.004, minUp: 0.8)
+        kit.sheet(.gold, size: SIMD2(circ, rOut - rIn), style: ps, pinned: [.v0, .v1], wrapU: true, base: topBase)
 
         // Socket and ball joint.
         let socket = Shapes.lathe([SIMD2(0, rim + 0.03), SIMD2(0.105, rim + 0.03), SIMD2(0.105, rim + 0.05), SIMD2(0.085, rim + 0.07),
