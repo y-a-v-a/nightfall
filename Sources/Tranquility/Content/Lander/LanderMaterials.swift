@@ -65,15 +65,16 @@ struct LanderMaterials {
         gold = foil("lander.foil.gold", SIMD3(0.80, 0.58, 0.20))
         silver = foil("lander.foil.silver", SIMD3(0.86, 0.86, 0.88), roughness: 0.3)
 
-        // Black film (black Kapton, Z306-type paint on Inconel): a semi-gloss dielectric. Diffuse
-        // 1.5 % plus the 4 % Fresnel sheen is a total reflectance of ~5.5 % (solar absorptance
-        // ~0.94, as such coatings have). A sun-facing panel under the 14° sun catches ~3× the
-        // ground's irradiance, so a higher diffuse albedo alone would put it at a third of the
-        // soil's brightness. A broad, rough lobe (0.9) spread the sheen over every view as well and
-        // turned those panels a flat mid grey; a tighter lobe (0.5–0.72 from the texture) keeps
-        // it in the buckles that face the half vector, so the blanket shows broad broken
-        // highlights and mirrors the black sky elsewhere.
-        var m = Material(name: "lander.blanket.black", baseColor: SIMD3(repeating: 0.015), roughness: 0.72)
+        // Black film (black Kapton, Z306-type paint on Inconel): solar absorptance ~0.94. A
+        // sun-facing panel under the 14° sun catches ~3-4× the ground's irradiance, so the film
+        // must reflect only a few per cent in all to look black beside the soil, as it does in
+        // AS11-40-5922 and 5927. The renderer's dielectric F0 is fixed at 4 %, and the 0.5-0.72
+        // lobe this had put a peak of 2× the soil's brightness on every buckle facing the half
+        // vector: with the sun behind the camera the panels read as crumpled silver. Metallic
+        // 0.8 over a 2.8 % base colour gives F0 = 0.2 × 4 % + 0.8 × 2.8 % ≈ 3 % with a 0.6 %
+        // diffuse part, and a broad lobe (0.72-0.9 from the texture) spreads that sheen into soft
+        // dim highlights: the panels stay black, the buckles show as gentle sheens.
+        var m = Material(name: "lander.blanket.black", baseColor: SIMD3(repeating: 0.022), metallic: 0.85, roughness: 0.84)
         m.normalTexture = scene.add(LanderTextures.blackNormal())
         m.ormTexture = scene.add(LanderTextures.blackORM())
         black = scene.add(m)

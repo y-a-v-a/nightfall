@@ -21,7 +21,7 @@ struct TerrainQuadtree: Sendable {
     let rootLevel: Int
     let quads: Int
     let baseCell: Float
-    let leaves: [TerrainTile]
+    private(set) var leaves: [TerrainTile]
     private let leafSet: Set<TerrainTile>
 
     /// Lattice units per tile side at `level`.
@@ -101,6 +101,14 @@ struct TerrainQuadtree: Sendable {
             level -= 1
         }
         return nil
+    }
+
+    /// The same tree with only the leaves that pass `keep` left to build; edges still stitch to
+    /// the whole tree.
+    func keepingLeaves(_ keep: (TerrainTile) -> Bool) -> TerrainQuadtree {
+        var t = self
+        t.leaves = leaves.filter(keep)
+        return t
     }
 
     /// Which sides (−x, +x, −z, +z) border a coarser tile.

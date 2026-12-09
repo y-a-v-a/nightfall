@@ -307,6 +307,77 @@ final class TerrainTests: XCTestCase {
         XCTAssertGreaterThan(layout.rocks.filter { $0.kind == .glass }.count, 0, "glass blebs")
     }
 
+    /// The far LODs and the small rocks are soil-toned: their mean albedo is near the soil's, below the
+    /// clean stone of the close-up mesh, and the low-resolution meshes swell into irregular outlines.
+    func testRockLooksAtADistance() {
+        func meanAlbedo(_ g: MeshGeometry) -> SIMD3<Float> {
+            var sum = SIMD3<Float>.zero
+            for v in g.vertices {
+                // packRGBA8: linear, r in the low byte.
+                let c = SIMD3<Float>(Float(v.color & 0xFF), Float((v.color >> 8) & 0xFF), Float((v.color >> 16) & 0xFF)) / 255
+                sum += c * TerrainBuilder.Materials.rockColorScale
+            }
+            return sum / Float(max(g.vertices.count, 1))
+        }
+        let soil = terrain.albedo(x: 200, z: -150)
+        let look = TerrainBuilder.RockLook.self
+        for index in [0, 3, 4, 11] {
+            let s = RockMeshes.shape(index)
+            let near = meanAlbedo(RockMeshes.geometry(s, subdivisions: 4, kind: .basalt, colorScale: TerrainBuilder.Materials.rockColorScale,
+                                                      tone: look.blockTone, dust: look.blockDust, lumps: look.blockLumps))
+            let far = meanAlbedo(RockMeshes.geometry(s, subdivisions: 2, kind: .basalt, colorScale: TerrainBuilder.Materials.rockColorScale,
+                                                     tone: look.lodTone[2], erosion: look.lodErosion[2], dust: look.lodDust[2],
+                                                     lumps: look.blockLumps))
+            let small = meanAlbedo(RockMeshes.geometry(s, subdivisions: 2, kind: .basalt, colorScale: TerrainBuilder.Materials.rockColorScale,
+                                                       tone: look.smallTone, erosion: look.smallErosion[index % 3], dust: look.smallDust,
+                                                       lumps: look.smallLumps))
+            XCTAssertLessThan(far.x, 0.8 * near.x, "shape \(index): the far LOD is darker than the close-up")
+            XCTAssertLessThan(small.x, 1.0 * soil.x, "shape \(index): small rocks are about the soil's tone")
+            XCTAssertGreaterThan(small.x, 0.5 * soil.x, "shape \(index): not black")
+            // Warm like the soil, not a blue-grey chip.
+            XCTAssertGreaterThan(small.x / max(small.z, 1e-4), 1.1)
+        }
+        // Swelling: a coarse mesh with lumps is not a convex polytope (some vertex lies inside the
+        // hull of the plain one by several per cent).
+        let s = RockMeshes.shape(2)
+        let plain = RockMeshes.geometry(s, subdivisions: 2, kind: .basalt, colorScale: 0.25)
+        let lumpy = RockMeshes.geometry(s, subdivisions: 2, kind: .basalt, colorScale: 0.25, lumps: look.smallLumps)
+        var moved: Float = 0
+        for (a, b) in zip(plain.vertices, lumpy.vertices) { moved = max(moved, simd_distance(a.position, b.position)) }
+        XCTAssertGreaterThan(moved, 0.03, "lumps change the outline")
+    }
+
+    /// Each rock of 8 cm or more near the site gets a soil fillet ring: its inner edge up against the
+    /// rock above the bed, its outer edge just under the ground, in the soil's albedo.
+    func testRockFillets() {
+        let rocks = layout.rocks.filter { RockFillet.wanted($0) && simd_length($0.position) < 40 }
+        XCTAssertGreaterThan(rocks.count, 50)
+        var checked = 0
+        for r in rocks.prefix(40) {
+            let m = RockMeshes.transform(r, terrain: terrain)
+            let unit = RockMeshes.geometry(RockMeshes.shape(r.shape % RockScatter.shapeCount), subdivisions: 3, kind: r.kind, colorScale: 0.25)
+            guard let g = RockFillet.ring(r, rock: unit, transform: m, terrain: terrain) else { continue }
+            checked += 1
+            let n = RockFillet.segments(r)
+            XCTAssertEqual(g.vertices.count, 3 * n)
+            XCTAssertEqual(g.indices.count, 12 * n)
+            let bed = terrain.bedHeight(x: r.position.x, z: r.position.y, footprint: max(0.01, r.radius * 0.3))
+            for k in 0..<n {
+                let inner = g.vertices[k].position, outer = g.vertices[2 * n + k].position
+                XCTAssertGreaterThan(inner.y, bed, "inner edge up the rock's side")
+                XCTAssertLessThan(inner.y, bed + 0.5 * r.size.y, "never over the rock")
+                XCTAssertLessThan(outer.y, terrain.height(x: outer.x, z: outer.z), "outer edge under the ground")
+                XCTAssertLessThan(simd_distance(SIMD2(outer.x, outer.z), r.position), 1.6 * r.diameter + 0.1, "stays near the rock")
+            }
+            for t in stride(from: 0, to: g.indices.count, by: 3) {
+                let a = g.vertices[Int(g.indices[t])].position, b = g.vertices[Int(g.indices[t + 1])].position
+                let c = g.vertices[Int(g.indices[t + 2])].position
+                XCTAssertGreaterThanOrEqual(simd_cross(b - a, c - a).y, 0, "faces up")
+            }
+        }
+        XCTAssertGreaterThan(checked, 30)
+    }
+
     // MARK: Mesh
 
     /// Tiles next to a coarser neighbour put their edge vertices on the neighbour's edge: no cracks.
@@ -380,6 +451,31 @@ final class TerrainTests: XCTestCase {
         XCTAssertLessThan(triangles, 11_000_000, "ground triangle budget")
         XCTAssertLessThan(tree.cellSize(tree.leaves.map(\.level).min()!), 0.004 * TerrainDetail.meshScale, "millimetre cells at the famous print")
         XCTAssertLessThanOrEqual(TerrainDetail.cell(SIMD2(-4, -3), layout: layout), 0.026 * TerrainDetail.meshScale, "2.5 cm cells in the trampled core")
+    }
+
+    /// The fine ray-tracing ground round the companion (what his visor reflects) follows the rendered
+    /// ground closely: rays that hit it are lit through the sun's shadow map, drawn from that ground.
+    func testVisorGround() {
+        let groups = TerrainBuilder.visorGround(terrain: terrain)
+        var deviations: [Float] = []
+        var triangles = 0, farthest: Float = 0
+        for g in groups {
+            XCTAssertTrue(g.near.indices.isEmpty)
+            triangles += g.mid.indices.count / 3
+            for v in g.mid.vertices {
+                let p = SIMD2(v.position.x, v.position.z)
+                farthest = max(farthest, simd_distance(p, VisitorLayout.companion))
+                deviations.append(v.position.y - terrain.sample(p, footprint: 0.01).height)
+            }
+        }
+        // 12 m, plus the tiles that reach in (32 cells of up to ~20 cm, 4x coarser in debug builds).
+        XCTAssertLessThan(farthest, 12 + 32 * 0.21 * TerrainDetail.meshScale * 1.42, "only round the companion")
+        XCTAssertGreaterThan(triangles, 10_000)
+        XCTAssertLessThan(triangles, 400_000, "ray-tracing budget")
+        deviations.sort()
+        let median = deviations[deviations.count / 2]
+        XCTAssertEqual(median, 0.002, accuracy: 0.002 * TerrainDetail.meshScale, "lifted 2 mm")
+        XCTAssertGreaterThan(deviations[deviations.count / 20], -0.006 * TerrainDetail.meshScale, "rarely below the shadow map's bias")
     }
 
     /// Two terrains with the same seed agree exactly.

@@ -90,7 +90,11 @@ struct LanderKit {
                         base: @escaping Blanket.Base, extra: ((Float, Float) -> Float)? = nil, tint: SIMD3<Float>? = nil,
                         tintAt: ((SIMD3<Float>) -> SIMD3<Float>)? = nil) -> MeshGeometry {
         var s = style
-        if c == .black && style.uvScale == Blanket.Style.foil.uvScale { s.uvScale = 1 }
+        if c == .black {
+            if style.uvScale == Blanket.Style.foil.uvScale { s.uvScale = 1 }
+            // Thick blanket: soft folds, never flat facets (they showed as wedges in the sheen).
+            s.smooth = true
+        }
         let t = tint ?? self.tint(c)
         let g = Blanket.sheet(size: size, style: s, rng: &rng, pinned: pinned, wrapU: wrapU, tint: t, base: base, extra: extra,
                               tintAt: tintAt)
@@ -170,6 +174,7 @@ struct LanderKit {
             // semi-gloss film those glittered like a string of beads).
             s.slope = (s.slope.lowerBound * 0.4)...(s.slope.upperBound * 0.4)
             s.density *= 0.5
+            s.smooth = true
         }
         let g = Blanket.wrap(from: a, to: b, radius: radius, style: s, tint: t, rng: &rng, bulge: bulge)
         add(g, material(c))
