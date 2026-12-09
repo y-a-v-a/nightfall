@@ -30,13 +30,15 @@ enum SurfaceItems {
 
     static func build(scene: Scene, config: TranquilityConfig, terrain: LunarTerrain, rng: ContentRNG) {
         let clusters = assemble(scene: scene, config: config, terrain: terrain, rng: rng)
-        var tris = 0
+        var tris = 0, draws = 0
         for c in clusters {
             let b = c.merged
             tris += b.triangleCount
+            draws += b.parts.count
+            contentLog(String(format: "items:   %@ %d objects, %.1f k triangles, %d draws", c.name, c.pieces.count, Double(b.triangleCount) / 1000, b.parts.count))
             b.addInstance(to: scene, name: c.name, flags: .default)
         }
-        contentLog(String(format: "items: %d clusters, %d objects, %.0f k triangles",
-                          clusters.count, clusters.reduce(0) { $0 + $1.pieces.count }, Double(tris) / 1000))
+        contentLog(String(format: "items: %d clusters, %d objects, %.0f k triangles, %d draws",
+                          clusters.count, clusters.reduce(0) { $0 + $1.pieces.count }, Double(tris) / 1000, draws))
     }
 }
