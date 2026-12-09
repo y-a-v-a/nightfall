@@ -5,9 +5,10 @@ follows the stages of Ben Houston's
 ["GTA 6 graphics rendering: what we know so far"](https://ben3d.ca/blog/gta-6-graphics-rendering-what-we-know-so-far):
 deferred opaque pass, clustered area lights, shadow maps, ray-traced
 diffuse GI, hybrid reflections, volumetric fog, water and a temporal resolve.
-`StahlHouse` is the demo app that uses it. A second app, `Tranquility` (the
-Apollo 11 landing site on the Moon), is a placeholder for now. Both are built
-on `DemoKit`, the shared shell (window, headless stills, benchmark, video).
+Two demo apps use it: `StahlHouse` (the Stahl House above Los Angeles at
+night) and `Tranquility` (the Apollo 11 landing site as a visitor would find
+it today). Both are built on `DemoKit`, the shared shell (window, headless
+stills, benchmark, video).
 
 `docs/ARCHITECTURE.md` is the contract between modules. Read it before you
 change a shared file.
@@ -23,6 +24,38 @@ Top: the `film` preset from the `shulman` camera. Then the living room, Downtown
 on the hazy night, and the terrace at dusk. Bottom right is the top view again,
 as the real-time `high` preset draws it in the window. All the pictures, and
 the commands that made them, are in [`docs/gallery/`](docs/gallery/README.md).
+
+## Tranquility Base
+
+![Tranquility Base: the descent stage of Eagle in the morning sun, a visitor in the foreground](docs/gallery/tranquility/hero.png)
+
+| | |
+|---|---|
+| ![The foot of the ladder and the plaque](docs/gallery/tranquility/lander.ladder.png) | ![A bootprint in the regolith](docs/gallery/tranquility/ground.bootprint.png) |
+| ![The Earth over the descent stage](docs/gallery/tranquility/earthrise.png) | ![The site at night, under earthlight and work lights](docs/gallery/tranquility/night-hero.png) |
+
+`Tranquility` is the second app. We have landed again and stand among what
+Apollo 11 left behind: the descent stage of Eagle, the flag blown over by the
+ascent engine, the TV camera at the end of its cable, the seismometer and the
+laser reflector, the equipment thrown out of the hatch, and the crew's
+bootprints. It is built from `docs/reference/apollo-11-tranquility-base.md`,
+which collects the published positions, dimensions and photographs. Where the
+record gives no number, the reference says so and gives the estimate used.
+
+```sh
+.build/release/Tranquility                       # window, the same keys as below
+.build/release/Tranquility --headless --camera lander.ladder --out ladder.png
+TRANQ_TIME=night .build/release/Tranquility      # earthlight, stars and our work lights
+```
+
+- `TRANQ_TIME=day|night`: the morning of the moonwalk (the sun 14° up in the
+  east, the Earth 59° up in the west), or the lunar night
+- `TRANQ_SUN=degrees`: another sun elevation for the day
+- `--list` prints the cameras; `--flythrough` and `--video` walk once round the site
+
+The pictures are in [`docs/gallery/tranquility/`](docs/gallery/tranquility/README.md).
+The `high` preset runs in real time here too: 23 to 26 ms per frame in a
+2560×1440 window on an M2, at a render scale of 0.47 to 0.59.
 
 ## Status
 

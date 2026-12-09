@@ -1,0 +1,73 @@
+# Tranquility Base gallery
+
+Pictures of the Apollo 11 landing site scene, made with
+`scripts/render-tranquility-gallery.sh`.
+
+- Every picture is 2560 x 1440, 8-bit PNG, rendered off-screen over 64 frames.
+- All use the `film` preset, except `realtime-high-hero.png`, which uses the
+  real-time `high` preset.
+- The day is the morning of the moonwalk: the sun 14° above the eastern
+  horizon, the Earth 59° up in the west. The night pictures use
+  `TRANQ_TIME=night`: earthlight (about 13 lux), stars and the visitors' two
+  work lights.
+
+Make all of them again (about 15 minutes on an M2):
+
+```sh
+scripts/render-tranquility-gallery.sh        # writes into docs/gallery/tranquility/
+```
+
+Make one picture, from the repository root after `swift build -c release`:
+
+```sh
+.build/release/Tranquility --headless --width 2560 --height 1440 --frames 64 \
+    --preset film --camera hero --out docs/gallery/tranquility/hero.png
+```
+
+Each camera brings its own exposure (f/8, 1/250 s, ISO 160 in daylight, as on
+the surface in 1969; f/2, 1/2 s, ISO 400 at night).
+
+## The site by day
+
+| Picture | What it shows | Camera |
+|---|---|---|
+| ![hero](hero.png) | Where we stopped: the descent stage from the south-east, our companion in front | `hero` |
+| ![overview](overview.png) | The site from 30 m up: the stage, the tracks, the experiments to the south | `overview` |
+| ![lander.hero](lander.hero.png) | The descent stage | `lander.hero` |
+| ![lander.ladder](lander.ladder.png) | The ladder leg, with the plaque between the rungs | `lander.ladder` |
+| ![lander.plaque](lander.plaque.png) | The plaque | `lander.plaque` |
+| ![lander.pad](lander.pad.png) | A footpad in the soil, the contact probe bent under it | `lander.pad` |
+| ![easep](easep.png) | The seismometer, the retroreflector beyond it, and Eagle | `easep` |
+| ![lrrr](lrrr.png) | The laser retroreflector, still in use | `lrrr` |
+| ![flag](flag.png) | The flag, blown over at lift-off and bleached by the sun | `flag` |
+| ![tv](tv.png) | The TV camera on its stand, at the end of the cable | `tv` |
+| ![jettison](jettison.png) | What was thrown out of the hatch before lift-off: the backpacks, the overshoes, the armrests | `jettison` |
+| ![ground.bootprint](ground.bootprint.png) | One bootprint (after AS11-40-5878) | `ground.bootprint` |
+| ![ground.upsun](ground.upsun.png) | The ground looking into the sun | `ground.upsun` |
+| ![ground.littlewest](ground.littlewest.png) | Little West crater, 60 m east of the stage | `ground.littlewest` |
+| ![ground.lroc](ground.lroc.png) | The site from straight above, as the Lunar Reconnaissance Orbiter sees it | `ground.lroc` |
+| ![earth](earth.png) | The Earth through a 250 mm lens | `earth` |
+| ![earthrise](earthrise.png) | The Earth over the descent stage (after AS11-40-5924) | `earthrise` |
+
+## The visitors
+
+| Picture | What it shows | Camera |
+|---|---|---|
+| ![visitor-companion](visitor-companion.png) | Our companion by the marker stake | `visitor-companion` |
+| ![visitor-visor](visitor-visor.png) | The site in the visor | `visitor-visor` |
+| ![visitor-shadow](visitor-shadow.png) | Our own shadow, looking down-sun | `visitor-shadow` |
+
+## Night
+
+| Picture | What it shows | Camera |
+|---|---|---|
+| ![night-hero](night-hero.png) | The stage under the work lights | `hero` |
+| ![night-visitor-night](night-visitor-night.png) | The same from further east | `visitor-night` |
+| ![night-overview](night-overview.png) | The site from above, by earthlight | `overview` |
+| ![night-easep](night-easep.png) | The experiments by earthlight | `easep` |
+
+## Real time
+
+| Picture | What it shows | Camera |
+|---|---|---|
+| ![realtime-high-hero](realtime-high-hero.png) | The `hero` view as the real-time `high` preset draws it | `hero` |

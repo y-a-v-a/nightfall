@@ -24,11 +24,11 @@ Sources/Nightfall/            the library (no demo content, no AppKit windows)
   Renderer.swift              pass list, per-frame uniforms, render(scene:camera:to:)
 Sources/DemoKit/              shared shell of the demo apps + content helpers (package access only)
 Sources/StahlHouse/           demo executable: the Stahl House content, test scenes
-Sources/Tranquility/          demo executable: the Apollo 11 landing site (placeholder)
+Sources/Tranquility/          demo executable: Tranquility Base, the Apollo 11 landing site
 Tests/NightfallTests/         math, packing, culling, cluster assignment, shader compile
 Tests/DemoKitTests/           shell: flythrough path, flicker measurement
 Tests/StahlHouseTests/        terrain, house, city, whole-scene and smoke renders
-Tests/TranquilityTests/       the placeholder scene validates and renders
+Tests/TranquilityTests/       ground, descent stage, surface items, visitors, Earth, whole-scene renders
 ```
 
 Build with `swift build -c release`. SwiftPM does not compile `.metal`, so
@@ -606,8 +606,27 @@ also supply `flythroughStops`, the viewpoints of the looping path that
 `--flythrough`, `--fly-at` and `--video` follow (default none: those flags
 then fail), and `benchmarkCameras` (default all cameras). `StahlScene` is
 the real content (`--scene stahl`); `DemoScene.swift` and the other test
-scenes exercise single pass groups. `TranquilityScene` is the second app's
-placeholder.
+scenes exercise single pass groups.
+
+`Tranquility` is the second app: Tranquility Base as a visitor would find it
+today, built from `docs/reference/apollo-11-tranquility-base.md` (also
+procedural, no downloaded assets). `TranquilityScene` calls five generators,
+each in its own folder under `Sources/Tranquility/Content/`:
+
+| Generator | Folder | What it builds |
+|---|---|---|
+| `TerrainBuilder` | `Terrain/` | the height model `LunarTerrain` (mapped and seeded craters, the slope, curvature to the horizon), a quadtree mesh from 3 mm cells at the famous bootprint to a 26 km root, bootprints and tracks as geometry, rocks, the regolith material |
+| `LanderBuilder` | `Lander/` | the descent stage of Eagle: foil and black blankets, legs fitted to the ground under each pad, ladder, plaque, MESA |
+| `SurfaceItems` | `Items/` | the fallen flag, the TV camera and its cable, the EASEP (seismometer, retroreflector), what the crew threw out, foil scraps |
+| `VisitorsBuilder` | `Visitors/` | a companion in a modern suit, the photographer's shadow, work lights for the night |
+| `SkyBuilder` | `Sky/` | the airless environment, the sun, the Earth (`EarthTexture`) at its place and phase, stars |
+
+The frame is in `Site.swift`: X east, Z south, Y up, the origin under the
+descent stage. Everything that touches the ground asks `LunarTerrain.shared`
+for its height. The scene turns on the airless-world settings in
+`SceneProvider.configure(settings:)` (see "Airless worlds"). `TRANQ_TIME=night`
+replaces the sun with earthlight and switches the work lights on; the cameras
+are then re-exposed for it (`TranquilityCameras.all(for:)`).
 
 It runs two ways:
 
