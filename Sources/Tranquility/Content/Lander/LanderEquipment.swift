@@ -92,9 +92,9 @@ enum LanderEquipment {
         let sz = mesaSize
         func P(_ a: Float, _ l: Float, _ d: Float) -> SIMD3<Float> { h + ax * a + ln * l + up * d }
         let axes = (ax, ln, up)
-        let alu = kit.m.aluminium
+        let alu = kit.m.satin
         // Base plate (the old outer face, blanket gone) and the working face's frame.
-        kit.box(centre: P(0, sz.y / 2, 0.01), axes: axes, size: SIMD3(sz.x, sz.y, 0.02), alu)
+        kit.box(centre: P(0, sz.y / 2, 0.01), axes: axes, size: SIMD3(sz.x, sz.y, 0.02), kit.m.black)
         // Box of thin aluminium: closed sides and ends, compartments open on the working face.
         for a in [-sz.x / 2, sz.x / 2] {
             kit.box(centre: P(a, sz.y / 2, sz.z / 2), axes: axes, size: SIMD3(0.006, sz.y, sz.z), alu)
@@ -119,6 +119,13 @@ enum LanderEquipment {
         }
         // Lip rails on the working face.
         for a in [-sz.x / 2, sz.x / 2] { kit.rod(P(a, 0, sz.z), P(a, sz.y, sz.z), radius: 0.012, alu) }
+        // The outer sides keep their foil: silver over the lower part, gold tape at the edges.
+        for a in [-sz.x / 2 - 0.012, sz.x / 2 + 0.012] {
+            var st = Blanket.Style.foil
+            st.billow = 0.012
+            kit.skin(.silver, P(a, 0.02, 0.02), P(a, sz.y - 0.02, 0.02), P(a, 0.02, sz.z - 0.02), P(a, sz.y - 0.02, sz.z - 0.02),
+                     inside: P(0, sz.y / 2, sz.z / 2), style: st)
+        }
         // Hinge.
         kit.rod(P(-sz.x / 2 - 0.05, 0, 0), P(sz.x / 2 + 0.05, 0, 0), radius: 0.02, kit.m.darkMetal, sides: 12)
 
@@ -176,8 +183,6 @@ enum LanderEquipment {
             let end = f.point(u - (a < 0 ? -0.05 : 0.05), mesaOpening.y.upperBound - 0.05, out: 0.02)
             kit.rod(start, end, radius: 0.0035, kit.m.darkMetal, sides: 6)
         }
-        // A little dust on the working face.
-        kit.dustPatch(centre: P(0, sz.y * 0.5, sz.z + 0.02), u: ax, v: ln, half: SIMD2(0.42, 0.62), lift: 0.0)
     }
 
     /// A soft white bag (beta cloth), bulging.
@@ -207,7 +212,7 @@ enum LanderEquipment {
         LanderBody.panel(&kit, f, .black, u: -0.03...(w + 0.03), y: y1...hi, style: .black, out: 0.006)
         LanderBody.panel(&kit, f, .gold, u: seqLeft.lowerBound...seqRight.upperBound, y: lo...y0, style: .taut)
 
-        for (k, span) in [seqLeft, seqRight].enumerated() {
+        for span in [seqLeft, seqRight] {
             let (u0, u1) = (span.lowerBound, span.upperBound)
             // Gold Kapton frame round the opening.
             let fw: Float = 0.055
@@ -247,17 +252,13 @@ enum LanderEquipment {
                 kit.box(centre: f.point(kit.rng.range(u0 + 0.1, u1 - 0.1), kit.rng.range(y0 + 0.15, y1 - 0.15), out: -d + 0.03),
                         axes: (f.eu, SIMD3(0, 1, 0), f.n), size: SIMD3(0.08, 0.06, 0.05), kit.m.darkMetal, chamfer: 0.005)
             }
-            // Boom: a folding arm out of the top of the bay, a pulley at its tip.
-            let boomRoot = f.point(u1 - 0.12, y1 - 0.08, out: -0.1)
-            let boomTip = boomRoot + f.n * 0.55 + SIMD3(0, -0.12, 0) + f.eu * (k == 0 ? -0.08 : 0.06)
-            kit.rod(boomRoot, boomTip, radius: 0.014, alu)
-            kit.rod(boomTip - f.eu * 0.02, boomTip + f.eu * 0.02, radius: 0.03, kit.m.darkMetal, sides: 14)
         }
-        // Doors: the left one hinged on its left edge, the upper one over the right bay hinged at the top.
+        // Doors, closed after the EASEP came out (reference 5.7): the left one hinged on its left
+        // edge, the upper one over the right bay hinged at the top; neither quite flush.
         door(&kit, hinge: f.point(seqLeft.lowerBound - 0.06, y0 - 0.02, out: 0.03), axis: SIMD3(0, 1, 0), height: y1 - y0 + 0.06,
-             closedDir: f.eu, n: f.n, width: seqLeft.upperBound - seqLeft.lowerBound + 0.1, angle: 1.95)
+             closedDir: f.eu, n: f.n, width: seqLeft.upperBound - seqLeft.lowerBound + 0.1, angle: 0.035)
         door(&kit, hinge: f.point(seqRight.upperBound + 0.05, y1 + 0.06, out: 0.03), axis: -f.eu, height: seqRight.upperBound - seqRight.lowerBound + 0.1,
-             closedDir: SIMD3(0, -1, 0), n: f.n, width: y1 - y0 + 0.08, angle: 1.75)
+             closedDir: SIMD3(0, -1, 0), n: f.n, width: y1 - y0 + 0.08, angle: 0.05)
     }
 
     /// A bay door: crinkled gold outside, aluminium inside, opened by `angle` about the hinge.
@@ -277,52 +278,37 @@ enum LanderEquipment {
         kit.rod(hinge - axis * 0.02, hinge + axis * (height + 0.02), radius: 0.012, kit.m.darkMetal, sides: 10)
     }
 
-    /// The pulley tapes hanging from the booms to the ground, and the one hanging over the −Z
-    /// (aft) leg's strut support. Needs the fitted legs for that strut.
+    /// The SEQ door pulley tape: out of the bay's upper door and over the −Z (aft) leg's strut
+    /// support on the quad II side, its free end hanging limp (reference 5.7, AS11-40-5927).
     static func seqTapes(_ kit: inout LanderKit, fits: [LanderLayout.LegFit]) {
         let f = FaceFrame(LanderLayout.Face.quadII.rawValue)
         let y1 = seqY.upperBound
-        for (k, span) in [seqLeft, seqRight].enumerated() {
-            let boomRoot = f.point(span.upperBound - 0.12, y1 - 0.08, out: -0.1)
-            let tip = boomRoot + f.n * 0.55 + SIMD3(0, -0.12, 0) + f.eu * (k == 0 ? -0.08 : 0.06)
-            // Down to the ground and lying on it for a stretch.
-            let landing = tip + f.n * (0.12 + 0.1 * Float(k)) + f.eu * kit.rng.range(-0.1, 0.1)
-            let end = landing + f.n * 0.25 + f.eu * kit.rng.range(-0.2, 0.2)
-            var pts: [SIMD3<Float>] = []
-            for i in 0...14 {
-                let t = Float(i) / 14
-                var p = tip + (landing - tip) * t
-                p.y = tip.y + (kit.ground.y(p.x, p.z) - tip.y) * pow(t, 0.7)
-                pts.append(p)
-            }
-            for i in 1...6 {
-                let t = Float(i) / 6
-                let p = landing + (end - landing) * t
-                pts.append(kit.ground.point(p.x, p.z, lift: 0.003))
-            }
-            ribbon(&kit, pts, width: 0.016)
+        guard let aft = fits.first(where: { $0.leg == .aft }) else { return }
+        let inboard = LanderGear.secondaryInboard(aft, side: 1)
+        let collar = aft.collar + aft.leg.tangent * 0.075
+        let over = collar + (inboard - collar) * 0.45 + SIMD3(0, 0.035, 0)
+        let start = f.point(seqRight.upperBound - 0.05, y1 + 0.02, out: 0.05)
+        let side = simd_normalize(simd_cross(inboard - collar, SIMD3(0, 1, 0)))
+        var pts: [SIMD3<Float>] = []
+        // A sagging span from the door to the strut.
+        for i in 0...12 {
+            let t = Float(i) / 12
+            var p = start + (over - start) * t
+            p.y -= 0.22 * sin(.pi * t)
+            pts.append(p)
         }
-        // Over the aft leg's secondary strut on the quad II side.
-        if let aft = fits.first(where: { $0.leg == .aft }) {
-            let inboard = LanderGear.secondaryInboard(aft, side: 1)
-            let collar = aft.collar + aft.leg.tangent * 0.075
-            let over = collar + (inboard - collar) * 0.45 + SIMD3(0, 0.045, 0)
-            let start = f.point(seqRight.upperBound - 0.05, y1 - 0.1, out: 0.02)
-            let side = simd_normalize(simd_cross(inboard - collar, SIMD3(0, 1, 0)))
-            var pts: [SIMD3<Float>] = []
-            for i in 0...10 {
-                let t = Float(i) / 10
-                var p = start + (over - start) * t
-                p.y -= 0.15 * sin(.pi * t)
-                pts.append(p)
-            }
-            let hang = over + side * 0.04
-            for i in 1...8 {
-                let p = hang + SIMD3(0, -Float(i) * 0.09, 0) + side * (Float(i) * 0.004)
-                pts.append(p)
-            }
-            ribbon(&kit, pts, width: 0.016)
+        // Round the strut and down: the free end hangs about half a metre, kinked where it was
+        // folded and curling at the tip.
+        let hang = over + side * 0.035
+        let axis = simd_normalize(inboard - collar)
+        for i in 1...12 {
+            let t = Float(i) / 12
+            var p = hang + side * (0.015 * t + 0.02 * t * t) + axis * (0.03 * sin(t * 3.2))
+            p.y = hang.y - 0.55 * t
+            if t > 0.8 { p += axis * (0.06 * (t - 0.8) / 0.2) + side * (0.04 * (t - 0.8) / 0.2) }
+            pts.append(p)
         }
+        ribbon(&kit, pts, width: 0.012)
     }
 
     /// A thin two-sided strap along a path.

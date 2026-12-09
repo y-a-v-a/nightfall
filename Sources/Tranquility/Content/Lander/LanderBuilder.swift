@@ -7,9 +7,10 @@ import simd
 /// (reference sections 4, 7). Modelled in the lander build frame (see
 /// `LanderLayout`) and placed with `Site.landerToWorld`.
 ///
-/// Geometry is merged by material into two instances (≈ 12 draws):
-///   lander.stage   body, blankets, deck, engine, gear, ladder, porch, equipment  (static, shadows, ray traced)
-///   lander.dust    alpha-tested dust film on the pads, deck and MESA            (static, ray traced, no shadow)
+/// Geometry is merged by material into one instance, `lander.stage` (≈ 14 draws, static,
+/// shadows, ray traced): body, blankets, deck, engine, gear, ladder, porch, equipment. Settled
+/// dust is not a separate layer: up-facing facets of the blankets are given the regolith-coated
+/// material (`LanderKit.settleDust`).
 enum LanderBuilder {
     /// What the last build did with the pads (for logs and tests).
     struct Result {
@@ -36,13 +37,12 @@ enum LanderBuilder {
         LanderEquipment.flagDecal(&kit)
 
         kit.batch.addInstance(to: scene, name: "lander.stage", transform: toWorld, flags: .default)
-        kit.dust.addInstance(to: scene, name: "lander.dust", transform: toWorld, flags: [.rayTraced, .isStatic, .visible])
 
         for l in legs {
             contentLog(String(format: "lander: %@ pad: ground %.3f m, pad bottom %.3f m (%.0f mm in), moved %+.0f mm along the strut",
                               l.leg.name, l.ground, l.worldPadBottom.y, l.penetration * 1000, l.shift * 1000))
         }
-        let tris = kit.batch.triangleCount + kit.dust.triangleCount
+        let tris = kit.batch.triangleCount
         return Result(legs: legs, triangles: tris)
     }
 }

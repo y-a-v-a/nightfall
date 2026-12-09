@@ -20,14 +20,15 @@ struct LanderMaterials {
     let labels: MaterialID      // plaque, placard, flag decal (atlas)
     let cloth: MaterialID       // white beta cloth and tape, aged tan-grey
     let core: MaterialID        // the hidden body under the blankets
-    let dust: MaterialID        // alpha-tested regolith film on upward faces
+    let dusty: MaterialID       // facets of film coated with settled regolith
+    let satin: MaterialID       // MESA pallet structure
 
     /// Vertex tints (multiplied with the base colours above).
     enum Tint {
         /// Amber panels after 57 years: from fresh copper to dark brown.
         static func amber(_ rng: inout ContentRNG) -> SIMD3<Float> {
-            let age = rng.range(0, 1)
-            let k = rng.range(0.78, 1.0)
+            let age = rng.range(0, 0.7)
+            let k = rng.range(0.86, 1.0)
             // Darken and shift towards brown (blue and green drop faster).
             return SIMD3(k * (1 - 0.18 * age), k * (1 - 0.28 * age), k * (1 - 0.35 * age))
         }
@@ -52,23 +53,26 @@ struct LanderMaterials {
         let foilORM = scene.add(LanderTextures.foilORM())
         let foilAlbedo = scene.add(LanderTextures.foilAlbedo())
 
-        func foil(_ name: String, _ color: SIMD3<Float>, roughness: Float = 0.4) -> MaterialID {
+        func foil(_ name: String, _ color: SIMD3<Float>, roughness: Float = 0.25) -> MaterialID {
             var m = Material(name: name, baseColor: color, metallic: 1, roughness: roughness)
             m.baseColorTexture = foilAlbedo
             m.normalTexture = foilNormal
             m.ormTexture = foilORM
-            m.normalScale = 0.3
+            m.normalScale = 1
             return scene.add(m)
         }
-        amber = foil("lander.foil.amber", SIMD3(0.58, 0.24, 0.075))
-        gold = foil("lander.foil.gold", SIMD3(0.78, 0.55, 0.17))
-        silver = foil("lander.foil.silver", SIMD3(0.86, 0.86, 0.88), roughness: 0.36)
+        amber = foil("lander.foil.amber", SIMD3(0.62, 0.30, 0.10))
+        gold = foil("lander.foil.gold", SIMD3(0.80, 0.58, 0.20))
+        silver = foil("lander.foil.silver", SIMD3(0.86, 0.86, 0.88), roughness: 0.3)
 
-        var m = Material(name: "lander.blanket.black", baseColor: SIMD3(repeating: 0.032), roughness: 0.5)
-        m.baseColorTexture = scene.add(LanderTextures.blackAlbedo())
+        // Dull black film (black Kapton, Z306-type paint on Inconel): a rough dielectric. Diffuse
+        // 1.5 % plus the 4 % Fresnel sheen gives the solar absorptance of ~0.95 such coatings
+        // have. Rough rather than glossy: in down-sun views the sun sits behind the camera, and a
+        // sun-facing panel catches 3–4× the ground's irradiance, so a narrow retro-reflected lobe
+        // would light it up; a broad one keeps it a dull dark grey.
+        var m = Material(name: "lander.blanket.black", baseColor: SIMD3(repeating: 0.015), roughness: 0.9)
         m.normalTexture = scene.add(LanderTextures.blackNormal())
         m.ormTexture = scene.add(LanderTextures.blackORM())
-        m.normalScale = 0.6
         black = scene.add(m)
 
         let aluNormal = scene.add(LanderTextures.brushedNormal())
@@ -98,10 +102,15 @@ struct LanderMaterials {
 
         core = scene.add(Material(name: "lander.core", baseColor: SIMD3(repeating: 0.02), roughness: 0.9))
 
-        m = Material(name: "lander.dust", baseColor: SIMD3(0.075, 0.072, 0.066), roughness: 0.95)
-        m.baseColorTexture = scene.add(LanderTextures.dust())
-        m.alphaMode = .mask
-        m.alphaCutoff = 0.5
-        dust = scene.add(m)
+        // Facets coated with settled regolith: the terrain's soil over the film (the vertex tint of
+        // the film underneath warms it a little).
+        m = Material(name: "lander.dusty", baseColor: SIMD3(0.1, 0.09, 0.077), roughness: 0.95)
+        m.shadingModel = .regolith
+        dusty = scene.add(m)
+
+        // MESA structure: anodised / painted aluminium, satin rather than a mirror.
+        m = Material(name: "lander.alu.satin", baseColor: SIMD3(0.55, 0.55, 0.54), metallic: 0.25, roughness: 0.55)
+        m.normalTexture = aluNormal
+        satin = scene.add(m)
     }
 }

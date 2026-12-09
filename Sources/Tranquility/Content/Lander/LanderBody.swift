@@ -106,18 +106,28 @@ enum LanderBody {
         }
         kit.sheet(c, size: SIMD2(u.upperBound - u0, y.upperBound - y0), style: style, pinned: pins,
                   base: f.base(u0: u0, y0: y0, out: out), extra: extra, tint: tint)
+        // Black blankets are made of strips taped together: a vertical seam or two, each a
+        // shade greyer with the dust caught on the tape's edge.
+        if c == .black && u.upperBound - u0 > 0.8 && y.upperBound - y0 > 0.3 {
+            let n = u.upperBound - u0 > 1.6 ? 2 : 1
+            for i in 1...n {
+                let s = u0 + (u.upperBound - u0) * Float(i) / Float(n + 1) + kit.rng.range(-0.08, 0.08)
+                tape(&kit, f, from: SIMD2(s, y0 + 0.02), to: SIMD2(s, y.upperBound - 0.02), width: 0.045, .black,
+                     out: out + 0.01, tint: SIMD3(repeating: kit.rng.range(1.5, 1.9)))
+            }
+        }
     }
 
     /// Tape over a seam: a narrow, nearly flat strip from (u, y) a to b, `out` in front.
     static func tape(_ kit: inout LanderKit, _ f: FaceFrame, from a: SIMD2<Float>, to b: SIMD2<Float>, width: Float = 0.05,
-                     _ c: Cover, out: Float = 0.012) {
+                     _ c: Cover, out: Float = 0.012, tint: SIMD3<Float>? = nil) {
         let d = simd_normalize(b - a)
         let side = SIMD2(-d.y, d.x) * (width / 2)
         let p00 = f.point(a.x - side.x, a.y - side.y, out: out), p10 = f.point(a.x + side.x, a.y + side.y, out: out)
         let p01 = f.point(b.x - side.x, b.y - side.y, out: out), p11 = f.point(b.x + side.x, b.y + side.y, out: out)
         var s = Blanket.Style.taut
         s.cell = 0.025
-        kit.skin(c, p00, p10, p01, p11, inside: f.point((a.x + b.x) / 2, (a.y + b.y) / 2, out: -1), style: s)
+        kit.skin(c, p00, p10, p01, p11, inside: f.point((a.x + b.x) / 2, (a.y + b.y) / 2, out: -1), style: s, tint: tint)
     }
 
     /// The panels of one face. Overhang at the corners hides the joint with the next face.
@@ -203,9 +213,9 @@ enum LanderBody {
                 return (f.point(u - 0.04, p.y, out: p.x), n)
             }
             var s = Blanket.Style.black
-            s.billow = 0.012
-            s.density = 16
-            s.slope = 0.06...0.18
+            s.billow = 0.02
+            s.density = 8
+            s.slope = 0.02...0.05
             let seed = UInt32(truncatingIfNeeded: kit.rng.next())
             let curlF = curl(seed: seed, amount: 0.03, reach: 0.06)
             kit.sheet(.black, size: SIMD2(f.width + 0.08, total), style: s, pinned: [.u0, .u1, .v0], base: base,

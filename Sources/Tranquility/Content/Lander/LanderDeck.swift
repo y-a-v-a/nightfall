@@ -98,12 +98,6 @@ enum LanderDeck {
         fittings(&kit)
         umbilicals(&kit)
 
-        // A little dust on the deck.
-        for _ in 0..<5 {
-            let c = SIMD3(kit.rng.range(-1.6, 1.6), y + 0.03, kit.rng.range(-1.6, 1.6))
-            guard simd_length(SIMD2(c.x, c.z)) < 1.7 else { continue }
-            kit.dustPatch(centre: c, u: SIMD3(1, 0, 0), v: SIMD3(0, 0, -1), half: SIMD2(0.3, 0.3), lift: 0.03)
-        }
     }
 
     /// Rotation by `k` quarter turns about +Y (from +X towards −Z... i.e. arm order +X, −Z, −X, +Z).

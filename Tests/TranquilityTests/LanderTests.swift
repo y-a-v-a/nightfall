@@ -118,7 +118,7 @@ final class LanderTests: XCTestCase {
         let (scene, r) = build()
         try scene.validate()
         let names = scene.instances.map(\.name)
-        XCTAssertEqual(Set(names), ["lander.stage", "lander.dust"])
+        XCTAssertEqual(names, ["lander.stage"])
         let tris = scene.meshes.reduce(0) { $0 + $1.triangleCount }
         XCTAssertEqual(tris, r.triangles)
         XCTAssertGreaterThan(tris, 200_000)

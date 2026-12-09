@@ -127,9 +127,9 @@ enum Blanket {
         /// Big glossy facets (the forward face, pad tops).
         static let glossy = Style(density: 40, width: 0.06...0.2, length: 0.2...0.6, slope: 0.3...0.65, billow: 0.04,
                                   lumps: 0.008, cell: 0.022)
-        /// Thick black blanket: mostly flat sheets with a few soft folds.
-        static let black = Style(density: 9, width: 0.1...0.3, length: 0.25...0.7, slope: 0.04...0.12, billow: 0.018,
-                                 lumps: 0.006, lumpScale: 0.6, cell: 0.04, facetTint: 0.04)
+        /// Thick black blanket: broad shallow billows, a few soft folds, no dents.
+        static let black = Style(density: 5, width: 0.15...0.4, length: 0.3...0.9, slope: 0.02...0.05, billow: 0.035,
+                                 lumps: 0.006, lumpScale: 0.9, cell: 0.04, facetTint: 0.02)
         /// Tight wraps on struts and rods: creases mostly along the tube, segments bulging.
         static let wrap = Style(density: 60, width: 0.02...0.07, length: 0.08...0.3, slope: 0.08...0.25, billow: 0.008,
                                 lumps: 0.002, lumpScale: 0.2, pin: 0.03, borderLift: 0.002, cell: 0.016,
