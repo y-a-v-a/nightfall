@@ -82,7 +82,8 @@ final class TerrainTests: XCTestCase {
         XCTAssertLessThan(gap, 0.5 * (doubles[0].diameter + doubles[1].diameter))
     }
 
-    /// The seeded population follows N(>D) ≈ 0.034 D⁻² per m² in a 300 m tile, within a factor of two.
+    /// The seeded population follows N(>D) ≈ 0.034 D⁻² per m² in a 300 m tile, within a factor of two
+    /// (the octaves below 10 m are thinned to 60-85 %, `CraterPopulation.keep`, so they sit at the low side).
     func testCraterSizeFrequency() {
         let lo = SIMD2<Float>(400, -700), hi = lo + SIMD2(300, 300)
         let craters = terrain.population.craters(in: lo, hi, minOctave: 4)

@@ -282,15 +282,15 @@ struct LunarTerrain: Sendable {
             crater("Double Crater lobe", -6.8, 18.2, 7, depth: 0.3, rim: 0.03, crest: 1.0, reach: 1.4, fresh: 0.1, rx: 3.2, rz: 4.4),
             // … overlapped on its west by the younger, sharper western one.
             crater("Double Crater west", -19.3, 9.6, 14, depth: 1.0, rim: 0.28, crest: 0.12, reach: 2.0, fresh: 0.55, replaces: true),
-            crater("α", -2.6, -16.8, 8, depth: 0.55, rim: 0.22, crest: 0.1, reach: 2.0, fresh: 0.6),
-            crater("β", 22.2, 0.7, 6.5, depth: 0.8, rim: 0.2, crest: 0.08, reach: 2.0, fresh: 0.7),
-            crater("γ", 7.2, 10.3, 3, depth: 0.42, rim: 0.1, crest: 0.08, reach: 2.0, fresh: 0.8),
+            crater("α", -2.6, -16.8, 8, depth: 0.55, rim: 0.22, crest: 0.18, reach: 2.0, fresh: 0.6),
+            crater("β", 22.2, 0.7, 6.5, depth: 0.8, rim: 0.2, crest: 0.16, reach: 2.0, fresh: 0.7),
+            crater("γ", 7.2, 10.3, 3, depth: 0.42, rim: 0.1, crest: 0.16, reach: 2.0, fresh: 0.8),
             crater("ζ", 3.6, -5.5, 4.4, depth: 0.25, rim: 0.04, crest: 0.6, reach: 1.6, fresh: 0.2),
-            crater("θ", -14.5, -24.5, 5.3, depth: 0.72, rim: 0.18, crest: 0.08, reach: 2.0, fresh: 0.7),
-            crater("η", -21.2, -21.5, 3.5, depth: 0.5, rim: 0.12, crest: 0.08, reach: 2.0, fresh: 0.7),
-            crater("δ", -1.5, 19.5, 2.3, depth: 0.34, rim: 0.08, crest: 0.08, reach: 2.0, fresh: 0.7),
-            crater("ε", -1.3, 22.9, 1.7, depth: 0.27, rim: 0.06, crest: 0.08, reach: 2.0, fresh: 0.7),
-            crater("ι", 12.5, 31.9, 6.4, depth: 0.85, rim: 0.2, crest: 0.08, reach: 2.0, fresh: 0.7),
+            crater("θ", -14.5, -24.5, 5.3, depth: 0.72, rim: 0.18, crest: 0.16, reach: 2.0, fresh: 0.7),
+            crater("η", -21.2, -21.5, 3.5, depth: 0.5, rim: 0.12, crest: 0.16, reach: 2.0, fresh: 0.7),
+            crater("δ", -1.5, 19.5, 2.3, depth: 0.34, rim: 0.08, crest: 0.16, reach: 2.0, fresh: 0.7),
+            crater("ε", -1.3, 22.9, 1.7, depth: 0.27, rim: 0.06, crest: 0.16, reach: 2.0, fresh: 0.7),
+            crater("ι", 12.5, 31.9, 6.4, depth: 0.85, rim: 0.2, crest: 0.16, reach: 2.0, fresh: 0.7),
             crater("NW horizon (fresh)", -40, -57, 5, depth: 0.9, rim: 0.18, crest: 0.06, reach: 2.2, fresh: 0.9),
         ]
     }

@@ -78,26 +78,32 @@ enum RegolithTextures {
         let texel: Float = 2.0 / Float(n)          // metres per texel
         var f = Field(n: n)
         var rng = SplitMix(seed: UInt64(seed) &* 77)
-        // Micro-craters 1-6 cm, equilibrium density, mostly subdued.
+        // Micro-craters 1-5 cm: a few per cent of the equilibrium count (about 20 per m²), nearly
+        // all degraded to soft dimples. At full density they pocked the soil like a sponge.
         let area = Float(2 * 2)
-        let count = Int(0.034 / (0.01 * 0.01) * area * 0.75)
+        let count = Int(0.034 / (0.01 * 0.01) * area * 0.75 * 0.06)
         for _ in 0..<count {
             let d = 0.01 / sqrt(1 - 0.96 * rng.unit())        // 1 cm … 5 cm
             let r = d / 2 / texel
-            let fresh = rng.unit() < 0.15
-            let depth = r * (fresh ? 0.35 : 0.12 + 0.12 * rng.unit())
-            f.crater(rng.unit() * Float(n), rng.unit() * Float(n), r, depth: depth, rim: depth * (fresh ? 0.2 : 0.05),
-                     crest: fresh ? 0.1 : 0.8, reach: fresh ? 2 : 1.5, bright: fresh ? 0.05 : 0)
+            let fresh = rng.unit() < 0.08
+            let depth = r * (fresh ? 0.2 : 0.05 + 0.06 * rng.unit())
+            f.crater(rng.unit() * Float(n), rng.unit() * Float(n), r, depth: depth, rim: depth * (fresh ? 0.12 : 0.02),
+                     crest: fresh ? 0.4 : 1.5, reach: fresh ? 1.8 : 1.5, bright: fresh ? 0.03 : 0)
         }
-        // Clods: 2-8 mm lumps of caked soil, a few per cm² … sparser for the big ones.
-        let clods = Int(area * 9000)
+        // Clods: 2-8 mm lumps of caked soil, about one per cm² … sparser for the big ones.
+        let clods = Int(area * 6500)
         for _ in 0..<clods {
             let d = 0.002 / pow(1 - 0.93 * rng.unit(), 0.45)
             let r = d / 2 / texel
             f.bump(rng.unit() * Float(n), rng.unit() * Float(n), r, height: r * (0.25 + 0.35 * rng.unit()), tone: (rng.unit() - 0.4) * 0.15)
         }
-        // Powder grain and a soft lumpy undulation (no crust polygons: the reference
-        // frames show none at this scale, only clods and pits).
+        // Grains of 1-2 mm: many small sharp bumps, lighter or darker than the powder.
+        for _ in 0..<Int(area * 40000) {
+            let r = (0.5 + 0.7 * rng.unit()) * 0.001 / texel
+            f.bump(rng.unit() * Float(n), rng.unit() * Float(n), r, height: r * (0.3 + 0.4 * rng.unit()), tone: (rng.unit() - 0.5) * 0.3)
+        }
+        // Powder grain at 1-3 texels and a soft lumpy undulation (no crust polygons: the
+        // reference frames show none at this scale, only clods and the odd pit).
         f.h.withUnsafeMutableBufferPointer { hb in
             f.tone.withUnsafeMutableBufferPointer { tb in
                 let hp = hb.baseAddress!, tp = tb.baseAddress!
@@ -108,8 +114,9 @@ enum RegolithTextures {
                         let lumps = Noise.tileableFBM(u * 64, v * 64, period: 64, octaves: 3, seed: seed &+ 7) - 0.5
                         let grain = Noise.tileable(u * 700, v * 700, period: 700, seed: seed &+ 9) - 0.5
                         let i = y * n + x
-                        hp[i] += undul * 6 + lumps * 1.6 + grain * 0.5
-                        tp[i] += grain * 0.25 + (Noise.tileable(u * 300, v * 300, period: 300, seed: seed &+ 11) - 0.5) * 0.18
+                        let white = Float(TMath.hash(UInt32(i) &* 2_654_435_761 ^ seed) >> 8) / 16_777_216 - 0.5
+                        hp[i] += undul * 8 + lumps * 1.6 + grain * 0.6 + white * 0.35
+                        tp[i] += grain * 0.25 + white * 0.12 + (Noise.tileable(u * 300, v * 300, period: 300, seed: seed &+ 11) - 0.5) * 0.18
                     }
                 }
             }
@@ -122,10 +129,11 @@ enum RegolithTextures {
         var rng = SplitMix(seed: UInt64(seed) &* 131)
         // Diameters 4 … 28 texels (half a cell to 3.5 cells: anything larger is geometry, and
         // larger normal-only bowls band into concentric rings in an 8-bit normal map);
-        // N(>D) = 0.034 D^-2 per texel², times 1.2 for saturation.
+        // N(>D) = 0.034 D^-2 per texel², thinned to a quarter like the geometric population
+        // (a full-density field reads as pimples at every distance).
         let area = Float(n * n)
         let dmin: Float = 4, dmax: Float = 28
-        let count = Int(1.2 * 0.034 * area * (1 / (dmin * dmin) - 1 / (dmax * dmax)))
+        let count = Int(0.25 * 0.034 * area * (1 / (dmin * dmin) - 1 / (dmax * dmax)))
         for _ in 0..<count {
             let u = rng.unit()
             let d = 1 / sqrt(1 / (dmin * dmin) - u * (1 / (dmin * dmin) - 1 / (dmax * dmax)))
@@ -142,8 +150,12 @@ enum RegolithTextures {
                     for x in 0..<n {
                         let u = (Float(x) + 0.5) / Float(n), v = (Float(y) + 0.5) / Float(n)
                         let i = y * n + x
-                        hp[i] += (Noise.tileableFBM(u * 32, v * 32, period: 32, octaves: 5, seed: seed &+ 3) - 0.5) * 3
-                        tp[i] += (Noise.tileableFBM(u * 16, v * 16, period: 16, octaves: 4, seed: seed &+ 4) - 0.5) * 0.12
+                        // Lumps and grain down to the texel: the soil stays granular out to where the
+                        // mesh takes over, instead of turning to smooth plaster.
+                        let lumps = Noise.tileableFBM(u * 256, v * 256, period: 256, octaves: 2, seed: seed &+ 5) - 0.5
+                        let grain = Noise.tileable(u * 700, v * 700, period: 700, seed: seed &+ 6) - 0.5
+                        hp[i] += (Noise.tileableFBM(u * 32, v * 32, period: 32, octaves: 5, seed: seed &+ 3) - 0.5) * 2 + lumps * 0.35 + grain * 0.12
+                        tp[i] += (Noise.tileableFBM(u * 16, v * 16, period: 16, octaves: 4, seed: seed &+ 4) - 0.5) * 0.12 + grain * 0.15
                     }
                 }
             }
@@ -158,9 +170,12 @@ enum RegolithTextures {
             let x = min(n - 1, Int(u * Float(n))), y = min(n - 1, Int(v * Float(n)))
             return f.h[y * n + x]
         }
+        // Both detail textures average exactly `albedoMean`, so the near and far materials
+        // meet without a step in brightness.
+        let toneMean = f.tone.reduce(0, +) / Float(f.tone.count)
         let albedo = TextureGen.color(name: name + ".albedo", width: n) { u, v in
             let x = min(n - 1, Int(u * Float(n))), y = min(n - 1, Int(v * Float(n)))
-            let k = albedoMean * (1 + f.tone[y * n + x])
+            let k = albedoMean * (1 + f.tone[y * n + x] - toneMean)
             return SIMD4(k, k, k, 1)
         }
         return (normal, albedo)
