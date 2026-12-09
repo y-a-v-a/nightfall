@@ -347,6 +347,33 @@ final class TerrainTests: XCTestCase {
         XCTAssertGreaterThan(moved, 0.03, "lumps change the outline")
     }
 
+    /// gt7 and gt8 by the stage are old boulders: about half buried, their tops under dust of the
+    /// soil's tone, their steep sides a stone darker than the soil (so the sides turned to the low
+    /// sun are not pale blocks), and worn round.
+    func testBouldersByTheStage() {
+        let boulders = layout.mappedRocks.filter { $0.boulder }
+        XCTAssertEqual(Set(boulders.compactMap { $0.name?.split(separator: " ").first.map(String.init) }), ["gt7", "gt8"])
+        let look = TerrainBuilder.RockLook.self
+        let scale = TerrainBuilder.Materials.rockColorScale
+        for r in boulders {
+            XCTAssertGreaterThanOrEqual(r.burial, 0.45, "\(r.name!) is about half buried")
+            let s = RockMeshes.boulder(RockMeshes.shape(r.shape))
+            let g = RockMeshes.geometry(s, subdivisions: 4, kind: r.kind, colorScale: scale, tone: look.boulderTone,
+                                        lumps: look.boulderLumps, topDust: look.boulderTopDust, knobs: look.boulderKnobs)
+            var top = SIMD3<Float>.zero, side = SIMD3<Float>.zero
+            var nt: Float = 0, ns: Float = 0
+            for v in g.vertices {
+                let c = SIMD3<Float>(Float(v.color & 0xFF), Float((v.color >> 8) & 0xFF), Float((v.color >> 16) & 0xFF)) / 255 * scale
+                if v.normal.y > 0.9 { top += c; nt += 1 } else if abs(v.normal.y) < 0.3 && v.position.y > -0.1 { side += c; ns += 1 }
+            }
+            top /= max(nt, 1); side /= max(ns, 1)
+            XCTAssertEqual(top.x, RockMeshes.settledDust.x, accuracy: 0.02, "\(r.name!): dust on top")
+            XCTAssertLessThan(side.x, 0.75 * RockMeshes.cleanAlbedo(r.kind).x, "\(r.name!): darker stone on the sides")
+            XCTAssertGreaterThan(side.x, 0.3 * RockMeshes.cleanAlbedo(r.kind).x, "\(r.name!): not black")
+        }
+        XCTAssertEqual(RockMeshes.boulder(RockMeshes.shape(0)).rounding, 0.1, accuracy: 1e-6, "worn round")
+    }
+
     /// Each rock of 8 cm or more near the site gets a soil fillet ring: its inner edge up against the
     /// rock above the bed, its outer edge just under the ground, in the soil's albedo.
     func testRockFillets() {

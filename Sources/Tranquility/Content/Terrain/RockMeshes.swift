@@ -191,6 +191,15 @@ enum RockMeshes {
                      angular: angular, pits: pits, scoops: scoops, fresh: fresh, seed: UInt32(index))
     }
 
+    /// A weathered boulder from a block shape: edges worn round (a broad radius at every LOD) and
+    /// no dark fresh facet (a fresh break would have darkened long ago under the dust).
+    static func boulder(_ s: Shape) -> Shape {
+        var b = s
+        b.rounding = 0.1
+        b.fresh = []
+        return b
+    }
+
     /// Distance along unit direction d to the polytope, and the plane (facet) it meets there.
     static func hardSurface(_ s: Shape, _ d: SIMD3<Float>) -> (radius: Float, plane: Int) {
         var hard: Float = 1.4
@@ -228,8 +237,10 @@ enum RockMeshes {
     /// at a distance read as soil-toned lumps, not pale clean stone.
     /// `lumps`: a low-frequency radial swelling (fraction of the radius), so a coarse mesh keeps an
     /// irregular, partly concave outline instead of the crisp convex polytope (a sugar cube).
+    /// `topDust`: a coat of settled dust (`settledDust`, 0-1) on the upward faces, untoned.
+    /// `knobs`: knobs and hollows a few centimetres across (fraction of the radius).
     static func geometry(_ s: Shape, subdivisions: Int, kind: RockKind, colorScale: Float, tone: Float = 1,
-                         erosion: Int = 0, dust: Float = 0, lumps: Float = 0) -> MeshGeometry {
+                         erosion: Int = 0, dust: Float = 0, lumps: Float = 0, topDust: Float = 0, knobs: Float = 0) -> MeshGeometry {
         let sub = min(subdivisions, spheres.count - 1)
         let sphere = spheres[sub]
         let nbrs = neighbours[sub]
@@ -313,6 +324,12 @@ enum RockMeshes {
                 nz += lumps * (Noise.perlin(l.x + l.z * 0.45, l.y - l.z * 0.6, seed: s.seed &+ 41)
                                + 0.5 * Noise.perlin(l.x * 2.1 - l.z * 0.7, l.y * 2.1 + l.z * 0.9, seed: s.seed &+ 42))
             }
+            if knobs > 0 {
+                // Knobs and hollows a few centimetres across: a worn surface, not a smooth pebble.
+                let k = d * 5.2 + SIMD3(0, Float(s.seed % 61) * 0.29, 0)
+                nz += knobs * (Noise.perlin(k.x + k.z * 0.6, k.y - k.z * 0.5, seed: s.seed &+ 43)
+                               + 0.45 * Noise.perlin(k.x * 2.3 + k.z * 0.4, k.y * 2.3 - k.z * 1.2, seed: s.seed &+ 44))
+            }
             pts[i] *= (1 - pitAt[i]) * (1 + nz)
         }
         // 6. Into the unit box.
@@ -336,7 +353,7 @@ enum RockMeshes {
         }
         // 8. Colour per vertex.
         let colour = colours(s, kind: kind, tone: tone, colorScale: colorScale, pts: pts, plane: plane, pitAt: pitAt,
-                             faces: faces, around: around, extraDust: dust)
+                             faces: faces, around: around, extraDust: dust, topDust: topDust)
         // 9. Vertices: creased normals (a corner averages only the faces round it within ~35° of its own
         // face, so fracture edges stay sharp and facets flat), uvs in the facet's plane.
         let crease: Float = cos(35 * Float.pi / 180)
@@ -401,10 +418,13 @@ enum RockMeshes {
 
     /// Soil dust on rock, a shade lighter than the soil itself.
     static let dustAlbedo = SIMD3<Float>(0.1, 0.09, 0.077)
+    /// A thick coat of settled dust on a boulder's top: the soil's own tone (the rock material is
+    /// shaded with the regolith model, like the ground).
+    static let settledDust = SIMD3<Float>(0.1, 0.092, 0.08)
 
     private static func colours(_ s: Shape, kind: RockKind, tone: Float, colorScale: Float, pts: [SIMD3<Float>], plane: [Int],
                                 pitAt: [Float], faces: [(a: Int, b: Int, c: Int, n: SIMD3<Float>, plane: Int)],
-                                around: [[Int]], extraDust: Float = 0) -> [UInt32] {
+                                around: [[Int]], extraDust: Float = 0, topDust: Float = 0) -> [UInt32] {
         var rng = SplitMix(seed: UInt64(s.seed) &* 31 + UInt64(kind.rawValue))
         let base = cleanAlbedo(kind)
         let tint = (0.9 + 0.2 * rng.unit()) * tone
@@ -453,6 +473,15 @@ enum RockMeshes {
             dust += extraDust * (0.75 + 0.25 * patch)
             dust = min(max(dust, 0), 0.9 + 0.08 * extraDust)
             c += (dustAlbedo * tone - c) * dust
+            if topDust > 0 {
+                // Settled dust lying on the top in drifts: the soil's own tone (not darkened with the
+                // stone), gone where the flanks steepen; the sides keep the darker stone, so the
+                // faces turned to the low sun stay near the soil's brightness.
+                let up = TMath.smoothstep(0.45, 0.9, n.y + 0.25 * patch)
+                let q2 = p * 2.6 + SIMD3(Float(seed % 37), 0, 0)
+                let drift = Noise.perlin(q2.x - q2.z * 0.7, q2.y + q2.z * 0.4, seed: seed &+ 19)
+                c += (settledDust - c) * min(1, max(0, up * topDust * (0.75 + 0.6 * drift)))
+            }
             out[i] = ColorMath.packRGBA8(SIMD4(c / colorScale, 1))
         }
         return out
