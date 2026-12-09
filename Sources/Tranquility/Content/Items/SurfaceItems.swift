@@ -25,7 +25,21 @@ enum SurfaceItems {
         JettisonBuilder.build(into: &pile, m, terrain: terrain, rng: rng.fork("jettison"))
         var debris = ItemCluster(name: "items.debris")
         DebrisBuilder.build(into: &debris, m, seed: config.seed, terrain: terrain)
-        return [easep, flag, tv, pile, debris]
+        // Dust on everything that faces up and where it sits in the soil (the flag's cloth
+        // carries its own in its texture).
+        return [weathered(easep, 0, m, terrain), weathered(flag, 0, m, terrain), weathered(tv, 0, m, terrain),
+                weathered(pile, 1, m, terrain), weathered(debris, 0, m, terrain)]
+    }
+
+    /// The cluster with `ItemWeather` applied to every piece (`amount` 0 still applies the
+    /// materials' clean tones).
+    static func weathered(_ c: ItemCluster, _ amount: Float, _ m: ItemMaterials, _ terrain: LunarTerrain) -> ItemCluster {
+        var out = c
+        for i in out.pieces.indices {
+            let seed = UInt32(truncatingIfNeeded: out.pieces[i].name.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 })
+            out.pieces[i].batch = ItemWeather.apply(out.pieces[i].batch, m, terrain: terrain, amount: amount, seed: seed)
+        }
+        return out
     }
 
     static func build(scene: Scene, config: TranquilityConfig, terrain: LunarTerrain, rng: ContentRNG) {

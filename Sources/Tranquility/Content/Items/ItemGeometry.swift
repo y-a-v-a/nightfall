@@ -154,6 +154,46 @@ enum IG {
         return g
     }
 
+    /// A closed tube through dense points (no corner rounding, so no extra rings).
+    static func ring(_ path: [SIMD3<Float>], radius: Float, sides: Int = 6) -> MeshGeometry {
+        guard path.count >= 3 else { return MeshGeometry() }
+        return Soft.tube(path + [path[0]], radius: radius, sides: sides, caps: false)
+    }
+
+    /// A convoluted hose: a round tube along `path` whose radius ripples by `depth` (a fraction
+    /// of `radius`) once every `pitch` metres. The path is resampled so every rib is drawn.
+    static func ribbedTube(_ path: [SIMD3<Float>], radius: Float, pitch: Float, depth: Float, sides: Int) -> MeshGeometry {
+        guard path.count >= 2 else { return MeshGeometry() }
+        let step = pitch / 3
+        var pts: [SIMD3<Float>] = [path[0]]
+        var carry: Float = 0
+        for i in 1..<path.count {
+            let a = path[i - 1], b = path[i]
+            let l = simd_distance(a, b)
+            guard l > 1e-6 else { continue }
+            var s = step - carry
+            while s < l {
+                pts.append(a + (b - a) * (s / l))
+                s += step
+            }
+            carry = l - (s - step)
+        }
+        if simd_distance(pts.last!, path.last!) > step * 0.3 { pts.append(path.last!) }
+        var g = Soft.tube(pts, radius: radius, sides: sides, caps: false)
+        // Soft.tube lays `sides + 1` vertices per path point, in order.
+        var length: Float = 0
+        for i in pts.indices {
+            if i > 0 { length += simd_distance(pts[i], pts[i - 1]) }
+            let k = 1 + depth * sin(2 * .pi * length / pitch)
+            for s in 0...sides {
+                let vi = i * (sides + 1) + s
+                g.vertices[vi].position = pts[i] + (g.vertices[vi].position - pts[i]) * k
+            }
+        }
+        recomputeNormals(&g)
+        return g
+    }
+
     /// A path lying on the terrain: plan points to world points `lift` above the soil.
     static func onGround(_ plan: [SIMD2<Float>], lift: Float, _ terrain: LunarTerrain) -> [SIMD3<Float>] {
         plan.map { SIMD3($0.x, terrain.height(x: $0.x, z: $0.y) + lift, $0.y) }

@@ -52,6 +52,11 @@ struct ItemMaterials {
     let foilAged: MaterialID
     let foilSilver: MaterialID
     let foilInconel: MaterialID
+    /// Chromel-R: woven stainless-steel cloth (the overshoe uppers), a dull metallic weave.
+    let chromel: MaterialID
+
+    /// How each material takes dust (`ItemWeather`); materials missing here are left alone.
+    let weather: [MaterialID: ItemWeather.Response]
 
     /// Dust tones (linear) for vertex colours.
     static let dustyWhite = SIMD3<Float>(0.50, 0.47, 0.42)
@@ -67,12 +72,12 @@ struct ItemMaterials {
         var m = Material(name: "items.fabric", baseColor: SIMD3(1, 1, 1), roughness: 0.92)
         m.baseColorTexture = weaveA
         m.normalTexture = weaveN
-        m.normalScale = 1
+        m.normalScale = 0.3
         fabric = scene.add(m)
 
         m = Material(name: "items.webbing", baseColor: SIMD3(1, 1, 1), roughness: 0.88)
-        m.baseColorTexture = weaveA
-        m.normalTexture = weaveN
+        m.baseColorTexture = scene.add(ItemTextures.webbingAlbedo())
+        m.normalTexture = scene.add(ItemTextures.webbingNormal())
         webbing = scene.add(m)
 
         m = Material(name: "items.paint", baseColor: SIMD3(1, 1, 1), roughness: 0.7)
@@ -84,7 +89,9 @@ struct ItemMaterials {
         aluminium = scene.add(m)
 
         brightMetal = scene.add(Material(name: "items.brightmetal", baseColor: SIMD3(0.88, 0.88, 0.89), metallic: 1, roughness: 0.18))
-        black = scene.add(Material(name: "items.black", baseColor: SIMD3(0.035, 0.034, 0.033), roughness: 0.5))
+        // Black anodising and paint: the base is raised so dust can lighten it; `ItemWeather`
+        // brings clean faces back down to 0.035 (its `clean` multiplier).
+        black = scene.add(Material(name: "items.black", baseColor: SIMD3(0.1, 0.097, 0.094), roughness: 0.5))
 
         m = Material(name: "items.kapton", baseColor: SIMD3(0.62, 0.30, 0.10), metallic: 1, roughness: 0.28)
         m.normalTexture = crinkle
@@ -126,7 +133,12 @@ struct ItemMaterials {
         flagCloth = scene.add(m)
 
         goldAnodised = scene.add(Material(name: "items.goldanodised", baseColor: SIMD3(0.72, 0.58, 0.36), metallic: 0.6, roughness: 0.5))
-        cable = scene.add(Material(name: "items.cable", baseColor: SIMD3(0.44, 0.43, 0.41), roughness: 0.6))
+        // The TV cable's jacket: grey-white, a little rough; the dust it picked up is in the
+        // vertex colour. uvs: 1 unit = `cableUVScale` m.
+        m = Material(name: "items.cable", baseColor: SIMD3(0.6, 0.59, 0.57), roughness: 0.75)
+        m.baseColorTexture = scene.add(ItemTextures.cableAlbedo())
+        m.normalTexture = scene.add(ItemTextures.cableNormal())
+        cable = scene.add(m)
         m = Material(name: "items.rubber", baseColor: SIMD3(1, 1, 1), roughness: 0.85)
         m.baseColorTexture = dust
         rubber = scene.add(m)
@@ -142,6 +154,36 @@ struct ItemMaterials {
         foilAged = foil("items.foil.aged", SIMD3(0.45, 0.24, 0.09), 0.34)
         foilSilver = foil("items.foil.silver", SIMD3(0.84, 0.84, 0.85), 0.15)
         foilInconel = foil("items.foil.inconel", SIMD3(0.42, 0.40, 0.37), 0.4)
+
+        m = Material(name: "items.chromel", baseColor: SIMD3(0.6, 0.6, 0.59), metallic: 0.35, roughness: 0.6)
+        m.baseColorTexture = weaveA
+        m.normalTexture = weaveN
+        m.normalScale = 1.4
+        chromel = scene.add(m)
+
+        let d = ItemWeather.dustAlbedo
+        typealias R = ItemWeather.Response
+        let dullMetal = SIMD3<Float>(0.46, 0.45, 0.43)
+        weather = [
+            fabric: R(base: SIMD3(repeating: 0.9), dust: d),
+            webbing: R(base: SIMD3(repeating: 0.86), dust: d),
+            paint: R(base: SIMD3(repeating: 0.92), dust: d),
+            panelBack: R(base: SIMD3(0.46, 0.45, 0.43) * 0.92, dust: d),
+            cable: R(base: SIMD3(0.6, 0.59, 0.57) * 0.9, dust: d),
+            rubber: R(base: SIMD3(repeating: 0.92), dust: d),
+            chromel: R(base: SIMD3(repeating: 0.6 * 0.9), dust: d, strength: 0.8),
+            black: R(base: SIMD3(0.1, 0.097, 0.094), dust: d, clean: 0.35, strength: 0.8),
+            aluminium: R(base: SIMD3(repeating: 0.8 * 0.92), dust: dullMetal, strength: 0.55),
+            brightMetal: R(base: SIMD3(0.88, 0.88, 0.89), dust: dullMetal, strength: 0.4),
+            lrrrFace: R(base: SIMD3(0.62, 0.62, 0.61) * 0.92, dust: d * 2, strength: 0.45),
+            goldAnodised: R(base: SIMD3(0.72, 0.58, 0.36), dust: dullMetal, strength: 0.5),
+            kapton: R(base: SIMD3(0.62, 0.30, 0.10), dust: SIMD3(0.36, 0.26, 0.16), strength: 0.35),
+            mylar: R(base: SIMD3(0.80, 0.80, 0.81), dust: dullMetal, strength: 0.4),
+            foilGold: R(base: SIMD3(0.78, 0.50, 0.17), dust: SIMD3(0.42, 0.3, 0.16), strength: 0.3),
+            foilAged: R(base: SIMD3(0.45, 0.24, 0.09), dust: SIMD3(0.3, 0.2, 0.12), strength: 0.3),
+            foilSilver: R(base: SIMD3(0.84, 0.84, 0.85), dust: dullMetal, strength: 0.3),
+            foilInconel: R(base: SIMD3(0.42, 0.40, 0.37), dust: SIMD3(0.3, 0.28, 0.25), strength: 0.3),
+        ]
     }
 }
 
@@ -209,6 +251,58 @@ enum ItemTextures {
             var k: Float = 0.92 + 0.16 * (n - 0.5)
             if s > 0.88 { k *= 0.85 }
             return SIMD4(SIMD3(repeating: k), 1)
+        }
+    }
+
+    // MARK: Webbing and cable
+
+    /// Webbing (straps, the LEC): a 2/2 twill of ~1.6 mm yarns at 1 uv = 1 m (as `IG.strap`
+    /// lays its uvs: across the strap in u, along it in v).
+    static func webbingHeight(_ u: Float, _ v: Float) -> Float {
+        let n: Float = 640
+        let fu = u * n, fv = v * n
+        let iu = Int(floor(fu)), iv = Int(floor(fv))
+        // Twill: the float steps one yarn per pick, giving diagonal ribs.
+        let phase = ((iu - iv) % 4 + 4) % 4
+        let a = sin((fu - floor(fu)) * .pi), b = sin((fv - floor(fv)) * .pi)
+        return phase < 2 ? b * (0.55 + 0.45 * a) : a * (0.4 + 0.3 * b)
+    }
+
+    static func webbingAlbedo() -> TextureAsset {
+        TextureGen.color(name: "items.webbing.albedo", width: 1024) { u, v in
+            let w = webbingHeight(u * 0.5, v * 0.5)
+            let mottle = Noise.tileableFBM(u * 24, v * 24, period: 24, octaves: 3, seed: 481)
+            let k: Float = 0.82 + 0.1 * w + 0.14 * (mottle - 0.5)
+            return SIMD4(SIMD3(repeating: k), 1)
+        }
+    }
+
+    static func webbingNormal() -> TextureAsset {
+        TextureGen.normalMap(name: "items.webbing.normal", width: 2048, texelSize: 1.0 / 2048, strength: 1) { u, v in
+            let fuzz = Noise.tileable(u * 900, v * 900, period: 900, seed: 482)
+            return webbingHeight(u, v) * 0.00028 + fuzz * 0.00003
+        }
+    }
+
+    /// The cable's jacket, one repeat per `cableUVScale` metres: a fine grain, faint
+    /// lengthwise extrusion lines, a few scuffs where it was dragged.
+    static let cableUVScale: Float = 0.05
+
+    static func cableAlbedo() -> TextureAsset {
+        TextureGen.color(name: "items.cable.albedo", width: 256) { u, v in
+            let n = Noise.tileableFBM(u * 4, v * 4, period: 4, octaves: 4, seed: 491)
+            let scuff = Noise.tileable(u * 3, v * 12, period: 12, seed: 492)
+            var k: Float = 0.9 + 0.14 * (n - 0.5)
+            if scuff > 0.78 { k *= 0.88 }
+            return SIMD4(SIMD3(repeating: k), 1)
+        }
+    }
+
+    static func cableNormal() -> TextureAsset {
+        TextureGen.normalMap(name: "items.cable.normal", width: 512, texelSize: cableUVScale / 512, strength: 1) { u, v in
+            let grain = Noise.tileableFBM(u * 32, v * 32, period: 32, octaves: 3, seed: 493)
+            let lines = Noise.tileable(u * 48, v * 2, period: 48, seed: 494)
+            return grain * 0.00006 + lines * 0.00004
         }
     }
 
