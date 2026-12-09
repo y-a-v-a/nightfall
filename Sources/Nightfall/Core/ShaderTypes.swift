@@ -240,7 +240,7 @@ public struct NFShadowData {
     public var params = SIMD4<Float>(repeating: 0)
     public var cascadeCount: UInt32 = 0
     public var localShadowCount: UInt32 = 0
-    public var _pad0: UInt32 = 0
+    public var rayHitBias: Float = 0
     public var _pad1: UInt32 = 0
     public init() {}
 }

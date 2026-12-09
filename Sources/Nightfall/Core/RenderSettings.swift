@@ -31,6 +31,12 @@ public struct RenderSettings: Equatable, Sendable {
         /// every long shadow off its caster by a few texels. Off by default (the night scenes
         /// were tuned without it).
         public var directionalContactShadows = false
+        /// Ray hits (bounce light, reflections) read the sun's shadow from the cascades this far
+        /// (m) towards the light. Scenes whose ray-tracing ground is a coarse stand-in lying a few
+        /// centimetres under the drawn ground need it under a low sun: the stand-in is then in the
+        /// drawn ground's shadow, and every ray that reaches it returns black. Set it to the
+        /// stand-in's largest drop divided by the sine of the lowest sun elevation. 0 = off.
+        public var rayHitBias: Float = 0
         /// How the cascade splits are spread between the near plane and `maxDistance`: 0 =
         /// uniform, 1 = logarithmic ("practical split scheme"). Large ranges (a horizon
         /// kilometres away with centimetre detail at the feet) want values close to 1 so the
@@ -444,6 +450,7 @@ public struct RenderSettings: Equatable, Sendable {
             \.shadows.maxDistance,
             \.shadows.contactShadowLength,
             \.shadows.splitLambda,
+            \.shadows.rayHitBias,
             \.reflections.maxRoughness,
             \.reflections.mirrorRayLength,
             \.volumetrics.froxelRange,

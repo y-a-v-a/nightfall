@@ -750,6 +750,7 @@ public final class ShadowPass: RenderPass {
         // by each cascade's texel size).
         data.params = SIMD4(light.angularRadius, cascadeDepthBias, cascadeNormalBias * texels[0], 1)
         data.cascadeCount = UInt32(published.count)
+        data.rayHitBias = s.rayHitBias
         frame.buffer(.shadowData).contents().storeBytes(of: data, as: NFShadowData.self)
     }
 

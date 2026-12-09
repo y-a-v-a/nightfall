@@ -368,7 +368,7 @@ typedef struct NFShadowData {
     simd_float4 params;          // x light angular radius (rad, PCSS), y depth bias, z normal bias (m), w = 1 enabled / 0 disabled
     uint32_t cascadeCount;
     uint32_t localShadowCount;
-    uint32_t _pad0;
+    float rayHitBias;            // m towards the light, for cascade lookups at ray hits (RenderSettings.Shadows.rayHitBias)
     uint32_t _pad1;
 } NFShadowData;
 

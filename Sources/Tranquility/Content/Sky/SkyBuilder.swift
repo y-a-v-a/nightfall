@@ -61,6 +61,9 @@ enum SkyBuilder {
         if settings.quality == .film { settings.shadows.cascadeResolution = 4096 }
         settings.shadows.directionalContactShadows = true
         settings.gi.exactSkyAboveScene = true
+        // The ray-tracing ground lies up to 7 cm under the drawn ground; under the 14 degree sun that
+        // is 0.29 m along the light, inside the drawn ground's shadow.
+        settings.shadows.rayHitBias = 0.3
         // Limits for `--set autoExposure=1` (off by default: the named cameras carry the crew's settings).
         // Walking round the site the ground is two stops brighter down-sun than up-sun; a meter follows
         // that, within what a photographer would choose: EV100 11 to 15 by day, -1 to 3 at night. The

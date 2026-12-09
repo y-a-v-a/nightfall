@@ -444,7 +444,9 @@ inline RTHitResult rt_shade_hit(constant NFSceneResources& scene, RTLightingCont
     float3 E = rt_sample_direct(scene, Pb, N, u, seed, Ll, ld, source);
     if (any(E > 0.0f) && rt_map_covers(scene, ctx, source, Pb)) {
         // A shadow map lookup instead of a second traversal (tinted by glass casters).
-        E *= rt_map_visibility(scene, ctx, source, Pb);
+        // The directional light's lookup moves towards the light by Shadows.rayHitBias (see there).
+        float3 Pm = source == RT_LIGHT_DIRECTIONAL ? Pb + Ll * ctx.lighting->shadowData->rayHitBias : Pb;
+        E *= rt_map_visibility(scene, ctx, source, Pm);
     } else if (any(E > 0.0f)) {
         // Shadow rays always skip glass (one any-hit query; panes are not tinted).
         // A shadow ray is a second traversal. When the light sample is dim next

@@ -36,7 +36,7 @@ enum LanderCameras {
         c["lander.seq.close"] = around(x: 1.65, z: 1.02, bearing: 122, distance: 4.5, height: 1.5, targetHeight: 1.8)
         // Three-quarter views from the four diagonals.
         c["lander.ne"] = around(bearing: 45, distance: 11, targetHeight: 1.7)
-        c["lander.se"] = around(bearing: 135, distance: 11, targetHeight: 1.7)
+        c["lander.se"] = around(bearing: 158, distance: 11, targetHeight: 1.7)   // clear of our companion at bearing 135
         c["lander.sw"] = around(bearing: 225, distance: 11, targetHeight: 1.7)
         c["lander.nw"] = around(bearing: 315, distance: 11, targetHeight: 1.7)
         // The top deck from above, and under the stage towards the engine bell.

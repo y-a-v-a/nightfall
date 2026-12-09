@@ -43,6 +43,7 @@ final class ShaderTypesLayoutTests: XCTestCase {
             Probe(name: "NFDrawData", metal: "sizeof(NFDrawData)", swift: MemoryLayout<NFDrawData>.stride),
             Probe(name: "NFShadowData", metal: "sizeof(NFShadowData)", swift: MemoryLayout<NFShadowData>.stride),
             Probe(name: "NFShadowData.cascadeCount", metal: "__builtin_offsetof(NFShadowData, cascadeCount)", swift: MemoryLayout<NFShadowData>.offset(of: \.cascadeCount)!),
+            Probe(name: "NFShadowData.rayHitBias", metal: "__builtin_offsetof(NFShadowData, rayHitBias)", swift: MemoryLayout<NFShadowData>.offset(of: \.rayHitBias)!),
             Probe(name: "NFLocalShadow", metal: "sizeof(NFLocalShadow)", swift: MemoryLayout<NFLocalShadow>.stride),
             Probe(name: "NFExposure", metal: "sizeof(NFExposure)", swift: MemoryLayout<NFExposure>.stride),
             Probe(name: "NFClusterEntry", metal: "sizeof(NFClusterEntry)", swift: MemoryLayout<NFClusterEntry>.stride),
