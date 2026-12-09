@@ -10,7 +10,7 @@ import simd
 /// Layers, in order (docs/reference/apollo-11-tranquility-base.md, sections 1 and 3):
 ///   1. the regional surface: undulation at 20-200 m and 0.6-1.4 km, low ridges that
 ///      break the near horizon at 100-400 m, the local 4.4° rise to the west under the
-///      lander levelling out over ~20 m (never a ridge), dm-scale undulation near the cameras;
+///      lander levelling out over ~10 m (never a ridge), dm-scale undulation near the cameras;
 ///   2. the mapped craters at their positions with morphology by freshness (Little West,
 ///      the overlapping Double Crater, α … ι), West Crater, C5, C7, the northern cluster
 ///      and Cat's Paw on the western skyline;
@@ -199,8 +199,12 @@ struct LunarTerrain: Sendable {
         (SIMD2(-6300, 350), 1000, 650, 72, 0.5 * Float.pi),
     ]
 
-    /// Distance (m) over which the local slope under the lander levels out.
-    static let localSlopeReach: Float = 20
+    /// Distance (m) over which the local slope under the lander levels out. Far out the rise is a
+    /// constant ±0.077 L that depends on the direction only, which tilts the ground sideways by
+    /// 0.077 L / d: at L = 20 that was 2.8° E–W under the PSEP (28.5 m north), and its levelled
+    /// wings stood 6 cm too high on the downhill side. At 10 m it is 1.5° there, and the fitted
+    /// slope within 8 m of the lander is still ~4°.
+    static let localSlopeReach: Float = 10
 
     /// The surface without its decimetre detail: the regional undulation, the ridges and the
     /// local rise to the west.
@@ -220,7 +224,7 @@ struct LunarTerrain: Sendable {
         }
         // The local 4.4° rise to the west under the lander (y = −0.077 x), levelling out with
         // distance: −0.077 · (x / d) · L · tanh(d / L) is the plane near the lander and eases to a
-        // constant ±1.5 m far out, without turning back down. (The plane used to be faded out by
+        // constant ±0.8 m far out, without turning back down. (The plane used to be faded out by
         // a weight, which made it rise and fall again: a 1 m ridge 15 m west of the lander whose
         // crest drew a straight line across every westward view, and which cut Double Crater's
         // east wall into a cliff.) The regional surface fades in from 5 m so it does not tip the pads.
