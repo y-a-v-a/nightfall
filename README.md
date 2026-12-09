@@ -54,8 +54,9 @@ TRANQ_TIME=night .build/release/Tranquility      # earthlight, stars and our wor
 - `--list` prints the cameras; `--flythrough` and `--video` walk once round the site
 
 The pictures are in [`docs/gallery/tranquility/`](docs/gallery/tranquility/README.md).
-The `high` preset runs in real time here too: 23 to 26 ms per frame in a
-2560×1440 window on an M2, at a render scale of 0.47 to 0.59.
+The `high` preset runs in real time here too: 20 to 26 ms per frame on
+average in a 2560×1440 window on an M2, at a render scale of 0.40 to 0.67
+(five cameras, standing still and moving; `--bench`).
 
 ## Status
 
