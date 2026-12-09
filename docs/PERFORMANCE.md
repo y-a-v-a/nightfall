@@ -481,3 +481,40 @@ every output pixel costs about 0.7–1 ms, however little it does per pixel.
 - Water caustics now come from a ripple texture filled once per frame (40
   waves), not 8 waves per pixel. At high, scale 0.5, the Water pass costs
   about 0.14 ms more. The ripple texture itself is too cheap to measure.
+
+## Tranquility Base
+
+The second app (`Tranquility`, 14.9 M triangles, one sun, no fog, no water) on
+the same M2, `high` preset, 2560×1440, dynamic resolution on
+(`.build/release/Tranquility --bench --warmup 60 --frames 120 --bench-motion both`):
+
+| Camera | Still, ms | Moving, ms | Render scale (still / moving) |
+|---|---|---|---|
+| `hero` | 20.1 | 23.8 | 0.47 / 0.42 |
+| `lander.ladder` | 25.5 | 25.9 | 0.49 / 0.40 |
+| `easep` | 24.9 | 24.8 | 0.67 / 0.67 |
+| `ground.bootprint` | 23.3 | 8.9 | 0.67 / 0.67 |
+| `overview` | 26.3 | 24.0 | 0.67 / 0.42 |
+
+The average is 22.8 ms. The worst single frames while moving are 33 to 41 ms,
+before dynamic resolution has settled. Almost all of the time is the
+ray-traced bounce light: at full resolution `DiffuseGI` takes about 120 ms of
+a 132 ms frame on `hero`, and drawing the ground takes 3 ms.
+
+Flicker (`BIN=.build/release/Tranquility CAMERAS="hero lander.hero easep
+ground.bootprint overview" Scripts/stability.sh <dir>`, 8-bit levels, whole frame):
+
+| Camera | Still | Panning |
+|---|---|---|
+| `hero` | 0.026 | 0.177 |
+| `lander.hero` | 0.027 | 0.172 |
+| `easep` | 0.017 | 0.129 |
+| `ground.bootprint` | 0.035 | 0.215 |
+| `overview` | 0.017 | 0.109 |
+
+For comparison, `shulman` in the Stahl scene is 0.039 still and 0.376 panning.
+
+The engine changes made for airless worlds leave the Stahl scenes as they
+were: six film stills (`shulman`, `interior`, `terrace`, `skyline`, `house`,
+and `terrace` at dusk) differ from the pictures in `docs/gallery/` by 0.3 to
+0.9 levels on average, and no pixel by more than 16.
