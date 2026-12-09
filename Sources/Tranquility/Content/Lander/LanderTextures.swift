@@ -55,22 +55,63 @@ enum LanderTextures {
 
     // MARK: Black blanket (black Kapton, painted Inconel), one repeat = 1 m
 
-    /// Broad, shallow billows and a faint grain: the film is dull, not dented.
+    /// The thick black blanket as the crew saw it: buckled where it was pressed round the
+    /// structure, soft rounded wrinkles 4–30 cm across (the film over 25 layers of Mylar does
+    /// not take sharp creases), a scatter of small sharper crinkles where it was handled, and
+    /// a faint grain. The wrinkles tilt the surface by up to ~20°, so the semi-gloss film
+    /// throws broad, broken highlights instead of shading as one flat sheet.
     static func blackNormal(size: Int = 512) -> TextureAsset {
         var rng = ContentRNG(seed: 0xB1AC)
-        let soft = CrinkleField(size: SIMD2(1, 1), density: 14, width: 0.08...0.25, length: 0.25...0.7,
-                                slope: 0.008...0.025, rng: &rng, period: SIMD2(1, 1))
+        let buckle = CrinkleField(size: SIMD2(1, 1), density: 90, width: 0.03...0.16, length: 0.1...0.45,
+                                  slope: 0.14...0.4, rng: &rng, period: SIMD2(1, 1))
+        let swell = CrinkleField(size: SIMD2(1, 1), density: 10, width: 0.15...0.32, length: 0.35...0.9,
+                                 slope: 0.06...0.14, rng: &rng, period: SIMD2(1, 1))
+        let crinkle = CrinkleField(size: SIMD2(1, 1), density: 240, width: 0.008...0.03, length: 0.03...0.1,
+                                   slope: 0.05...0.16, rng: &rng, period: SIMD2(1, 1))
+        // Round the buckles' tents off: two passes of a separable box blur (~1 cm), wrapping.
+        let n = size
+        var soft = [Float](repeating: 0, count: n * n)
+        for y in 0..<n {
+            for x in 0..<n {
+                let p = SIMD2((Float(x) + 0.5) / Float(n), (Float(y) + 0.5) / Float(n))
+                soft[y * n + x] = buckle.height(p) + swell.height(p)
+            }
+        }
+        let r = max(1, n / 96)
+        for _ in 0..<2 {
+            var tmp = soft
+            for y in 0..<n {
+                for x in 0..<n {
+                    var s: Float = 0
+                    for k in -r...r { s += soft[y * n + (x + k + n) % n] }
+                    tmp[y * n + x] = s / Float(2 * r + 1)
+                }
+            }
+            for y in 0..<n {
+                for x in 0..<n {
+                    var s: Float = 0
+                    for k in -r...r { s += tmp[((y + k + n) % n) * n + x] }
+                    soft[y * n + x] = s / Float(2 * r + 1)
+                }
+            }
+        }
         return TextureGen.normalMap(name: "lander.black.normal", width: size, texelSize: 1 / Float(size), strength: 1) { u, v in
-            soft.height(SIMD2(u, v)) + 0.0006 * Noise.tileableFBM(u * 10, v * 10, period: 10, octaves: 3, seed: 31)
+            let x = min(n - 1, Int(u * Float(n))), y = min(n - 1, Int(v * Float(n)))
+            return soft[y * n + x] + 0.6 * crinkle.height(SIMD2(u, v))
+                + 0.0012 * Noise.tileableFBM(u * 10, v * 10, period: 10, octaves: 3, seed: 31)
                 + 0.00004 * Noise.tileable(u * 200, v * 200, period: 200, seed: 32)
         }
     }
 
-    /// Roughness multiplier on 0.9: 0.81–0.9 (dusty, nearly matte).
+    /// Roughness multiplier on 0.65: 0.45–0.65. Semi-gloss film, rougher where dust and
+    /// handling scuffed it.
     static func blackORM(size: Int = 256) -> TextureAsset {
         TextureGen.orm(name: "lander.black.orm", width: size) { u, v in
             let n = Noise.tileableFBM(u * 7, v * 7, period: 7, octaves: 4, seed: 51)
-            return SIMD3(1, 0.9 + 0.1 * n, 1)
+            let scuff = Noise.tileableFBM(u * 3 + 0.3, v * 3, period: 3, octaves: 3, seed: 52)
+            var g = 0.62 + 0.3 * n
+            if scuff > 0.6 { g += 0.6 * (scuff - 0.6) }
+            return SIMD3(1, min(max(g, 0.7), 1), 1)
         }
     }
 
