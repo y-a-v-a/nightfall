@@ -105,6 +105,7 @@ enum NFShadingModel {
     NFShadingModelWater        = 3,
     NFShadingModelFoliage      = 4,
     NFShadingModelUnlitEmissive = 5,
+    NFShadingModelRegolith     = 6,   // airless soil: lunar-Lambert, backscatter, opposition surge (BRDF.h), no specular
 };
 
 enum NFAlphaMode {

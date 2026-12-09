@@ -451,10 +451,15 @@ inline RTHitResult rt_shade_hit(constant NFSceneResources& scene, RTLightingCont
             E = 0.0f;
         }
     }
+    // Regolith (BRDF.h): the direct sample through its lobe towards the sampled light; the
+    // cached bounce light as Lambert (its hemispherical-directional reflectance is its albedo
+    // within 4 %), and no specular.
+    bool regolith = s.surface.shadingModel == NFShadingModelRegolith;
+    if (regolith && any(E > 0.0f)) E *= nf_regolith_factor(N, Ll, V);
     E += Ec;
     float3 radiance = Le + diffuseColor * NF_INV_PI * E * s.surface.occlusion;
 
-    if ((flags & RT_SHADE_SPECULAR) != 0u) {
+    if ((flags & RT_SHADE_SPECULAR) != 0u && !regolith) {
         float NdotV = saturate(dot(N, V));
         float3 R = reflect(dir, N);
         float3 Ls;

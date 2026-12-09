@@ -55,4 +55,64 @@ inline float3 nf_env_brdf_approx(float3 f0, float roughness, float NdotV) {
     return f0 * ab.x + ab.y;
 }
 
+// MARK: - Regolith (NFShadingModelRegolith)
+//
+// Dusty, porous, airless soil (the lunar maria): the light goes back where it came from. With
+// mu0 = N.L, mu = N.V and g the phase angle (cos g = L.V):
+//
+//   f_r = baseColor / pi * s(mu0, mu, g) / A(mu0)
+//   s   = P(g) * [2 L(g) / (mu0 + mu) + 1 - L(g)] * (1 + B(g))
+//
+//   lunar-Lambert blend   L(g) = 1 - 0.019 g + 2.42e-4 g^2 - 1.46e-6 g^3, g in degrees, clamped
+//                         to [0, 1] (McEwen 1996, the Moon's photometric function from Clementine).
+//                         L = 1 is Lommel-Seeliger (a flat full moon), L = 0 Lambert.
+//   backscatter           P(g) = (1 - xi^2) / (1 + xi^2 - 2 xi cos g)^1.5, xi = 0.25: a
+//                         Henyey-Greenstein lobe in phase angle (Hapke's single-particle phase
+//                         function, lunar fits b = 0.2-0.3; Hapke 2012, Helfenstein & Veverka 1987).
+//   opposition surge      B(g) = B0 / (1 + tan(g/2) / h), B0 = 1, h = 0.06 (Hapke's shadow-hiding
+//                         term; lunar fits h = 0.05-0.07, Helfenstein & Veverka 1987, Hapke 2012).
+//   normalisation         A(mu0) = (1/pi) integral of s mu over the hemisphere, as a fit within
+//                         0.6 % (nf_regolith_albedo_norm), raised 0.6 % so it is never below:
+//                         the directional-hemispherical reflectance is baseColor (−1.2 %, +0 %)
+//                         at every incidence, so baseColor <= 1 never reflects more than arrives,
+//                         and the albedo is the same number as a Lambert surface's.
+//
+// No specular lobe: the grains are rough at every scale above the wavelength, and what little
+// glints is part of the measured photometric function above.
+#define NF_REGOLITH_XI 0.25f
+#define NF_REGOLITH_B0 1.0f
+#define NF_REGOLITH_H 0.06f
+
+// A(mu0) above.
+inline float nf_regolith_albedo_norm(float mu0) {
+    float m = max(mu0, 1e-4f);
+    return 1.006f * (2.270701274548623f + 1.2289915749269054f * m - 0.40852054264109416f * m * m
+                     - 1.5965754683285716f * m * log(1.0f + 1.0f / m));
+}
+
+// s(mu0, mu, g) / A(mu0): the factor that turns a Lambert term (baseColor / pi * E * mu0) into the
+// regolith's. 0 when the light or the viewer is below the surface. `L` and `V` point away from it.
+inline float nf_regolith_factor(float3 N, float3 L, float3 V) {
+    float mu0 = dot(N, L), mu = dot(N, V);
+    if (mu0 <= 0.0f) return 0.0f;
+    mu = max(mu, 0.0f);
+    float cg = clamp(dot(L, V), -1.0f, 1.0f);
+    float g = acos(cg) * (180.0f / NF_PI);
+    float lunar = saturate(1.0f + g * (-0.019f + g * (2.42e-4f - g * 1.46e-6f)));
+    const float xi = NF_REGOLITH_XI;
+    float hgBase = max(1.0f + xi * xi - 2.0f * xi * cg, 1e-4f);
+    float phase = (1.0f - xi * xi) / (hgBase * sqrt(hgBase));
+    // tan(g/2) = sqrt((1 - cos g) / (1 + cos g)); g = 180 degrees is the light behind the
+    // surface's own horizon (and gives B = 0).
+    float tanHalf = sqrt(max(1.0f - cg, 0.0f) / max(1.0f + cg, 1e-6f));
+    float surge = NF_REGOLITH_B0 / (1.0f + tanHalf / NF_REGOLITH_H);
+    float s = phase * (2.0f * lunar / max(mu0 + mu, 1e-4f) + (1.0f - lunar)) * (1.0f + surge);
+    return s / nf_regolith_albedo_norm(mu0);
+}
+
+// The BRDF itself (1/sr), for references and tests.
+inline float3 nf_regolith_brdf(float3 baseColor, float3 N, float3 L, float3 V) {
+    return baseColor * NF_INV_PI * nf_regolith_factor(N, L, V);
+}
+
 #endif // NF_BRDF_H

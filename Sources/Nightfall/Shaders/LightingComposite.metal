@@ -4,7 +4,7 @@
 //
 // sceneColor = directDiffuse + directSpecular
 //            + diffuseColor * giDiffuse.rgb * AO          (giDiffuse = irradiance / pi)
-//            + envBRDF * lerp(fallback, reflections.rgb, reflections.a)
+//            + envBRDF * lerp(fallback, reflections.rgb, reflections.a)   (not for regolith)
 //            + emissive
 // where AO = material occlusion (giDiffuse.rgb already carries the ray-traced
 // occlusion, so giDiffuse.a is not multiplied in again) and the reflection
@@ -56,8 +56,13 @@ kernel void lighting_composite(depth2d<float, access::read> depth [[texture(0)]]
 
     float3 color = directDiffuse.read(gid).rgb + directSpecular.read(gid).rgb;
     color += diffuseColor * gi.rgb * ao;
-    float3 specularLight = mix(gi.rgb * ao, refl.rgb, saturate(refl.a));
-    color += nf_env_brdf_approx(f0, roughness, NdotV) * specularLight;
+    // Regolith: its hemispherical-directional reflectance (uniform light, any viewer) is its
+    // albedo within 4 % (BRDF.h), so the bounce light is diffuseColor * irradiance / pi like
+    // Lambert's; it has no specular lobe, so no environment specular either.
+    if (shadingModel != NFShadingModelRegolith) {
+        float3 specularLight = mix(gi.rgb * ao, refl.rgb, saturate(refl.a));
+        color += nf_env_brdf_approx(f0, roughness, NdotV) * specularLight;
+    }
     color += emissive;
     sceneColor.write(float4(nf_clamp_radiance(color), 1.0f), gid);
 }

@@ -269,6 +269,7 @@ kernel void deferred_lighting(depth2d<float, access::read> depth [[texture(0)]],
     bool shadows = params.shadows != 0u;
     bool tinted = shadows && (lighting.flags & NFLightingFlagTranslucency) != 0u;
     uint terms = params.terms;
+    bool regolith = shadingModel == NFShadingModelRegolith;
 
     // Upsample weights (half-resolution visibility): the 4 visibility texels
     // around the pixel, bilinear times depth similarity.
@@ -301,6 +302,10 @@ kernel void deferred_lighting(depth2d<float, access::read> depth [[texture(0)]],
     float3 moonVis = 1.0f;
     if ((terms & NF_TERM_MOON) != 0u) {
         NFLightSample moon = nf_eval_moon(su, Ns, V, diffuseColor, f0, roughness);
+        if (regolith) {
+            moon.diffuse *= nf_regolith_factor(Ns, su.directionalLight.xyz, V);
+            moon.specular = 0.0f;
+        }
         moonVis = float3(vis0.x);
         if (tinted && vis0.x > 0.0f) moonVis *= nf_moon_tint(lighting, P, N, linearDepth, noise);
         diffuse += moon.diffuse * moonVis;
@@ -321,6 +326,11 @@ kernel void deferred_lighting(depth2d<float, access::read> depth [[texture(0)]],
             ls = nf_eval_area_light_ltc(lighting, s, light);
         } else {
             ls.diffuse = float3(0.01f); ls.specular = 0.0f;
+        }
+        if (regolith) {
+            // The regolith's lobe towards the light's centre (the LTC integral is Lambert's).
+            ls.diffuse *= nf_regolith_factor(Ns, normalize(light.position.xyz - P), V);
+            ls.specular = 0.0f;
         }
         float3 sum = ls.diffuse + ls.specular;
         if (max3(sum.x, sum.y, sum.z) <= 0.0f) continue;
@@ -373,7 +383,7 @@ inline float3 nf_reference_emission(constant NFSceneResources& scene, NFAreaLigh
 // shadows. Returns (diffuse, specular) through the out parameters.
 inline void nf_reference_light(constant NFSceneResources& scene, NFAreaLight light, float3 P, float3 N, float3 V,
                                float3 diffuseColor, float3 f0, float roughness, uint samples, uint seed,
-                               thread float3& diffuse, thread float3& specular) {
+                               thread float3& diffuse, thread float3& specular, bool regolith = false) {
     diffuse = 0.0f;
     specular = 0.0f;
     float window = nf_range_window(nf_area_light_distance(light, P), light.position.w);
@@ -451,6 +461,10 @@ inline void nf_reference_light(constant NFSceneResources& scene, NFAreaLight lig
         if (cosL <= 0.0f || NdotL <= 0.0f) continue;
         float3 Le = nf_reference_emission(scene, light, st);
         float g = cosL * NdotL / dist2 * area;    // geometry term / pdf (pdf = 1 / area)
+        if (regolith) {
+            sumD += Le * g * nf_regolith_factor(N, L, V);   // exact per sample (the fast path uses the centre)
+            continue;
+        }
         sumD += Le * g;
         sumS += Le * g * nf_specular_brdf(N, V, L, f0, roughness);
     }
@@ -495,13 +509,18 @@ kernel void deferred_lighting_reference(depth2d<float, access::read> depth [[tex
 
     constant NFSceneUniforms& su = *scene.uniforms;
     NFLightSample moon = nf_eval_moon(su, Ns, V, diffuseColor, f0, roughness);
+    bool regolith = shadingModel == NFShadingModelRegolith;
+    if (regolith) {
+        moon.diffuse *= nf_regolith_factor(Ns, su.directionalLight.xyz, V);
+        moon.specular = 0.0f;
+    }
     float3 diffuse = moon.diffuse, specular = moon.specular;
     NFClusterEntry cluster = lighting.clusterGrid[nf_cluster_at_world(frame, P)];
     for (uint i = 0; i < cluster.count; ++i) {
         uint li = lighting.clusterIndices[cluster.offset + i];
         float3 dd, ss;
         nf_reference_light(scene, scene.areaLights[li], P, Ns, V, diffuseColor, f0, roughness,
-                           params.referenceSamples, nf_hash(uint3(gid, frame.frameIndex * 131u + li)), dd, ss);
+                           params.referenceSamples, nf_hash(uint3(gid, frame.frameIndex * 131u + li)), dd, ss, regolith);
         diffuse += dd;
         specular += ss;
     }
