@@ -183,7 +183,8 @@ struct LunarTerrain: Sendable {
         return u
     }
 
-    /// Low ridges 3-6 m high that break the near horizon (reference 3.7, "20, 30 feet").
+    /// Low ridges 3-6 m high that break the near horizon (reference 3.7, "20, 30 feet"), and the
+    /// broad rise of Cat's Paw's eastern rim on the western skyline.
     static let ridges: [(centre: SIMD2<Float>, length: Float, width: Float, height: Float, angle: Float)] = [
         (SIMD2(150, -175), 140, 38, 4.0, 0.5),
         (SIMD2(-165, 150), 110, 32, 3.2, -0.35),
@@ -191,6 +192,11 @@ struct LunarTerrain: Sendable {
         (SIMD2(-430, -250), 190, 55, 6.0, 0.15),
         (SIMD2(60, -330), 120, 35, 3.5, -0.9),
         (SIMD2(-300, 420), 160, 50, 4.5, 0.7),
+        // Cat's Paw (reference 3.7): a rounded rise ~2 km long N–S, ~70 m high, ~6.3 km out; from the
+        // site about 0.4° high (after the curvature drop) and ~18° wide, partly behind the nearer
+        // rises. (Its rim as a ring of equal height stood on the skyline as a flat-topped mesa:
+        // the near and far rims merge into one level line seen edge-on.)
+        (SIMD2(-6300, 350), 1000, 650, 72, 0.5 * Float.pi),
     ]
 
     /// Distance (m) over which the local slope under the lander levels out.
@@ -267,8 +273,10 @@ struct LunarTerrain: Sendable {
                          freshness: fresh, replaces: replaces)
         }
         return [
-            // Far: Cat's Paw makes the low hills on the western skyline (~6 km, rim ~70 m).
-            crater("Cat's Paw", -7000, 350, 2000, depth: 150, rim: 70, crest: 0.4, reach: 2.2, fresh: 0.1, floor: 0.35, wall: 1.7),
+            // Far: Cat's Paw (~6 km, ~2 km across). The low hills it makes on the western skyline are
+            // the rounded rise in `ridges`; the crater itself keeps only a low, broad rim, so its
+            // rim does not stand on the skyline as a level-topped plateau.
+            crater("Cat's Paw", -7000, 350, 2000, depth: 120, rim: 4, crest: 1.5, reach: 2.2, fresh: 0.1, floor: 0.35, wall: 1.7),
             // The northern cluster: rims that show as flat domes to the north.
             crater("north cluster 1", -320, -1520, 420, depth: 32, rim: 11, crest: 0.45, reach: 2.0, fresh: 0.15, floor: 0.3, wall: 1.8),
             crater("north cluster 2", 260, -1820, 360, depth: 26, rim: 9, crest: 0.45, reach: 2.0, fresh: 0.15, floor: 0.3, wall: 1.8),
