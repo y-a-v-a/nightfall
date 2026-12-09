@@ -50,6 +50,67 @@ struct OutputParams {
     uint _pad1, _pad2;
 };
 
+// The sun's glare. The sun's disc (about 1.9e9 nits in space) cannot be stored in the 16-bit
+// float picture: SkyPass clamps it to NF_RADIANCE_MAX, so the bloom chain spreads only the
+// clipped part and the sun would not flare. The light the clamp removed is added back here, in
+// fp32, as the same glare the bloom levels make: level i as a Gaussian of sigma about 0.75 · 2^(i+1)
+// output pixels with the level's RGB weight, around the sun's position, times the share of the
+// disc that is visible (output_sun_visibility: on screen, above the horizon, not behind geometry).
+#define NF_SUN_GLARE_SAMPLES 64u
+#define NF_SUN_GLARE_MAX_LEVELS 8u
+
+struct SunGlareParams {
+    float4 dir;          // xyz unit vector towards the sun, w = angular radius (rad)
+    float4 excess;       // rgb = clipped illuminance of the whole disc / output pixel solid angle (nits), w = horizon cos
+    float4 weights[NF_SUN_GLARE_MAX_LEVELS];   // rgb = weight of bloom level i, w = its sigma (output pixels)
+    uint levels;         // 0 = off
+    uint _pad0, _pad1, _pad2;
+};
+
+// One thread: the share of the sun's disc that reaches the picture (64 points on the disc,
+// each on screen, above the horizon and in front of nothing), and its centre in output uv.
+kernel void output_sun_visibility(depth2d<float, access::read> depth [[texture(0)]],
+                                  constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
+                                  constant SunGlareParams& g [[buffer(NFBufferIndexPass)]],
+                                  device float4* result [[buffer(NFBufferIndexPass + 1)]],
+                                  uint tid [[thread_position_in_grid]]) {
+    if (tid != 0u) return;
+    float3 s = g.dir.xyz;
+    float3 t, b;
+    nf_basis(s, t, b);
+    float4 cc = frame.viewProjNoJitter * float4(frame.cameraPosition.xyz + s, 1.0f);
+    float2 centre = cc.w > 0.0f ? nf_ndc_to_uv(cc.xy / cc.w) : float2(-10.0f);
+    uint visible = 0u;
+    for (uint i = 0u; i < NF_SUN_GLARE_SAMPLES; ++i) {
+        // Vogel spiral over the disc.
+        float r = sqrt((float(i) + 0.5f) / float(NF_SUN_GLARE_SAMPLES));
+        float phi = float(i) * 2.39996323f;
+        float3 d = normalize(s + (t * cos(phi) + b * sin(phi)) * (r * tan(g.dir.w)));
+        if (d.y <= g.excess.w) continue;                       // below the planet's horizon
+        float4 c = frame.viewProjNoJitter * float4(frame.cameraPosition.xyz + d, 1.0f);
+        if (c.w <= 0.0f) continue;
+        float2 uv = nf_ndc_to_uv(c.xy / c.w);
+        if (any(uv <= 0.0f) || any(uv >= 1.0f)) continue;      // off screen: no glare from it
+        uint2 px = min(uint2(uv * frame.renderSize), uint2(frame.renderSize) - 1u);
+        if (depth.read(px) <= 0.0f) visible++;                 // sky: nothing in front
+    }
+    result[0] = float4(float(visible) / float(NF_SUN_GLARE_SAMPLES), centre, 0.0f);
+}
+
+// Glare (nits) the clipped sun adds at output uv.
+static float3 sun_glare(float2 uv, constant NFFrameUniforms& frame, constant SunGlareParams& g, float4 vis) {
+    if (g.levels == 0u || vis.x <= 0.0f) return float3(0.0f);
+    float2 d = (uv - vis.yz) * frame.outputSize;
+    float r2 = dot(d, d);
+    float3 sum = 0.0f;
+    for (uint i = 0u; i < min(g.levels, NF_SUN_GLARE_MAX_LEVELS); ++i) {
+        float sigma = g.weights[i].w;
+        float s2 = sigma * sigma;
+        sum += g.weights[i].rgb * (exp(-0.5f * r2 / s2) / (2.0f * NF_PI * s2));
+    }
+    return sum * g.excess.rgb * vis.x;
+}
+
 enum OutputFlag : uint {
     OutputFlagSRGBTarget = 1u << 0,
     OutputFlagDither     = 1u << 1,
@@ -264,7 +325,9 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
                                 texture2d<float> debugTexture [[texture(14)]],
                                 texture2d<float> sceneColor [[texture(15)]],
                                 texture3d<float> bakedLUT [[texture(16)]],
-                                texture2d<float> aureole [[texture(17)]]) {
+                                texture2d<float> aureole [[texture(17)]],
+                                constant SunGlareParams& sunGlare [[buffer(NFBufferIndexPass + 2)]],
+                                device const float4* sunVisibility [[buffer(NFBufferIndexPass + 3)]]) {
     float2 uv = in.uv;
     float2 ruv = nf_render_uv(uv, frame);   // for the render-size debug textures
     float exposureValue = nf_exposure_value(exposure, frame);
@@ -306,6 +369,8 @@ fragment float4 output_fragment(NFFullscreenVaryings in [[stage_in]],
         if (params.film.x > 0.0f) {
             float3 taken = params.bloomKeep.w > 0.0f ? nf_bloom_knee(c, exposureValue, params.bloomKeep.w) : c;
             c = c - (1.0f - params.bloomKeep.rgb) * taken + nf_sanitize(bloom.sample(nf_linear_clamp, suv, level(0)).rgb);
+            // The part of the sun the 16-bit picture could not hold, as the same glare (fp32 here).
+            if (sunGlare.levels > 0u) c += sun_glare(suv, frame, sunGlare, sunVisibility[0]);
         }
         c += nf_sanitize(lensFlare.sample(nf_linear_clamp, suv).rgb);
         // The haze aureole around the city lights (a smooth glow, quarter size). Added here rather than

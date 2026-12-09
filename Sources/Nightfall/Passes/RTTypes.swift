@@ -72,6 +72,17 @@ internal struct RTPassParams {
     init() {}
 }
 
+extension RenderPass {
+    /// The firefly clamp of a ray-traced pass (largest luminance one ray may return): `base`
+    /// (the pass's night-time value, 4000 nits), or twice the luminance the camera's exposure
+    /// maps to 1, whichever is higher. At night (EV100 around 0) that is `base`; in daylight
+    /// (EV100 14–15, a sunlit white wall at 40 000 nits) a fixed 4000 would darken every bright
+    /// bounce and reflection, so the clamp follows the exposure.
+    static func fireflyClamp(_ frame: FrameContext, base: Float = 4000) -> Float {
+        max(base, 2 / max(frame.uniforms.exposure, 1e-12))
+    }
+}
+
 /// Which render pixel of each block a reduced-resolution trace uses on a given
 /// frame. The order visits every pixel of the block once per cycle and keeps
 /// consecutive picks far apart (2x2: diagonal first; 4x4: Bayer order).

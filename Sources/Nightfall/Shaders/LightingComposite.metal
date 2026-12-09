@@ -59,5 +59,5 @@ kernel void lighting_composite(depth2d<float, access::read> depth [[texture(0)]]
     float3 specularLight = mix(gi.rgb * ao, refl.rgb, saturate(refl.a));
     color += nf_env_brdf_approx(f0, roughness, NdotV) * specularLight;
     color += emissive;
-    sceneColor.write(float4(color, 1.0f), gid);
+    sceneColor.write(float4(nf_clamp_radiance(color), 1.0f), gid);
 }

@@ -50,6 +50,8 @@ struct DeferredLightingParams {
     float contactLength;     // contact shadow ray length (m); 0: off
     uint contactBudget;      // contact shadows per pixel (most important lights)
     uint slotCount;          // entries in the slot buffer; lights at or past it have no slot
+    uint directionalContact; // 1: contact shadows for the directional light as well
+    uint _pad0, _pad1, _pad2;
 };
 
 // Shadow slot of light `li` (-1: none).
@@ -192,6 +194,14 @@ kernel void deferred_shadows(depth2d<float, access::read> depth [[texture(0)]],
         }
         if ((terms & NF_TERM_CONTACT) != 0u && params.contactLength > 0.0f && dot(N, N) > 0.5f) {
             float cn = fract(noise + 0.618034f);
+            // The directional light (opt-in, DeferredLightingParams.directionalContact): under a
+            // low sun the cascades' bias lifts the start of each shadow off its caster.
+            if (params.directionalContact != 0u && v0.x > 0.0f) {
+                constant NFSceneUniforms& su = *scene.uniforms;
+                float3 L = su.directionalLight.xyz;
+                if (su.directionalLight.w > 0.0f && dot(N, L) > 0.0f)
+                    v0.x *= nf_contact_shadow(depth, frame, P, N, L, params.contactLength, max(su.directionalColor.w, 0.002f), cn);
+            }
             if (best0 != 0u && params.contactBudget > 0u) {
                 float cs = nf_contact_shadow(depth, frame, P, N, dir0, len0, ang0, cn);
                 nf_set_channel(v0, v1, v2, v3, best0, nf_get_channel(v0, v1, v2, v3, best0) * cs);
@@ -341,8 +351,10 @@ kernel void deferred_lighting(depth2d<float, access::read> depth [[texture(0)]],
     }
 
     float dn = nf_ign(float2(gid) + 31.0f, frame.frameIndex + 11u);
-    outDiffuse.write(float4(nf_dither_r11g11b10(diffuse, dn), 0.0f), gid);
-    outSpecular.write(float4(nf_dither_r11g11b10(specular, 1.0f - dn), 0.0f), gid);
+    // rg11b10Float holds at most 65024: a mirror's sun glint (1e8 nits and more) would turn into
+    // inf. Clamped with the colour kept (the glint's energy beyond it is lost, not its look).
+    outDiffuse.write(float4(nf_dither_r11g11b10(nf_clamp_radiance(diffuse), dn), 0.0f), gid);
+    outSpecular.write(float4(nf_dither_r11g11b10(nf_clamp_radiance(specular), 1.0f - dn), 0.0f), gid);
 }
 
 // MARK: - Monte Carlo reference
