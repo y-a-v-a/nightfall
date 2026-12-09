@@ -135,6 +135,10 @@ enum Blanket {
         var creaseBias: Float = 0
         /// Fold size distribution (see `CrinkleField.init`): 0 = uniform.
         var sizeSkew: Float = 0
+        /// Shared, averaged vertex normals instead of one flat normal per facet: the thick black
+        /// blanket bends in soft folds (its normal map carries the wrinkles), where flat facets
+        /// showed as triangular wedges in the highlights. Per-vertex tint variation then.
+        var smooth = false
 
         /// Hand-crinkled Kapton: facets from a few centimetres to a quarter metre between sharp
         /// creases (many small folds, a few long ones), so a panel shows broad mirror patches
@@ -147,7 +151,7 @@ enum Blanket {
         /// Thick black blanket: pillowed between its tapes, buckled in broad soft folds where it
         /// was pressed round the structure (the normal map carries the smaller wrinkles).
         static let black = Style(density: 22, width: 0.1...0.32, length: 0.3...0.9, slope: 0.03...0.08, billow: 0.04,
-                                 lumps: 0.012, lumpScale: 0.45, cell: 0.04, facetTint: 0.03)
+                                 lumps: 0.012, lumpScale: 0.45, cell: 0.04, facetTint: 0.03, smooth: true)
         /// Tight wraps on struts and rods: creases mostly along the tube, segments bulging.
         static let wrap = Style(density: 60, width: 0.02...0.07, length: 0.08...0.3, slope: 0.08...0.25, billow: 0.008,
                                 lumps: 0.002, lumpScale: 0.2, pin: 0.03, borderLift: 0.002, cell: 0.016,
@@ -239,6 +243,11 @@ enum Blanket {
             }
         }
 
+        if style.smooth {
+            return smoothMesh(grid: grid, uvs: uvs, normals: normals, nu: nu, nv: nv, wrapU: wrapU, style: style, tint: tint,
+                              seed: UInt64(lumpSeed), tintAt: tintAt)
+        }
+
         var g = MeshGeometry()
         g.vertices.reserveCapacity(nu * nv * 6)
         g.indices.reserveCapacity(nu * nv * 6)
@@ -283,6 +292,71 @@ enum Blanket {
                 }
             }
         }
+        return g
+    }
+
+    /// The grid as one indexed mesh with area-weighted vertex normals (oriented with the base
+    /// surface) and tangents from the uv gradient; a tube's seam columns share their normals.
+    private static func smoothMesh(grid: [SIMD3<Float>], uvs: [SIMD2<Float>], normals: [SIMD3<Float>], nu: Int, nv: Int,
+                                   wrapU: Bool, style: Style, tint: SIMD3<Float>, seed: UInt64,
+                                   tintAt: ((SIMD3<Float>) -> SIMD3<Float>)?) -> MeshGeometry {
+        let count = grid.count
+        var vn = [SIMD3<Float>](repeating: .zero, count: count)
+        var vt = [SIMD3<Float>](repeating: .zero, count: count)
+        var vb = [SIMD3<Float>](repeating: .zero, count: count)
+        var tris: [UInt32] = []
+        tris.reserveCapacity(nu * nv * 6)
+        func face(_ a: Int, _ b: Int, _ c: Int) {
+            let pa = grid[a], pb = grid[b], pc = grid[c]
+            var fn = simd_cross(pb - pa, pc - pa)                 // area-weighted
+            guard simd_length_squared(fn) > 1e-20 else { return }
+            var order = (a, b, c)
+            if simd_dot(fn, normals[a] + normals[b] + normals[c]) < 0 { fn = -fn; order = (a, c, b) }
+            let (i0, i1, i2) = order
+            let e1 = grid[i1] - grid[i0], e2 = grid[i2] - grid[i0]
+            let d1 = uvs[i1] - uvs[i0], d2 = uvs[i2] - uvs[i0]
+            let det = d1.x * d2.y - d2.x * d1.y
+            if abs(det) > 1e-12 {
+                let t = (e1 * d2.y - e2 * d1.y) / det, bt = (e2 * d1.x - e1 * d2.x) / det
+                for i in [i0, i1, i2] { vt[i] += t; vb[i] += bt }
+            }
+            for i in [i0, i1, i2] { vn[i] += fn }
+            tris += [UInt32(i0), UInt32(i1), UInt32(i2)]
+        }
+        for j in 0..<nv {
+            for i in 0..<nu {
+                let a = j * (nu + 1) + i, b = a + 1, c = a + nu + 1, d = c + 1
+                if Hash.unit(i, j, 3, seed: seed) < 0.5 {
+                    face(a, b, d); face(a, d, c)
+                } else {
+                    face(a, b, c); face(b, d, c)
+                }
+            }
+        }
+        if wrapU {
+            for j in 0...nv {
+                let a = j * (nu + 1), b = a + nu
+                let n = vn[a] + vn[b], t = vt[a] + vt[b], bt = vb[a] + vb[b]
+                vn[a] = n; vn[b] = n; vt[a] = t; vt[b] = t; vb[a] = bt; vb[b] = bt
+            }
+        }
+        var g = MeshGeometry()
+        g.vertices.reserveCapacity(count)
+        for i in 0..<count {
+            var n = vn[i]
+            n = simd_length_squared(n) > 1e-24 ? simd_normalize(n) : normals[i]
+            var t = vt[i] - n * simd_dot(n, vt[i])
+            if simd_length_squared(t) < 1e-12 { t = Shapes.basis(n).0 }
+            t = simd_normalize(t)
+            let w: Float = simd_dot(simd_cross(n, t), vb[i]) < 0 ? -1 : 1
+            let jj = i / (nu + 1), ii = wrapU ? (i % (nu + 1)) % nu : i % (nu + 1)
+            let k = 1 + (Hash.unit(ii, jj, 4, seed: seed &+ 7) - 0.5) * 2 * style.facetTint
+            var c = tint * k
+            if let f = tintAt { c *= f(grid[i]) }
+            let col = ColorMath.packRGBA8(SIMD4(simd_clamp(c, SIMD3(repeating: 0), SIMD3(repeating: 1)), 1))
+            g.vertices.append(Vertex(position: grid[i], normal: n, tangent: SIMD4(t, w), uv0: uvs[i], color: col))
+        }
+        g.indices = tris
         return g
     }
 
