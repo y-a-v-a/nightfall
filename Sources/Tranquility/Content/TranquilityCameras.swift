@@ -26,6 +26,7 @@ enum TranquilityCameras {
         var cams: [String: Camera] = [:]
         cams["hero"] = aimed(x: 9, z: 12, bearing: 323, pitch: -3)
         cams["overview"] = aimed(x: 45, z: 45, height: 30, bearing: 315, pitch: -25)
+        cams.merge(LanderCameras.all) { a, _ in a }
         return cams
     }
 

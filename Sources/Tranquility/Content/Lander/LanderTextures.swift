@@ -1,0 +1,443 @@
+import CoreGraphics
+import CoreText
+import DemoKit
+import Foundation
+import Nightfall
+import simd
+
+/// Procedural textures for the descent stage. Tiling textures take texel-centre
+/// coordinates u, v in [0, 1); geometry sets uvs so one repeat is 0.5 m (foil)
+/// or 1 m (black blanket, aluminium).
+enum LanderTextures {
+    @inline(__always) static func lin(_ r: Int, _ g: Int, _ b: Int) -> SIMD3<Float> {
+        SIMD3(ColorMath.srgbToLinear(Float(r) / 255), ColorMath.srgbToLinear(Float(g) / 255), ColorMath.srgbToLinear(Float(b) / 255))
+    }
+
+    // MARK: Foil (aluminised Kapton and Mylar), one repeat = 0.5 m
+
+    /// Fine crinkles the geometry cannot carry: creases 4–25 mm wide, plus a few long
+    /// soft folds. Tileable.
+    static func foilNormal(size: Int = 512) -> TextureAsset {
+        var rng = ContentRNG(seed: 0xF011)
+        let fine = CrinkleField(size: SIMD2(1, 1), density: 700, width: 0.01...0.04, length: 0.03...0.12,
+                                slope: 0.04...0.16, rng: &rng, period: SIMD2(1, 1))
+        let soft = CrinkleField(size: SIMD2(1, 1), density: 90, width: 0.04...0.12, length: 0.1...0.35,
+                                slope: 0.03...0.1, rng: &rng, period: SIMD2(1, 1))
+        return TextureGen.normalMap(name: "lander.foil.normal", width: size, texelSize: 1 / Float(size), strength: 1) { u, v in
+            fine.height(SIMD2(u, v)) + soft.height(SIMD2(u, v))
+        }
+    }
+
+    /// r = occlusion, g = roughness multiplier (with material roughness 0.4: 0.15–0.4), b = metallic.
+    static func foilORM(size: Int = 256) -> TextureAsset {
+        TextureGen.orm(name: "lander.foil.orm", width: size) { u, v in
+            let patches = Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 4, seed: 11)
+            let streak = Noise.tileable(u * 3, v * 40, period: 40, seed: 12)
+            let speck = Noise.tileable(u * 120, v * 120, period: 120, seed: 13)
+            // Mostly glossy (0.15–0.22), with duller patches up to 0.4.
+            let k = CrinkleField.smooth((patches - 0.55) / 0.3)
+            var g = 0.375 + 0.625 * k * k * k + 0.06 * streak
+            if speck > 0.92 { g = min(1, g + 0.2) }
+            return SIMD3(1, min(max(g, 0.375), 1), 1)
+        }
+    }
+
+    /// Base-colour multiplier for every foil: uneven film, brown age staining, smudges.
+    static func foilAlbedo(size: Int = 512) -> TextureAsset {
+        TextureGen.color(name: "lander.foil.albedo", width: size) { u, v in
+            let stain = Noise.tileableFBM(u * 4, v * 4, period: 4, octaves: 5, seed: 21)
+            let film = Noise.tileableFBM(u * 16, v * 16, period: 16, octaves: 3, seed: 22)
+            let smudge = Noise.tileableFBM(u * 9 + 3, v * 9, period: 9, octaves: 4, seed: 23)
+            var c = SIMD3<Float>(repeating: 0.86 + 0.14 * film)
+            // Brown staining (UV-darkened film): lowers blue and green more than red.
+            let s = CrinkleField.smooth((stain - 0.45) / 0.3)
+            c *= SIMD3(1 - 0.1 * s, 1 - 0.18 * s, 1 - 0.26 * s)
+            if smudge > 0.72 { c *= 0.9 }
+            return SIMD4(c, 1)
+        }
+    }
+
+    // MARK: Black blanket (black Kapton, painted Inconel), one repeat = 1 m
+
+    static func blackNormal(size: Int = 512) -> TextureAsset {
+        var rng = ContentRNG(seed: 0xB1AC)
+        let fine = CrinkleField(size: SIMD2(1, 1), density: 60, width: 0.03...0.12, length: 0.1...0.4,
+                                slope: 0.02...0.07, rng: &rng, period: SIMD2(1, 1))
+        return TextureGen.normalMap(name: "lander.black.normal", width: size, texelSize: 1 / Float(size), strength: 1) { u, v in
+            fine.height(SIMD2(u, v)) + 0.0004 * Noise.tileableFBM(u * 24, v * 24, period: 24, octaves: 2, seed: 31)
+        }
+    }
+
+    static func blackAlbedo(size: Int = 512) -> TextureAsset {
+        TextureGen.color(name: "lander.black.albedo", width: size) { u, v in
+            let n = Noise.tileableFBM(u * 5, v * 5, period: 5, octaves: 5, seed: 41)
+            let scuff = Noise.tileableFBM(u * 20, v * 3, period: 20, octaves: 3, seed: 42)
+            var k: Float = 0.62 + 0.3 * n
+            if scuff > 0.7 { k += 0.25 * (scuff - 0.7) / 0.3 }
+            // Bits of gold tape and a few squares of tape with rivet heads.
+            let cx = floor(u * 7), cy = floor(v * 7)
+            let h = Hash.unit(Int(cx), Int(cy), 43)
+            let fx = u * 7 - cx, fy = v * 7 - cy
+            if h > 0.86 && abs(fx - 0.5) < 0.09 && abs(fy - 0.5) < 0.05 {
+                return SIMD4(SIMD3<Float>(1.0, 0.62, 0.18) * 0.9, 1)   // multiplied by the dark base: reads as dull tape
+            }
+            return SIMD4(SIMD3(repeating: min(k, 1)), 1)
+        }
+    }
+
+    static func blackORM(size: Int = 256) -> TextureAsset {
+        TextureGen.orm(name: "lander.black.orm", width: size) { u, v in
+            let n = Noise.tileableFBM(u * 7, v * 7, period: 7, octaves: 4, seed: 51)
+            return SIMD3(1, 0.65 + 0.35 * n, 1)
+        }
+    }
+
+    // MARK: Aluminium (ladder, porch, frames), one repeat = 1 m
+
+    static func brushedNormal(size: Int = 256) -> TextureAsset {
+        TextureGen.normalMap(name: "lander.alu.normal", width: size, texelSize: 0.002, strength: 1) { u, v in
+            0.00004 * Noise.tileable(u * 4, v * 200, period: 200, seed: 61) + 0.00002 * Noise.tileable(u * 2, v * 90, period: 90, seed: 62)
+        }
+    }
+
+    static func aluminiumORM(size: Int = 256) -> TextureAsset {
+        TextureGen.orm(name: "lander.alu.orm", width: size) { u, v in
+            let n = Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 4, seed: 71)
+            let line = Noise.tileable(u * 3, v * 120, period: 120, seed: 72)
+            return SIMD3(1, 0.75 + 0.3 * n + 0.1 * line, 1)
+        }
+    }
+
+    // MARK: Engine bell (radiation-cooled columbium, aluminide coating)
+
+    /// u round the bell, v down it (one repeat = the visible bell).
+    static func bellAlbedo(size: Int = 512) -> TextureAsset {
+        TextureGen.color(name: "lander.bell.albedo", width: size) { u, v in
+            let band = 0.5 + 0.5 * sin(v * 2 * .pi * 9 + 0.6 * Noise.tileable(u * 8, v * 2, period: 8, seed: 81))
+            let n = Noise.tileableFBM(u * 12, v * 6, period: 12, octaves: 4, seed: 82)
+            let streak = Noise.tileable(u * 60, v * 2, period: 60, seed: 83)
+            var k: Float = 0.8 + 0.15 * band * 0.4 + 0.25 * (n - 0.5) + 0.1 * (streak - 0.5)
+            // Heat tint: faintly warmer and lighter towards the exit.
+            let warm = SIMD3<Float>(1.0 + 0.12 * v, 1.0 + 0.04 * v, 1.0 - 0.05 * v)
+            k = min(max(k, 0.4), 1)
+            return SIMD4(simd_clamp(warm * k * 0.95, SIMD3(repeating: 0), SIMD3(repeating: 1)), 1)
+        }
+    }
+
+    // MARK: Dust (alpha-tested overlay on upward faces)
+
+    static func dust(size: Int = 512) -> TextureAsset {
+        TextureGen.color(name: "lander.dust", width: size) { u, v in
+            let n = Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 5, seed: 91)
+            let grain = Noise.tileable(u * 160, v * 160, period: 160, seed: 92)
+            let a: Float = n + 0.35 * (grain - 0.5) > 0.66 ? 1 : 0
+            let k: Float = 0.85 + 0.3 * grain
+            return SIMD4(SIMD3(repeating: k), a)
+        }
+    }
+
+    // MARK: White fabric (beta cloth bags, packing), one repeat = 0.25 m
+
+    static func clothNormal(size: Int = 256) -> TextureAsset {
+        TextureGen.normalMap(name: "lander.cloth.normal", width: size, texelSize: 0.25 / Float(size), strength: 1) { u, v in
+            let wx = sin(u * 2 * .pi * 64), wy = sin(v * 2 * .pi * 64)
+            return 0.0002 * (wx * wx + wy * wy) + 0.0006 * Noise.tileableFBM(u * 8, v * 8, period: 8, octaves: 3, seed: 101)
+        }
+    }
+
+    // MARK: Labels atlas: plaque, "UNITED STATES" placard, flag decal
+
+    /// Where each label sits in the atlas (uv rectangles: origin top-left, size).
+    enum Atlas {
+        static let size = 1024
+        static let plaque = (origin: SIMD2<Float>(0, 0), size: SIMD2<Float>(0.5, 0.59))
+        static let placard = (origin: SIMD2<Float>(0.5, 0), size: SIMD2<Float>(0.5, 0.25))
+        static let flag = (origin: SIMD2<Float>(0.52, 0.29), size: SIMD2<Float>(0.44, 0.23))
+
+        /// uv of the point (s, t) ∈ [0, 1]² of a rectangle (s across, t down).
+        static func uv(_ r: (origin: SIMD2<Float>, size: SIMD2<Float>), _ s: Float, _ t: Float) -> SIMD2<Float> {
+            r.origin + r.size * SIMD2(s, t)
+        }
+    }
+
+    struct LabelTextures {
+        var albedo: TextureAsset
+        var orm: TextureAsset
+        var normal: TextureAsset
+    }
+
+    /// The atlas. The plaque's engraving is drawn as a mask (lines, text, signatures, two
+    /// hemispheres), filled black in a brushed stainless field; the placard and flag are paint.
+    static func labels() -> LabelTextures {
+        let n = Atlas.size
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        // Colour layer for the painted labels.
+        let rgbaCtx = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4, space: cs,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        rgbaCtx.setFillColor(CGColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
+        rgbaCtx.fill(CGRect(x: 0, y: 0, width: n, height: n))
+        drawPlacard(rgbaCtx, rect(Atlas.placard, n))
+        drawFlag(rgbaCtx, rect(Atlas.flag, n))
+
+        // Engraving mask for the plaque (white = engraved).
+        let pr = rect(Atlas.plaque, n)
+        let pw = Int(pr.width), ph = Int(pr.height)
+        let gray = CGColorSpaceCreateDeviceGray()
+        let maskCtx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: pw, space: gray,
+                                bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        drawPlaqueEngraving(maskCtx, width: CGFloat(pw), height: CGFloat(ph))
+        let maskData = maskCtx.data!.assumingMemoryBound(to: UInt8.self)
+        var mask = [Float](repeating: 0, count: pw * ph)
+        for i in 0..<(pw * ph) { mask[i] = Float(maskData[i]) / 255 }
+        addHemispheres(&mask, width: pw, height: ph)
+
+        let colour = rgbaCtx.data!.assumingMemoryBound(to: UInt8.self)
+        var albedo = [UInt8](repeating: 255, count: n * n * 4)
+        var orm = [UInt8](repeating: 255, count: n * n * 4)
+        var height = [Float](repeating: 0, count: n * n)
+        let px0 = Int(pr.minX), py0 = n - Int(pr.maxY)   // top-left of the plaque in memory rows
+        for y in 0..<n {
+            for x in 0..<n {
+                let i = (y * n + x) * 4
+                let inPlaque = x >= px0 && x < px0 + pw && y >= py0 && y < py0 + ph
+                if inPlaque {
+                    let m = mask[(y - py0) * pw + (x - px0)]
+                    // Brushed stainless: fine horizontal streaks, a soft sheen gradient.
+                    let su = Float(x - px0) / Float(pw), sv = Float(y - py0) / Float(ph)
+                    let brush = Noise.tileable(su * 3, sv * 260, period: 260, seed: 111)
+                    let cloud = Noise.fbm(su * 3, sv * 3, octaves: 3, seed: 112)
+                    let steel = 0.68 + 0.08 * brush + 0.05 * cloud
+                    let lin = steel * (1 - m) + 0.035 * m
+                    let s = UInt8(ColorMath.linearToSrgb(lin) * 255)
+                    albedo[i] = s; albedo[i + 1] = s; albedo[i + 2] = UInt8(min(255, Float(s) * 1.01))
+                    let rough = (0.22 + 0.08 * brush) * (1 - m) + 0.75 * m
+                    orm[i] = UInt8((1 - 0.4 * m) * 255)
+                    orm[i + 1] = UInt8(rough * 255)
+                    orm[i + 2] = UInt8((1 - m) * 255)
+                    height[y * n + x] = -0.00025 * m + 0.000004 * brush
+                } else {
+                    albedo[i] = colour[i]; albedo[i + 1] = colour[i + 1]; albedo[i + 2] = colour[i + 2]
+                    // Paint: rough, not metal.
+                    orm[i] = 255
+                    orm[i + 1] = UInt8(0.7 * 255)
+                    orm[i + 2] = 0
+                    height[y * n + x] = 0.00002 * Noise.tileable(Float(x) * 0.25, Float(y) * 0.25, period: n / 4, seed: 113)
+                }
+            }
+        }
+        let texel: Float = 0.229 / Float(ph)   // ~0.37 mm per texel on the plaque
+        var npx = [UInt8](repeating: 255, count: n * n * 4)
+        for y in 0..<n {
+            for x in 0..<n {
+                let xl = height[y * n + max(x - 1, 0)], xr = height[y * n + min(x + 1, n - 1)]
+                let yu = height[max(y - 1, 0) * n + x], yd = height[min(y + 1, n - 1) * n + x]
+                let nn = simd_normalize(SIMD3<Float>(-(xr - xl) / (2 * texel), -(yd - yu) / (2 * texel), 1))
+                let i = (y * n + x) * 4
+                npx[i] = UInt8((nn.x * 0.5 + 0.5) * 255 + 0.5)
+                npx[i + 1] = UInt8((nn.y * 0.5 + 0.5) * 255 + 0.5)
+                npx[i + 2] = UInt8((nn.z * 0.5 + 0.5) * 255 + 0.5)
+            }
+        }
+        return LabelTextures(
+            albedo: TextureAsset(name: "lander.labels.albedo", width: n, height: n, format: .rgba8Unorm_srgb, pixels: albedo),
+            orm: TextureAsset(name: "lander.labels.orm", width: n, height: n, format: .rgba8Unorm, pixels: orm),
+            normal: TextureAsset(name: "lander.labels.normal", width: n, height: n, format: .rgba8Unorm, pixels: npx))
+    }
+
+    /// CoreGraphics rectangle (origin bottom-left) of an atlas region.
+    private static func rect(_ r: (origin: SIMD2<Float>, size: SIMD2<Float>), _ n: Int) -> CGRect {
+        let x = CGFloat(r.origin.x) * CGFloat(n), w = CGFloat(r.size.x) * CGFloat(n)
+        let h = CGFloat(r.size.y) * CGFloat(n)
+        let yTop = CGFloat(r.origin.y) * CGFloat(n)
+        return CGRect(x: x, y: CGFloat(n) - yTop - h, width: w, height: h)
+    }
+
+    private static func font(_ names: [String], _ size: CGFloat) -> CTFont {
+        for name in names {
+            let f = CTFontCreateWithName(name as CFString, size, nil)
+            if (CTFontCopyPostScriptName(f) as String) == name { return f }
+        }
+        return CTFontCreateWithName("Helvetica" as CFString, size, nil)
+    }
+
+    /// Draws a line of text centred on `cx` with its baseline at `y` (CG coordinates).
+    private static func text(_ ctx: CGContext, _ s: String, font: CTFont, color: CGColor, cx: CGFloat, y: CGFloat,
+                             tracking: CGFloat = 0, fitWidth: CGFloat? = nil) {
+        var attrs: [CFString: Any] = [kCTFontAttributeName: font, kCTForegroundColorAttributeName: color]
+        if tracking != 0 { attrs[kCTKernAttributeName] = tracking }
+        let str = CFAttributedStringCreate(nil, s as CFString, attrs as CFDictionary)!
+        let line = CTLineCreateWithAttributedString(str)
+        let b = CTLineGetBoundsWithOptions(line, [])
+        ctx.saveGState()
+        var scale: CGFloat = 1
+        if let fw = fitWidth, b.width > fw { scale = fw / b.width }
+        ctx.translateBy(x: cx - b.width * scale / 2, y: y)
+        ctx.scaleBy(x: scale, y: 1)
+        ctx.textPosition = .zero
+        CTLineDraw(line, ctx)
+        ctx.restoreGState()
+    }
+
+    /// "UNITED / STATES": black capitals on an aged white placard with a thin gold border.
+    private static func drawPlacard(_ ctx: CGContext, _ r: CGRect) {
+        ctx.setFillColor(CGColor(srgbRed: 0.80, green: 0.78, blue: 0.72, alpha: 1))
+        ctx.fill(r)
+        // Dust and UV yellowing towards the bottom edge.
+        for k in 0..<60 {
+            let fx = CGFloat(Hash.unit(k, 1, 7)), fy = CGFloat(Hash.unit(k, 2, 7))
+            let s = 4 + 30 * CGFloat(Hash.unit(k, 3, 7))
+            ctx.setFillColor(CGColor(srgbRed: 0.62, green: 0.58, blue: 0.50, alpha: 0.10))
+            ctx.fillEllipse(in: CGRect(x: r.minX + fx * r.width - s / 2, y: r.minY + fy * r.height * 0.6 - s / 2, width: s * 2, height: s))
+        }
+        let inset = r.insetBy(dx: r.width * 0.035, dy: r.height * 0.07)
+        ctx.setStrokeColor(CGColor(srgbRed: 0.70, green: 0.55, blue: 0.22, alpha: 1))
+        ctx.setLineWidth(r.height * 0.022)
+        ctx.stroke(inset)
+        let black = CGColor(srgbRed: 0.05, green: 0.05, blue: 0.05, alpha: 1)
+        let f = font(["Helvetica-Bold", "Arial-BoldMT"], r.height * 0.36)
+        text(ctx, "UNITED", font: f, color: black, cx: r.midX, y: r.minY + r.height * 0.55, tracking: r.height * 0.02,
+             fitWidth: inset.width * 0.9)
+        text(ctx, "STATES", font: f, color: black, cx: r.midX, y: r.minY + r.height * 0.15, tracking: r.height * 0.02,
+             fitWidth: inset.width * 0.9)
+    }
+
+    /// The flag decal, faded by 57 years of unfiltered sunlight.
+    private static func drawFlag(_ ctx: CGContext, _ r: CGRect) {
+        let red = CGColor(srgbRed: 0.70, green: 0.48, blue: 0.44, alpha: 1)
+        let white = CGColor(srgbRed: 0.78, green: 0.76, blue: 0.70, alpha: 1)
+        let blue = CGColor(srgbRed: 0.42, green: 0.44, blue: 0.52, alpha: 1)
+        ctx.setFillColor(white)
+        ctx.fill(r)
+        let sh = r.height / 13
+        for k in 0..<13 where k % 2 == 0 {
+            ctx.setFillColor(red)
+            ctx.fill(CGRect(x: r.minX, y: r.maxY - CGFloat(k + 1) * sh, width: r.width, height: sh))
+        }
+        let canton = CGRect(x: r.minX, y: r.maxY - 7 * sh, width: r.width * 0.4, height: 7 * sh)
+        ctx.setFillColor(blue)
+        ctx.fill(canton)
+        ctx.setFillColor(white)
+        for row in 0..<9 {
+            let count = row % 2 == 0 ? 6 : 5
+            for col in 0..<count {
+                let fx = (CGFloat(col) + (row % 2 == 0 ? 0.5 : 1.0)) / 6
+                let fy = (CGFloat(row) + 0.5) / 9
+                let s = canton.height * 0.055
+                ctx.fillEllipse(in: CGRect(x: canton.minX + fx * canton.width - s, y: canton.maxY - fy * canton.height - s,
+                                           width: 2 * s, height: 2 * s))
+            }
+        }
+        // Thin dark edge where the decal lifts.
+        ctx.setStrokeColor(CGColor(srgbRed: 0.25, green: 0.24, blue: 0.22, alpha: 1))
+        ctx.setLineWidth(2)
+        ctx.stroke(r.insetBy(dx: 1, dy: 1))
+    }
+
+    /// The plaque's engraving as white on black: border, text, signatures and names.
+    private static func drawPlaqueEngraving(_ ctx: CGContext, width w: CGFloat, height h: CGFloat) {
+        ctx.setFillColor(gray: 0, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        let white = CGColor(gray: 1, alpha: 1)
+        ctx.setStrokeColor(white)
+        // Border line, a little inside the edge.
+        ctx.setLineWidth(2)
+        ctx.stroke(CGRect(x: 0, y: 0, width: w, height: h).insetBy(dx: w * 0.035, dy: h * 0.03))
+        // Hemisphere outlines (the land is added per pixel).
+        let rr = w * 0.19
+        for cx in [w * 0.30, w * 0.70] {
+            ctx.setLineWidth(2)
+            ctx.strokeEllipse(in: CGRect(x: cx - rr, y: h * 0.80 - rr, width: 2 * rr, height: 2 * rr))
+        }
+        let f = font(["Futura-Medium", "Helvetica"], h * 0.034)
+        let lines = ["HERE MEN FROM THE PLANET EARTH", "FIRST SET FOOT UPON THE MOON", "JULY 1969, A.D.",
+                     "WE CAME IN PEACE FOR ALL MANKIND"]
+        for (k, s) in lines.enumerated() {
+            let y = h * (0.555 - 0.052 * CGFloat(k)) - (k == 3 ? h * 0.012 : 0)
+            text(ctx, s, font: f, color: white, cx: w / 2, y: y, tracking: 0.6, fitWidth: w * 0.84)
+        }
+        // Signatures: three astronauts in a row, the President centred below.
+        let small = font(["Futura-Medium", "Helvetica"], h * 0.0145)
+        let sigs: [(CGFloat, CGFloat, String, String, Int)] = [
+            (0.21, 0.27, "NEIL A. ARMSTRONG", "ASTRONAUT", 1),
+            (0.50, 0.29, "MICHAEL COLLINS", "ASTRONAUT", 2),
+            (0.79, 0.27, "EDWIN E. ALDRIN, JR.", "ASTRONAUT", 3),
+            (0.50, 0.12, "RICHARD NIXON", "PRESIDENT, UNITED STATES OF AMERICA", 4),
+        ]
+        for (fx, fy, name, title, seed) in sigs {
+            let cx = w * fx, base = h * fy
+            signature(ctx, cx: cx, y: base + h * 0.035, width: w * (seed == 4 ? 0.3 : 0.22), height: h * 0.045, seed: seed)
+            text(ctx, name, font: small, color: white, cx: cx, y: base, fitWidth: w * 0.28)
+            text(ctx, title, font: small, color: white, cx: cx, y: base - h * 0.02, fitWidth: w * 0.42)
+        }
+    }
+
+    /// A handwritten-looking stroke: a run of loops and slants with a flourish.
+    private static func signature(_ ctx: CGContext, cx: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, seed: Int) {
+        var rng = ContentRNG(seed: UInt64(seed) &* 7919)
+        let path = CGMutablePath()
+        var x = cx - width / 2
+        path.move(to: CGPoint(x: x, y: y + height * 0.2))
+        let steps = 9 + rng.int(5)
+        for k in 0..<steps {
+            let dx = width / CGFloat(steps)
+            let up = height * CGFloat(rng.range(0.3, 1.0)) * (k == 0 ? 1.4 : 1)
+            let down = -height * CGFloat(rng.range(0.0, 0.35))
+            path.addCurve(to: CGPoint(x: x + dx, y: y + down),
+                          control1: CGPoint(x: x + dx * CGFloat(rng.range(-0.4, 0.6)), y: y + up),
+                          control2: CGPoint(x: x + dx * CGFloat(rng.range(0.4, 1.4)), y: y + up * 0.6))
+            x += dx
+        }
+        // Underline flourish.
+        path.addCurve(to: CGPoint(x: cx - width * 0.45, y: y - height * 0.15),
+                      control1: CGPoint(x: x + width * 0.1, y: y - height * 0.4),
+                      control2: CGPoint(x: cx, y: y - height * 0.05))
+        ctx.setStrokeColor(CGColor(gray: 1, alpha: 1))
+        ctx.setLineWidth(1.6)
+        ctx.setLineCap(.round)
+        ctx.addPath(path)
+        ctx.strokePath()
+    }
+
+    /// Two hemispheres: land masses as engraved outlines plus a light hatch, from noise
+    /// shaped loosely like the Americas (west) and Europe–Africa–Asia (east).
+    private static func addHemispheres(_ mask: inout [Float], width w: Int, height h: Int) {
+        let rr = Float(w) * 0.19
+        let centres = [SIMD2(Float(w) * 0.30, Float(h) * 0.20), SIMD2(Float(w) * 0.70, Float(h) * 0.20)]  // memory rows: top = 0
+        func land(_ q: SIMD2<Float>, _ east: Bool) -> Float {
+            // q in [-1, 1]² inside the disc (y down).
+            var v = Noise.fbm(q.x * 2.2 + (east ? 9 : 1), q.y * 2.2, octaves: 4, seed: east ? 202 : 201)
+            if east {
+                // Africa below the middle, Eurasia across the top right.
+                v += 0.55 * exp(-pow((q.x + 0.05) / 0.35, 2) - pow((q.y - 0.2) / 0.45, 2))
+                v += 0.45 * exp(-pow((q.x - 0.3) / 0.6, 2) - pow((q.y + 0.5) / 0.3, 2))
+            } else {
+                // North America top left, South America lower right.
+                v += 0.55 * exp(-pow((q.x + 0.25) / 0.45, 2) - pow((q.y + 0.4) / 0.35, 2))
+                v += 0.5 * exp(-pow((q.x - 0.15) / 0.22, 2) - pow((q.y - 0.4) / 0.4, 2))
+            }
+            return v
+        }
+        for (k, c) in centres.enumerated() {
+            let x0 = max(0, Int(c.x - rr)), x1 = min(w - 1, Int(c.x + rr))
+            let y0 = max(0, Int(c.y - rr)), y1 = min(h - 1, Int(c.y + rr))
+            for y in y0...y1 {
+                for x in x0...x1 {
+                    let q = (SIMD2(Float(x), Float(y)) - c) / rr
+                    let r2 = simd_length_squared(q)
+                    guard r2 < 0.94 else { continue }
+                    let v = land(q, k == 1)
+                    let e: Float = 0.42
+                    let dvx = land(q + SIMD2(1 / rr, 0), k == 1) - v
+                    let edge = abs(v - e) / max(abs(dvx) * rr, 0.02)
+                    var m: Float = edge < 1.1 ? 1 - edge / 1.1 : 0
+                    // Land lightly engraved (frosted), faint parallels and meridians.
+                    if v > e { m = max(m, 0.3) }
+                    let lat = abs(q.y * 6 - (q.y * 6).rounded())
+                    let lon = abs(q.x / sqrt(max(0.02, 1 - q.y * q.y)) * 6 - (q.x / sqrt(max(0.02, 1 - q.y * q.y)) * 6).rounded())
+                    if lat < 0.04 || lon < 0.04 { m = max(m, 0.25) }
+                    mask[y * w + x] = max(mask[y * w + x], m)
+                }
+            }
+        }
+    }
+}
