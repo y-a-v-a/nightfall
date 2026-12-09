@@ -458,16 +458,18 @@ final class TerrainTests: XCTestCase {
     func testVisorGround() {
         let groups = TerrainBuilder.visorGround(terrain: terrain)
         var deviations: [Float] = []
-        var triangles = 0
+        var triangles = 0, farthest: Float = 0
         for g in groups {
             XCTAssertTrue(g.near.indices.isEmpty)
             triangles += g.mid.indices.count / 3
             for v in g.mid.vertices {
                 let p = SIMD2(v.position.x, v.position.z)
-                XCTAssertLessThan(simd_distance(p, VisitorLayout.companion), 16, "only round the companion")
+                farthest = max(farthest, simd_distance(p, VisitorLayout.companion))
                 deviations.append(v.position.y - terrain.sample(p, footprint: 0.01).height)
             }
         }
+        // 12 m, plus the tiles that reach in (32 cells of up to ~20 cm, 4x coarser in debug builds).
+        XCTAssertLessThan(farthest, 12 + 32 * 0.21 * TerrainDetail.meshScale * 1.42, "only round the companion")
         XCTAssertGreaterThan(triangles, 10_000)
         XCTAssertLessThan(triangles, 400_000, "ray-tracing budget")
         deviations.sort()
