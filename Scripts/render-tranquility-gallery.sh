@@ -33,7 +33,7 @@ render() {   # render <file> <camera> [flags...] [-- env assignments...]
 film=(--preset film)
 
 for camera in hero overview earth earthrise lander.hero lander.ladder lander.plaque lander.pad \
-              easep lrrr flag tv jettison visitor-companion visitor-visor \
+              easep lrrr flag flag.close tv jettison visitor-companion visitor-visor visitor-shadow \
               ground.bootprint ground.upsun ground.littlewest ground.lroc; do
     render "$camera.png" "$camera" "${film[@]}"
 done

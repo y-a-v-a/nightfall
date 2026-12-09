@@ -40,6 +40,7 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 | ![easep](easep.png) | The seismometer, the retroreflector beyond it, and Eagle | `easep` |
 | ![lrrr](lrrr.png) | The laser retroreflector, still in use | `lrrr` |
 | ![flag](flag.png) | The flag, blown over at lift-off and bleached by the sun | `flag` |
+| ![flag.close](flag.close.png) | The cloth close up: the stripes are a ghost of themselves | `flag.close` |
 | ![tv](tv.png) | The TV camera on its stand, at the end of the cable | `tv` |
 | ![jettison](jettison.png) | What was thrown out of the hatch before lift-off: the backpacks, the overshoes, the armrests | `jettison` |
 | ![ground.bootprint](ground.bootprint.png) | One bootprint (after AS11-40-5878) | `ground.bootprint` |
@@ -55,6 +56,7 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 |---|---|---|
 | ![visitor-companion](visitor-companion.png) | Our companion by the marker stake | `visitor-companion` |
 | ![visitor-visor](visitor-visor.png) | The site in the visor | `visitor-visor` |
+| ![visitor-shadow](visitor-shadow.png) | Our own shadow, looking down-sun, with the bright halo round its head | `visitor-shadow` |
 
 ## Night
 
