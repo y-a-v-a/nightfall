@@ -1,0 +1,255 @@
+import DemoKit
+import Nightfall
+import simd
+@testable import Tranquility
+import XCTest
+
+/// The things the crew left: positions against the reference (docs/reference/
+/// apollo-11-tranquility-base.md, section 8), shapes that carry numbers (LRRR tilt and
+/// cubes, PSEP panel span, cable length), resting on the ground, clear of the lander,
+/// within budget and deterministic.
+final class SurfaceItemsTests: XCTestCase {
+    private static let built: (Scene, [ItemCluster]) = assemble(seed: TranquilityConfig().seed)
+
+    private static func assemble(seed: UInt64) -> (Scene, [ItemCluster]) {
+        let scene = Scene()
+        var config = TranquilityConfig()
+        config.seed = seed
+        let clusters = SurfaceItems.assemble(scene: scene, config: config, terrain: .shared, rng: ContentRNG(seed: seed).fork("items"))
+        return (scene, clusters)
+    }
+
+    private var scene: Scene { Self.built.0 }
+    private var pieces: [ItemPiece] { Self.built.1.flatMap(\.pieces) }
+    private let terrain = LunarTerrain.shared
+
+    private func piece(_ name: String, file: StaticString = #filePath, line: UInt = #line) throws -> ItemPiece {
+        try XCTUnwrap(pieces.first { $0.name == name }, "no piece \(name)", file: file, line: line)
+    }
+
+    private func material(_ name: String) throws -> MaterialID {
+        MaterialID(try XCTUnwrap(scene.materials.firstIndex { $0.name == name }, "no material \(name)"))
+    }
+
+    private func vertices(_ p: ItemPiece, _ m: MaterialID? = nil) -> [SIMD3<Float>] {
+        p.batch.parts.filter { m == nil || $0.key == m! }.flatMap { $0.value.vertices.map(\.position) }
+    }
+
+    private func horizontalCentre(_ v: [SIMD3<Float>]) -> SIMD2<Float> {
+        var lo = SIMD2<Float>(repeating: .infinity), hi = SIMD2<Float>(repeating: -.infinity)
+        for p in v { lo = simd_min(lo, SIMD2(p.x, p.z)); hi = simd_max(hi, SIMD2(p.x, p.z)) }
+        return (lo + hi) / 2
+    }
+
+    // MARK: Positions
+
+    func testLayoutMatchesReferenceTable() {
+        XCTAssertEqual(simd_distance(ItemLayout.psep, SIMD2(-0.2, 28.5)), 0, accuracy: 1e-5)
+        XCTAssertEqual(simd_distance(ItemLayout.lrrr, SIMD2(-1.8, 21.5)), 0, accuracy: 1e-5)
+        XCTAssertEqual(simd_distance(ItemLayout.tv, SIMD2(-15.6, -19.0)), 0, accuracy: 1e-5)
+        XCTAssertEqual(simd_distance(ItemLayout.flagBase, SIMD2(-8.3, -6.8)), 0, accuracy: 1e-5)
+        XCTAssertEqual(simd_distance(ItemLayout.swc, SIMD2(-3.9, -7.1)), 0, accuracy: 1e-5)
+        XCTAssertEqual(simd_distance(ItemLayout.lrrrCover, SIMD2(1.15, 23.05)), 0, accuracy: 1e-5)
+        XCTAssertEqual(simd_distance(ItemLayout.lrrrFitting, SIMD2(-1.15, 21.8)), 0, accuracy: 1e-5)
+        // The TV is 24.5 m from the lander on bearing ~321°, the flag 10.7 m on ~310°.
+        XCTAssertEqual(simd_length(ItemLayout.tv), 24.5, accuracy: 0.2)
+        XCTAssertEqual(simd_length(ItemLayout.flagBase), 10.7, accuracy: 0.2)
+    }
+
+    func testGeometrySitsAtTheLayoutPositions() throws {
+        let psep = horizontalCentre(vertices(try piece("psep")))
+        XCTAssertLessThan(simd_distance(psep, ItemLayout.psep), 0.15, "PSEP at \(psep)")
+        let lrrr = horizontalCentre(vertices(try piece("lrrr")))
+        XCTAssertLessThan(simd_distance(lrrr, ItemLayout.lrrr), 0.1, "LRRR at \(lrrr)")
+        // The tripod's feet surround the TV position; the camera body is over it.
+        let tv = horizontalCentre(vertices(try piece("tv")).filter { $0.y - terrain.height(x: $0.x, z: $0.z) < 0.05 })
+        XCTAssertLessThan(simd_distance(tv, ItemLayout.tv), 0.15, "tripod centred at \(tv)")
+        // The flag staff's point lies at its hole; the SWC staff stands on its spot.
+        let flag = vertices(try piece("flag"))
+        let nearest = flag.map { simd_distance(SIMD2($0.x, $0.z), ItemLayout.flagBase) }.min() ?? .infinity
+        XCTAssertLessThan(nearest, 0.08)
+        let swc = vertices(try piece("swc")).filter { $0.y < terrain.height(x: $0.x, z: $0.z) + 0.5 }
+        XCTAssertLessThan(simd_distance(horizontalCentre(swc), ItemLayout.swc), 0.03)
+        // The SWC stands ~1.5 m tall.
+        let swcTop = vertices(try piece("swc")).map(\.y).max()! - terrain.height(x: ItemLayout.swc.x, z: ItemLayout.swc.y)
+        XCTAssertEqual(swcTop, 1.5, accuracy: 0.06)
+    }
+
+    func testFlagLiesOnTheGround() throws {
+        let flag = try piece("flag")
+        let c = IG.clearance(flag.batch, terrain)
+        XCTAssertLessThan(c.max, 0.09, "the fallen flag stands no higher than its folds")
+        // The staff reaches 2.35 m to the north-west of its hole (crossbar and cloth lie beside it).
+        let P = ItemLayout.bearingVector(ItemLayout.flagFallBearing)
+        let far = vertices(flag).map { simd_dot(SIMD2($0.x, $0.z) - ItemLayout.flagBase, P) }.max()!
+        XCTAssertEqual(far, 2.4, accuracy: 0.08)
+    }
+
+    // MARK: Shapes that carry numbers
+
+    func testLRRRTiltAndCubeCount() throws {
+        let lrrr = try piece("lrrr")
+        let cubeMat = try material("items.cornercube")
+        let g = try XCTUnwrap(lrrr.batch.parts[cubeMat])
+        // 100 corner cubes, 24 facets each.
+        XCTAssertEqual(g.indices.count / 3, ItemLayout.lrrrCubeGrid * ItemLayout.lrrrCubeGrid * 24)
+        XCTAssertEqual(ItemLayout.lrrrCubeGrid, 10)
+        // The three cube faces' normals sum along the cube axis, which is the array normal.
+        var sum = SIMD3<Float>.zero
+        for i in stride(from: 0, to: g.indices.count, by: 3) {
+            let a = g.vertices[Int(g.indices[i])].position, b = g.vertices[Int(g.indices[i + 1])].position, c = g.vertices[Int(g.indices[i + 2])].position
+            sum += simd_normalize(simd_cross(b - a, c - a))
+        }
+        let n = simd_normalize(sum)
+        let tilt = acos(n.y) * 180 / .pi
+        XCTAssertEqual(tilt, ItemLayout.lrrrTilt, accuracy: 1.0, "array tilt")
+        XCTAssertEqual(ItemLayout.lrrrTilt, 23.5, accuracy: 0.01)
+        XCTAssertLessThan(n.x, -0.3, "the face looks west")
+        XCTAssertLessThan(abs(n.z), 0.05, "aligned east–west")
+    }
+
+    func testPSEPPanelSpan() throws {
+        let psep = try piece("psep")
+        let cells = vertices(psep, try material("items.solarcell")).filter {
+            abs($0.x - ItemLayout.psep.x) > 0.5   // the wings, not the dust detector's cells
+        }
+        let xs = cells.map(\.x), zs = cells.map(\.z)
+        let span = xs.max()! - xs.min()!
+        // Top edges 60 in apart, tilted outwards: the bottom edges 1.75 m (NASM, 20°) to 1.85 m
+        // (photogrammetry, 30°) apart.
+        let tilt = ItemLayout.psepPanelTilt * .pi / 180
+        XCTAssertEqual(span, ItemLayout.psepPanelTopSeparation + 2 * ItemLayout.psepPanelWidth * sin(tilt), accuracy: 0.03)
+        XCTAssertGreaterThanOrEqual(span, 1.74)
+        XCTAssertLessThanOrEqual(span, 1.87, "outer edges of the two wings, E–W")
+        XCTAssertEqual(zs.max()! - zs.min()!, 1.86, accuracy: 0.06, "wing length N–S")
+        // Bottom edges sit 2.5 in above the soil, the tops near 0.35 m.
+        let heights = cells.map { $0.y - terrain.height(x: $0.x, z: $0.z) }
+        XCTAssertEqual(heights.min()!, 0.064, accuracy: 0.04)
+        XCTAssertEqual(heights.max()!, 0.35, accuracy: 0.06)
+    }
+
+    func testCableLengthAndEnds() {
+        let path = TVBuilder.cablePath(terrain)
+        XCTAssertEqual(TVBuilder.cableLength(terrain), ItemLayout.cableLength, accuracy: 0.4, "100 ft of cable")
+        let first = path.first!, last = path.last!
+        XCTAssertLessThan(simd_distance(SIMD2(first.x, first.z), ItemLayout.mesa), 0.05)
+        XCTAssertEqual(first.y - terrain.height(x: first.x, z: first.z), ItemLayout.cableMESAHeight, accuracy: 0.05)
+        XCTAssertLessThan(simd_distance(SIMD2(last.x, last.z), ItemLayout.tv), 0.3)
+        XCTAssertEqual(last.y - terrain.height(x: ItemLayout.tv.x, z: ItemLayout.tv.y), ItemLayout.tvHeight, accuracy: 0.08)
+        // Between the ends it lies on the soil, loops standing a few inches at most.
+        let lifts = ItemLayout.cableLift
+        XCTAssertGreaterThan(lifts.max()!, 0.05)
+        XCTAssertLessThan(lifts.max()!, 0.16)
+        // It passes north-east of the flag (the flag stays south-west of the route).
+        let guide = ItemLayout.cableGuide
+        let nearestToFlag = guide.min { simd_distance($0, ItemLayout.flagBase) < simd_distance($1, ItemLayout.flagBase) }!
+        XCTAssertGreaterThan(nearestToFlag.x, ItemLayout.flagBase.x, "the cable runs east of the flag")
+        XCTAssertGreaterThan(simd_distance(nearestToFlag, ItemLayout.flagBase), 1.0)
+    }
+
+    // MARK: On the ground, clear of the lander
+
+    func testEverythingRestsOnTheGround() {
+        for p in pieces where !p.floating {
+            let c = IG.clearance(p.batch, terrain)
+            XCTAssertLessThanOrEqual(c.min, 0.03, "\(p.name) floats \(c.min) m above the soil")
+            XCTAssertGreaterThanOrEqual(c.min, -0.10, "\(p.name) sinks \(-c.min) m into the soil")
+        }
+    }
+
+    func testNothingInsideTheLanderFootprint() {
+        for p in pieces where !p.touchesLander {
+            for v in vertices(p) {
+                let h = v.y - terrain.height(x: v.x, z: v.z)
+                if ItemLayout.insideLander(SIMD2(v.x, v.z), height: h) {
+                    XCTFail("\(p.name) reaches into the lander at (\(v.x), \(h), \(v.z))")
+                    break
+                }
+            }
+        }
+    }
+
+    func testFootprintsCoverTheObjectsAndDoNotOverlap() {
+        let f = ItemLayout.footprints
+        for i in f.indices {
+            for j in f.indices where j > i {
+                XCTAssertGreaterThan(simd_distance(f[i].centre, f[j].centre), f[i].radius + f[j].radius - 0.02,
+                                     "\(f[i].name) and \(f[j].name) overlap")
+            }
+        }
+        for fp in f {
+            let covered = pieces.filter { $0.name == fp.name || $0.name == fp.name + ".rcu" }
+            for p in covered {
+                for v in vertices(p) where v.y - terrain.height(x: v.x, z: v.z) < 0.3 {
+                    let d = simd_distance(SIMD2(v.x, v.z), fp.centre)
+                    if d > fp.radius + 0.05 { XCTFail("\(p.name) extends \(d) m from its footprint centre (radius \(fp.radius))"); break }
+                }
+            }
+        }
+    }
+
+    func testAllVerticesAreFinite() {
+        // A NaN normal or position crashes the shadow-geometry split in the renderer.
+        for p in pieces {
+            for (_, g) in p.batch.parts {
+                let bad = g.vertices.contains {
+                    !($0.position.x.isFinite && $0.position.y.isFinite && $0.position.z.isFinite &&
+                      $0.normal.x.isFinite && $0.normal.y.isFinite && $0.normal.z.isFinite)
+                }
+                XCTAssertFalse(bad, "non-finite vertex in \(p.name)")
+            }
+        }
+    }
+
+    func testCableKeepsClearOfTheObjects() {
+        for fp in ItemLayout.footprints where fp.name != "tv" {
+            let d = ItemLayout.cableRoute.map { simd_distance($0, fp.centre) }.min()!
+            XCTAssertGreaterThan(d, fp.radius + ItemLayout.cableRadius, "the cable runs through \(fp.name)")
+        }
+    }
+
+    func testFoilScraps() {
+        let scraps = ItemLayout.foilScraps(seed: TranquilityConfig().seed)
+        XCTAssertGreaterThanOrEqual(scraps.count, 30)
+        XCTAssertLessThanOrEqual(scraps.count, 60)
+        XCTAssertTrue(scraps.allSatisfy { $0.size >= 0.05 && $0.size <= 0.5 })
+        XCTAssertGreaterThanOrEqual(scraps.filter { simd_length($0.centre) > 30 }.count, 5)
+        XCTAssertLessThanOrEqual(scraps.map { simd_length($0.centre) }.max()!, 150)
+        let within = scraps.filter { simd_length($0.centre) >= 10 && simd_length($0.centre) <= 30 }
+        XCTAssertGreaterThanOrEqual(within.count, 20)
+        // More to the east and west (the ascent path) than north and south.
+        let ew = scraps.filter { abs($0.centre.x) > abs($0.centre.y) }.count
+        XCTAssertGreaterThan(ew, scraps.count - ew)
+    }
+
+    // MARK: Scene, budget, determinism
+
+    func testSceneValidatesWithinBudget() throws {
+        let scene = try TranquilityScene().makeScene()
+        try scene.validate()
+        let items = scene.instances.filter { $0.name.hasPrefix("items.") }
+        XCTAssertGreaterThanOrEqual(items.count, 4)
+        let draws = items.reduce(0) { $0 + scene.meshes[$1.mesh.index].submeshes.count }
+        XCTAssertLessThanOrEqual(draws, 70, "draw calls")
+        let tris = items.reduce(0) { $0 + scene.meshes[$1.mesh.index].triangleCount }
+        XCTAssertGreaterThan(tris, 100_000)
+        XCTAssertLessThan(tris, 1_100_000, "triangle budget")
+        for inst in items {
+            XCTAssertEqual(inst.flags, InstanceFlags.default, "static, shadowed, ray traced: \(inst.name)")
+        }
+        for name in ["easep", "psep", "lrrr", "lrrr-cubes", "flag", "tv-cable", "tv", "jettison", "plss", "foil"] {
+            XCTAssertNotNil(TranquilityCameras.all[name], "camera \(name)")
+        }
+    }
+
+    func testDeterministicForAFixedSeed() {
+        let a = Self.assemble(seed: 7).1.flatMap(\.pieces), b = Self.assemble(seed: 7).1.flatMap(\.pieces)
+        XCTAssertEqual(a.count, b.count)
+        for (pa, pb) in zip(a, b) {
+            XCTAssertEqual(pa.name, pb.name)
+            let sa = pa.batch.order.reduce(SIMD3<Float>.zero) { $0 + pa.batch.parts[$1]!.vertices.reduce(.zero) { $0 + $1.position } }
+            let sb = pb.batch.order.reduce(SIMD3<Float>.zero) { $0 + pb.batch.parts[$1]!.vertices.reduce(.zero) { $0 + $1.position } }
+            XCTAssertEqual(sa, sb, pa.name)
+        }
+    }
+}
