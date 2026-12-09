@@ -264,6 +264,51 @@ final class SurfaceItemsTests: XCTestCase {
         XCTAssertGreaterThan(ew, scraps.count - ew)
     }
 
+    // MARK: Fifty-seven years of dust
+
+    /// White cloth and paint are dull, and the dust on their upward faces is a grey-tan film, darker
+    /// and warmer than the sides; large flat faces get vertices for it first.
+    func testWhiteThingsAreDustyAndDull() throws {
+        let fabric = try material("items.fabric"), paint = try material("items.paint")
+        var up = SIMD3<Float>.zero, side = SIMD3<Float>.zero
+        var nUp: Float = 0, nSide: Float = 0
+        for p in pieces where p.name.hasPrefix("plss") || p.name.hasPrefix("bag") || p.name.hasPrefix("lrrr") {
+            for (m, g) in p.batch.parts where m == fabric || m == paint {
+                let base: Float = m == fabric ? 0.9 : 0.92      // the textures' means (ItemMaterials.weather)
+                for v in g.vertices where v.position.y - terrain.height(x: v.position.x, z: v.position.z) > 0.05 {
+                    let c = ItemWeather.unpack(v.color)
+                    let a = SIMD3(c.x, c.y, c.z) * base
+                    if v.normal.y > 0.85 { up += a; nUp += 1 } else if abs(v.normal.y) < 0.2 { side += a; nSide += 1 }
+                }
+            }
+        }
+        XCTAssertGreaterThan(nUp, 500)
+        XCTAssertGreaterThan(nSide, 500)
+        up /= nUp; side /= nSide
+        // Clean Beta cloth is ~0.75: nothing old is near that; the upward faces are dust-filmed.
+        XCTAssertLessThan(side.max(), 0.45, "sides: dulled white under some dust")
+        XCTAssertLessThan(up.y, 0.85 * side.y, "upward faces darker with dust")
+        XCTAssertGreaterThan(up.y, 0.15, "a film, not soil")
+        XCTAssertGreaterThan(up.x / up.z, side.x / side.z * 1.05, "the dust is warmer than the cloth")
+        // Refinement: a 0.6 m quad becomes vertices every few centimetres, crack-free (shared midpoints).
+        var quad = MeshGeometry()
+        for (x, z) in [(0, 0), (0.6, 0), (0.6, 0.6), (0, 0.6)] as [(Float, Float)] {
+            quad.vertices.append(Vertex(position: SIMD3(x, 0, z), normal: SIMD3(0, 1, 0), tangent: SIMD4(1, 0, 0, 1),
+                                        uv0: SIMD2(x, z), color: 0xFFFF_FFFF))
+        }
+        quad.indices = [0, 2, 1, 0, 3, 2]
+        let fine = ItemWeather.refined(quad, maxEdge: ItemWeather.filmVertexSpacing)
+        var longest: Float = 0
+        for t in stride(from: 0, to: fine.indices.count, by: 3) {
+            let a = fine.vertices[Int(fine.indices[t])].position, b = fine.vertices[Int(fine.indices[t + 1])].position,
+                c = fine.vertices[Int(fine.indices[t + 2])].position
+            longest = max(longest, simd_distance(a, b), simd_distance(b, c), simd_distance(c, a))
+            XCTAssertGreaterThan(simd_cross(b - a, c - a).y, 0, "winding kept")
+        }
+        XCTAssertLessThan(longest, 0.09)
+        XCTAssertEqual(fine.indices.count / 3, 2 * 4 * 4 * 4 * 4)
+    }
+
     // MARK: Scene, budget, determinism
 
     func testSceneValidatesWithinBudget() throws {

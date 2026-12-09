@@ -28,22 +28,25 @@ struct VisitorMaterials {
     /// The photographer stand-in (never drawn; shadow maps only).
     let shadowOnly: MaterialID
 
-    /// Lunar dust on the white fabric, as a multiplier at full coverage.
-    static let dustTint = SIMD3<Float>(0.15, 0.142, 0.13)
+    /// Lunar dust on the white fabric, as a multiplier at full coverage: the soil's grey-brown,
+    /// warmer than the cloth, so the dusty shins read as dust in the sun and not as shade.
+    static let dustTint = SIMD3<Float>(0.17, 0.15, 0.124)
 
     init(scene: Scene, config: TranquilityConfig, lampNits: Float, panelNits: Float) {
         let night = config.time == .night
 
-        var m = Material(name: "visitor.fabric", baseColor: SIMD3(0.80, 0.795, 0.77), roughness: 0.86)
+        // A new suit is clean but not snow: coated woven fabric ~0.68 (Beta cloth when new is
+        // ~0.75); under the low sun its lit side stays bright with the weave and folds holding.
+        var m = Material(name: "visitor.fabric", baseColor: SIMD3(0.705, 0.70, 0.68), roughness: 0.86)
         m.normalTexture = scene.add(Self.weaveNormal())
         m.baseColorTexture = scene.add(Self.weaveAlbedo())
         m.normalScale = 0.8
         fabric = scene.add(m)
 
-        m = Material(name: "visitor.hard", baseColor: SIMD3(0.76, 0.76, 0.745), roughness: 0.36)
+        m = Material(name: "visitor.hard", baseColor: SIMD3(0.67, 0.67, 0.655), roughness: 0.4)
         hard = scene.add(m)
 
-        m = Material(name: "visitor.case", baseColor: SIMD3(0.8, 0.8, 0.8), roughness: 0.62)
+        m = Material(name: "visitor.case", baseColor: SIMD3(0.6, 0.6, 0.59), roughness: 0.62)
         casePlastic = scene.add(m)
 
         m = Material(name: "visitor.metal", baseColor: SIMD3(0.86, 0.865, 0.87), metallic: 1, roughness: 0.3)
