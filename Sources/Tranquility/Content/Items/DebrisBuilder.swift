@@ -19,9 +19,9 @@ enum DebrisBuilder {
         var b = MeshBatch()
         // Bigger pieces fold more and stand a little prouder; thin films hug the ground.
         let folds = 4 + Int(s.size / 0.05) + rng.int(3)
-        let relief = min(0.03, s.size * rng.range(0.06, 0.11))
+        let relief = min(0.015, s.size * rng.range(0.035, 0.06))
         let res = s.size > 0.25 ? 26 : s.size > 0.12 ? 18 : 12
-        let top = IG.crumpledSheet(size: s.size, aspect: rng.range(0.45, 0.9), folds: folds, relief: relief, seed: rng.next(), res: res)
+        let top = IG.crumpledSheet(size: s.size, aspect: rng.range(0.45, 0.9), folds: folds, relief: relief, seed: rng.next(), res: res, edgeSink: min(0.004, s.size * 0.03))
         let under = IG.underside(top, thickness: 0.0005)
         let frame = IG.translation(terrain.point(x: s.centre.x, z: s.centre.y)) * IG.basis(heading: s.heading)
         // Each scrap's own tone: films vary in age and in how much dust settled on them.

@@ -10,7 +10,7 @@ enum TVBuilder {
 
     static func build(into cluster: inout ItemCluster, _ m: ItemMaterials, terrain: LunarTerrain, rng: ContentRNG) {
         cluster.add("tv", camera(m, terrain: terrain))
-        cluster.add("tv.cable", cableBatch(m, terrain: terrain))
+        cluster.add("tv.cable", cableBatch(m, terrain: terrain), weather: 0)
     }
 
     // MARK: Camera and tripod
@@ -44,22 +44,52 @@ enum TVBuilder {
         local.add(Shapes.cylinder(from: head + SIMD3(0, 0.05, 0), to: head + SIMD3(-0.2, 0.0, 0.04), radius: 0.006, segments: 8), m.aluminium)
         local.add(Shapes.cylinder(from: head + SIMD3(-0.2, 0.0, 0.04), to: head + SIMD3(-0.25, -0.01, 0.05), radius: 0.009, segments: 8), m.black)
 
-        // Body: 10.6 × 6.5 × 3.4 in, tilted 4° down at the lander.
+        // Body: 10.6 × 6.5 × 3.4 in, tilted 4° down at the lander. A two-piece aluminium shell
+        // painted light grey: the lid seam round the middle, screws along it, an access panel on
+        // each side, the name plate and the data plate with their stamped lines.
         var cam = MeshBatch()
         let L: Float = 0.269, Wd: Float = 0.165, Ht: Float = 0.086
-        var body = Soft.box(SIMD3(-L / 2, -Ht / 2, -Wd / 2), SIMD3(L / 2, Ht / 2, Wd / 2), radius: 0.012, arc: 3)
+        var body = Soft.box(SIMD3(-L / 2, -Ht / 2, -Wd / 2), SIMD3(L / 2, Ht / 2, Wd / 2), radius: 0.01, arc: 3, middle: 4)
         body = IG.tint(body, grey)
         cam.add(body, m.paint)
+        // Lid seam: a shallow dark groove all round, just above the middle.
+        cam.add(IG.tint(Shapes.box(SIMD3(-L / 2 - 0.0006, 0.008, -Wd / 2 - 0.0006), SIMD3(L / 2 + 0.0006, 0.0105, Wd / 2 + 0.0006)), grey * 0.55), m.paint)
+        // Screws along the seam and at the corners of the access panels.
+        for sz: Float in [-1, 1] {
+            for k in 0..<5 {
+                let x = -L / 2 + 0.025 + Float(k) * (L - 0.05) / 4
+                cam.add(Shapes.cylinder(from: SIMD3(x, 0.016, sz * Wd / 2), to: SIMD3(x, 0.016, sz * (Wd / 2 + 0.0015)), radius: 0.0022, segments: 6), m.brightMetal)
+            }
+            // Access panel: a raised plate with four screws.
+            let pc = SIMD3<Float>(-0.035, -0.014, sz * (Wd / 2 + 0.0008))
+            cam.add(IG.tint(Shapes.chamferedBox(size: SIMD3(0.11, 0.036, 0.0016), chamfer: 0.0006, center: pc), grey * 1.04), m.paint)
+            for (dx, dy) in [(Float(-0.05), Float(-0.013)), (0.05, -0.013), (-0.05, 0.013), (0.05, 0.013)] {
+                cam.add(Shapes.cylinder(from: pc + SIMD3(dx, dy, 0), to: pc + SIMD3(dx, dy, sz * 0.0016), radius: 0.0018, segments: 6), m.brightMetal)
+            }
+            // Plates: the name plate (black anodised, its raised lettering as bright lines) on
+            // one side, the data plate (aluminium, stamped black lines) on the other.
+            let plate = SIMD3<Float>(0.075, -0.004, sz * (Wd / 2 + 0.0007))
+            cam.add(Shapes.chamferedBox(size: SIMD3(0.06, 0.03, 0.0014), chamfer: 0.0005, center: plate), sz > 0 ? m.black : m.aluminium)
+            for (k, lw) in [Float(0.044), 0.03, 0.036].enumerated() {
+                let y = plate.y + 0.008 - Float(k) * 0.008
+                cam.add(Shapes.box(SIMD3(plate.x - 0.022, y - 0.0012, plate.z - 0.0002), SIMD3(plate.x - 0.022 + lw, y + 0.0012, plate.z + sz * 0.0011)),
+                        sz > 0 ? m.brightMetal : m.black)
+            }
+        }
+        // Top: the lid's four corner screws and a stencilled warning stripe.
+        for sx: Float in [-1, 1] { for sz: Float in [-1, 1] {
+            let p = SIMD3<Float>(sx * (L / 2 - 0.018), Ht / 2, sz * (Wd / 2 - 0.018))
+            cam.add(Shapes.cylinder(from: p, to: p + SIMD3(0, 0.0015, 0), radius: 0.0025, segments: 6), m.brightMetal)
+        } }
         // Mounting plate and the shoe on the head.
         cam.add(Shapes.box(SIMD3(-0.05, -Ht / 2 - 0.012, -0.03), SIMD3(0.05, -Ht / 2, 0.03)), m.aluminium)
-        // Carry handle along the top.
+        // Carry handle along the top, on two bolted feet.
         cam.add(Soft.tube([SIMD3(-0.09, Ht / 2, 0), SIMD3(-0.08, Ht / 2 + 0.05, 0), SIMD3(0.08, Ht / 2 + 0.05, 0), SIMD3(0.09, Ht / 2, 0)],
                           radius: 0.007, bend: 0.025, sides: 8), m.aluminium)
-        // Side panel seams and a data plate.
-        for sz: Float in [-1, 1] {
-            cam.add(IG.tint(Shapes.box(SIMD3(-0.09, -0.025, sz * Wd / 2 - 0.0005), SIMD3(0.02, 0.022, sz * Wd / 2 + sz * 0.0015)), SIMD3(0.5, 0.49, 0.47)), m.paint)
-            cam.add(Shapes.box(SIMD3(0.05, -0.03, sz * Wd / 2 - 0.0005), SIMD3(0.1, 0.03, sz * Wd / 2 + sz * 0.001)), m.black)
+        for sx: Float in [-1, 1] {
+            cam.add(Shapes.chamferedBox(size: SIMD3(0.024, 0.006, 0.02), chamfer: 0.0015, center: SIMD3(sx * 0.09, Ht / 2 + 0.003, 0)), m.aluminium)
         }
+
         // Lens: the day lens, a black barrel with a ribbed focus ring, front element and a hood.
         let lf = SIMD3<Float>(L / 2, 0.0, 0.0)
         let lensProfile: [SIMD2<Float>] = [SIMD2(0, 0), SIMD2(0.034, 0), SIMD2(0.034, 0.012), SIMD2(0.03, 0.014), SIMD2(0.03, 0.03),
@@ -148,7 +178,37 @@ enum TVBuilder {
     static func cableBatch(_ m: ItemMaterials, terrain: LunarTerrain) -> MeshBatch {
         var b = MeshBatch()
         let path = cablePath(terrain)
-        b.add(Soft.tube(path, radius: ItemLayout.cableRadius, sides: 6), m.cable)
+        let r = ItemLayout.cableRadius
+        var tube = IG.scaleUV(Soft.tube(path, radius: r, sides: 8), 1 / ItemTextures.cableUVScale)
+        // The jacket was grey-white; it picked up dust wherever it touched the ground. Along its
+        // underside and where it lies in the soil it is dust-grey, the top carries a thinner
+        // film, and stretches that were dragged (the scratch band) are dirtier all round.
+        // The hanging ends at the MESA and the camera stayed cleaner.
+        let clean = SIMD3<Float>(0.54, 0.53, 0.515)
+        let dust = ItemWeather.dustAlbedo / (SIMD3(0.6, 0.59, 0.57) * 0.9)
+        var arc: Float = 0
+        let ring = 9   // sides + 1 vertices per path point
+        for i in path.indices {
+            if i > 0 { arc += simd_distance(path[i], path[i - 1]) }
+            let hp = path[i].y - r - TVCable.restingGround(SIMD2(path[i].x, path[i].z), terrain)
+            let drag = (max(0, Noise.perlin(arc * 1.3, 2.3, seed: 931)) * 0.8 + max(0, Noise.perlin(arc * 4.7, 5.9, seed: 932)) * 0.35)
+                * (1 - ItemWeather.smooth(0.04, 0.2, hp))
+            for s in 0..<ring {
+                let vi = i * ring + s
+                let v = tube.vertices[vi]
+                let h = v.position.y - TVCable.restingGround(SIMD2(v.position.x, v.position.z), terrain)
+                // Underside and soil contact: full dust within a few millimetres of the soil.
+                let contact = 1 - ItemWeather.smooth(0.0, 0.009, h)
+                let under = max(0, -v.normal.y)
+                let film = 0.45 + 0.22 * Noise.perlin(v.position.x * 23, v.position.z * 23, seed: 933)
+                let d = min(0.92, max(film + drag, max(contact * 0.9, under * 0.7 * (1 - ItemWeather.smooth(0.01, 0.06, h)))))
+                tube.vertices[vi].color = ColorMath.packRGBA8(SIMD4(simd_mix(clean, simd_min(dust, SIMD3(repeating: 1)), SIMD3(repeating: d)), 1))
+            }
+        }
+        for vi in (path.count * ring)..<tube.vertices.count {
+            tube.vertices[vi].color = ColorMath.packRGBA8(SIMD4(simd_mix(clean, simd_min(dust, SIMD3(repeating: 1)), SIMD3(repeating: 0.4)), 1))
+        }
+        b.add(tube, m.cable)
         // Plug shell at the MESA end.
         let p0 = path[0], p1 = path[min(3, path.count - 1)]
         b.add(Shapes.cylinder(from: p0 + simd_normalize(p0 - p1) * 0.03, to: p0, radius: 0.011, segments: 10), m.black)

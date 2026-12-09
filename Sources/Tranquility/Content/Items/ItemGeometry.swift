@@ -13,6 +13,8 @@ struct ItemPiece {
     var touchesLander = false
     /// Exempt from the on-the-ground check (nothing at present; kept for clarity).
     var floating = false
+    /// Scales `ItemWeather`'s dust on this piece (0 for pieces that lay their own dust in).
+    var weather: Float = 1
 }
 
 /// A group of objects drawn as one mesh (one draw per material).
@@ -22,8 +24,8 @@ struct ItemCluster {
 
     init(name: String) { self.name = name }
 
-    mutating func add(_ name: String, _ batch: MeshBatch, touchesLander: Bool = false) {
-        pieces.append(ItemPiece(name: name, batch: batch, touchesLander: touchesLander))
+    mutating func add(_ name: String, _ batch: MeshBatch, touchesLander: Bool = false, weather: Float = 1) {
+        pieces.append(ItemPiece(name: name, batch: batch, touchesLander: touchesLander, weather: weather))
     }
 
     var merged: MeshBatch {
@@ -116,7 +118,8 @@ enum IG {
 
     /// A flat strap (webbing) swept along a 3D path: `width` across, `thickness` through,
     /// lying flat relative to `up` where it can. Smooth normals; uvs in metres.
-    static func strap(_ path: [SIMD3<Float>], width: Float, thickness: Float, up: SIMD3<Float> = SIMD3(0, 1, 0)) -> MeshGeometry {
+    /// `roll` (radians per path point, optional) turns the strap about its length.
+    static func strap(_ path: [SIMD3<Float>], width: Float, thickness: Float, up: SIMD3<Float> = SIMD3(0, 1, 0), roll: [Float]? = nil) -> MeshGeometry {
         var g = MeshGeometry()
         guard path.count >= 2 else { return g }
         var length: Float = 0
@@ -129,7 +132,11 @@ enum IG {
             side = simd_length_squared(side) > 1e-6 ? simd_normalize(side) : lastSide
             if simd_dot(side, lastSide) < 0 && i > 0 { side = -side }
             lastSide = side
-            let n = simd_cross(t, side)
+            var n = simd_cross(t, side)
+            if let roll, i < roll.count {
+                let c = cos(roll[i]), s = sin(roll[i])
+                (side, n) = (side * c + n * s, n * c - side * s)
+            }
             let hw = width / 2, ht = thickness / 2
             // Four corners: +n side then −n side; each with its face normal.
             let corners: [(SIMD3<Float>, SIMD3<Float>, Float)] = [
@@ -151,6 +158,46 @@ enum IG {
                 if simd_dot(fn, g.vertices[Int(v0)].normal) >= 0 { g.indices += [v0, v1, v2, v0, v2, v3] } else { g.indices += [v0, v2, v1, v0, v3, v2] }
             }
         }
+        return g
+    }
+
+    /// A closed tube through dense points (no corner rounding, so no extra rings).
+    static func ring(_ path: [SIMD3<Float>], radius: Float, sides: Int = 6) -> MeshGeometry {
+        guard path.count >= 3 else { return MeshGeometry() }
+        return Soft.tube(path + [path[0]], radius: radius, sides: sides, caps: false)
+    }
+
+    /// A convoluted hose: a round tube along `path` whose radius ripples by `depth` (a fraction
+    /// of `radius`) once every `pitch` metres. The path is resampled so every rib is drawn.
+    static func ribbedTube(_ path: [SIMD3<Float>], radius: Float, pitch: Float, depth: Float, sides: Int) -> MeshGeometry {
+        guard path.count >= 2 else { return MeshGeometry() }
+        let step = pitch / 3
+        var pts: [SIMD3<Float>] = [path[0]]
+        var carry: Float = 0
+        for i in 1..<path.count {
+            let a = path[i - 1], b = path[i]
+            let l = simd_distance(a, b)
+            guard l > 1e-6 else { continue }
+            var s = step - carry
+            while s < l {
+                pts.append(a + (b - a) * (s / l))
+                s += step
+            }
+            carry = l - (s - step)
+        }
+        if simd_distance(pts.last!, path.last!) > step * 0.3 { pts.append(path.last!) }
+        var g = Soft.tube(pts, radius: radius, sides: sides, caps: false)
+        // Soft.tube lays `sides + 1` vertices per path point, in order.
+        var length: Float = 0
+        for i in pts.indices {
+            if i > 0 { length += simd_distance(pts[i], pts[i - 1]) }
+            let k = 1 + depth * sin(2 * .pi * length / pitch)
+            for s in 0...sides {
+                let vi = i * (sides + 1) + s
+                g.vertices[vi].position = pts[i] + (g.vertices[vi].position - pts[i]) * k
+            }
+        }
+        recomputeNormals(&g)
         return g
     }
 
@@ -281,7 +328,9 @@ enum IG {
     /// A crumpled sheet roughly `size` across in local XZ, relief in +Y (y ≥ 0), with torn
     /// edges. Built by folding a flat grid along random lines, wrinkling it and squashing it
     /// flat as it would land. Returns the top surface; `underside` makes the matching back face.
-    static func crumpledSheet(size: Float, aspect: Float, folds: Int, relief: Float, seed: UInt64, res: Int = 14, faceted: Bool = true) -> MeshGeometry {
+    /// `edgeSink` presses the torn outline that far into the soil (foil that has lain for decades).
+    static func crumpledSheet(size: Float, aspect: Float, folds: Int, relief: Float, seed: UInt64, res: Int = 14, faceted: Bool = true,
+                              edgeSink: Float = 0) -> MeshGeometry {
         var rng = ContentRNG(seed: seed)
         let w = size, d = size * aspect
         var g = MeshGeometry()
@@ -345,7 +394,16 @@ enum IG {
         }
         // Rest it on the soil: the lowest point touches, nothing below.
         let lo = heights.min() ?? 0
-        for i in g.vertices.indices { g.vertices[i].position.y = heights[i] - lo }
+        for i in g.vertices.indices {
+            g.vertices[i].position.y = heights[i] - lo
+            if edgeSink > 0 {
+                let gu = Float(i % (res + 1)) / Float(res) - 0.5, gv = Float(i / (res + 1)) / Float(res) - 0.5
+                let ge = max(abs(gu), abs(gv)) * 2
+                let t = min(max((ge - 0.7) / 0.3, 0), 1)
+                let wob = 0.6 + 0.4 * Noise.perlin(gu * 9, gv * 9, seed: s1 &+ 11)
+                g.vertices[i].position.y -= edgeSink * t * t * (3 - 2 * t) * wob
+            }
+        }
         recomputeNormals(&g)
         Shapes.fixWindingUp(&g)
         return faceted ? facet(g) : g

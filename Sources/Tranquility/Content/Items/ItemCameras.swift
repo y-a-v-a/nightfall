@@ -11,7 +11,7 @@ enum ItemCameras {
     /// A camera `height` above the ground at `eye`, aimed at `target` (x, z) `targetHeight`
     /// above the ground there.
     static func look(from eye: SIMD2<Float>, height: Float, at target: SIMD2<Float>, targetHeight: Float = 0,
-                     focal: Float = 35, aperture: Float = 8) -> Camera {
+                     focal: Float = 35, aperture: Float = 8, shutter: Float = 1.0 / 250) -> Camera {
         let t = LunarTerrain.shared
         let e = t.point(x: eye.x, z: eye.y) + SIMD3(0, height, 0)
         let g = t.point(x: target.x, z: target.y) + SIMD3(0, targetHeight, 0)
@@ -19,7 +19,7 @@ enum ItemCameras {
         let bearing = atan2(d.x, -d.z) * 180 / .pi
         let pitch = atan2(d.y, simd_length(SIMD2(d.x, d.z))) * 180 / .pi
         return C.aimed(x: eye.x, z: eye.y, height: height, bearing: bearing, pitch: pitch, focal: focal,
-                       aperture: aperture, focus: simd_length(d))
+                       aperture: aperture, shutter: shutter, focus: simd_length(d))
     }
 
     static var all: [String: Camera] {
@@ -51,9 +51,16 @@ enum ItemCameras {
         cams["jettison"] = look(from: SIMD2(-11.2, 2.8), height: 1.6, at: SIMD2(-5.8, 1.2), targetHeight: 0.1, focal: 30)
         // One PLSS close up.
         let plss = L.item("plss.2").position
-        cams["plss"] = look(from: plss + SIMD2(-0.9, 1.25), height: 0.95, at: plss, targetHeight: 0.12, focal: 40)
+        cams["plss"] = look(from: plss + SIMD2(0.45, 1.3), height: 0.9, at: plss, targetHeight: 0.14, focal: 40)
+        // The sunlit edge of the pile from the south: a trash bag, the PLSS on its side, a
+        // LiOH canister, the LEC's loops.
+        cams["jettison.sun"] = look(from: SIMD2(-6.25, 4.75), height: 0.85, at: SIMD2(-6.15, 2.85), targetHeight: 0.05, focal: 32)
+        // Two overshoes at the foot of the ladder, in the lander's shadow, exposed for it (f/5.6, 1/15 s: under 0.1 s, so the night set still re-exposes it).
+        cams["overshoes"] = look(from: SIMD2(-6.95, -1.25), height: 0.7, at: SIMD2(-6.3, -0.38), targetHeight: 0.04, focal: 40, aperture: 5.6, shutter: 1.0 / 15)
         // The cameras and tools by the MESA.
         cams["mesa-tools"] = look(from: SIMD2(-6.0, -4.9), height: 1.45, at: SIMD2(-3.7, -2.3), focal: 30)
+        // The scoop, tongs and gnomon close up, from the sunward side.
+        cams["tools.close"] = look(from: SIMD2(-3.7, -4.2), height: 0.75, at: SIMD2(-4.7, -2.9), targetHeight: 0.02, focal: 35)
         // A foil scrap close up.
         cams["foil"] = foilCamera()
         return cams

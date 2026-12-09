@@ -41,19 +41,23 @@ enum JettisonBuilder {
             let t = IG.groundFrame(terrain, it.position, heading: it.heading, footprint: 0.22)
             cluster.add(it.name, IG.settle(bag(size: SIMD3(0.46, 0.24, 0.26), flap: true, handles: true, lumps: 0.008, m, rng: &r), t, sink: 0.015, terrain))
         }
-        for (name, size) in [("bag.trash.1", SIMD3<Float>(0.5, 0.26, 0.36)), ("bag.trash.2", SIMD3<Float>(0.42, 0.2, 0.3)),
-                             ("bag.jettison", SIMD3<Float>(0.44, 0.22, 0.32))] {
+        // Sacks: (length, radius, height, tone, roll). Beta cloth yellows and greys unevenly.
+        let sacks: [(String, Float, Float, Float, SIMD3<Float>, Float)] = [
+            ("bag.trash.1", 0.54, 0.165, 0.2, SIMD3(0.52, 0.49, 0.43), 6),
+            ("bag.trash.2", 0.44, 0.135, 0.15, SIMD3(0.5, 0.48, 0.44), -9),
+            ("bag.jettison", 0.48, 0.15, 0.17, SIMD3(0.54, 0.51, 0.45), 4),
+        ]
+        for (name, length, radius, height, tone, roll) in sacks {
             let it = L.item(name)
-            let t = IG.groundFrame(terrain, it.position, heading: it.heading, footprint: 0.2)
-            cluster.add(name, IG.settle(bag(size: size, flap: name == "bag.jettison", handles: name != "bag.trash.2", lumps: 0.02, m, rng: &r),
-                                        t, sink: 0.018, terrain))
+            let t = IG.groundFrame(terrain, it.position, heading: it.heading, footprint: 0.2) * IG.rotation(IG.deg(roll), SIMD3(1, 0, 0))
+            cluster.add(name, IG.settle(sack(length: length, radius: radius, height: height, tone: tone, m, rng: &r), t, sink: 0.02, terrain))
         }
         for name in ["bag.jettison.trash.1", "bag.jettison.trash.2"] {
             let it = L.item(name)
             let pad = MeshBatch.single(padding(size: it.radius * 1.6, rng: &r), m.fabric)
             cluster.add(name, IG.settle(pad, IG.groundFrame(terrain, it.position, heading: it.heading, footprint: 0.1), sink: 0.006, terrain))
         }
-        cluster.add("lec", lec(m, terrain: terrain, rng: &r))
+        cluster.add("lec", lec(m, terrain: terrain, rng: &r), weather: 0)
         placeRigid(&cluster, "camera.hasselblad.iva", hasselblad(data: false, m), roll: 90, terrain: terrain)
         placeRigid(&cluster, "camera.hasselblad.data", hasselblad(data: true, m), roll: -90, terrain: terrain)
         placeRigid(&cluster, "camera.alscc", shifted(alscc(m), -0.11), roll: 90, terrain: terrain)
@@ -121,35 +125,85 @@ enum JettisonBuilder {
         let w: Float = 0.46, h: Float = 0.66, d: Float = 0.25
         var b = MeshBatch()
         let lo = SIMD3<Float>(-w / 2, 0, 0), hi = SIMD3<Float>(w / 2, h, d)
-        b.add(clothBox(lo, hi, radius: 0.05, bulge: SIMD3(0.006, 0.004, 0.014), creases: 16, crease: 0.006, lumps: 0.003,
-                       tone: M.dustyWhite, rng: &rng), m.fabric)
-        // Seams: round the outer face and the back face, and down the middle of the outer face.
-        for z in [Float(0.012), d - 0.004] {
-            b.add(seam(SIMD3(-w / 2, 0, 0), SIMD3(w / 2, 0, h), y: 0, inset: 0.02, corner: 0.05)
-                  .transformed(by: IG.translation(SIMD3(0, 0, z)) * IG.rotation(-.pi / 2, SIMD3(1, 0, 0))), m.webbing)
+        // The thermal cover is stretched over a hard aluminium shell: flat taut panels, tight
+        // 3 cm edges, shallow creases where the cloth gathers at the seams and corners. Each
+        // pack has yellowed a little differently under the sun.
+        let tone = onBack ? SIMD3<Float>(0.53, 0.5, 0.44) : SIMD3<Float>(0.5, 0.48, 0.435)
+        var body = Soft.box(lo, hi, radius: 0.032, bulge: SIMD3(0.002, 0.002, 0.007), arc: 3, middle: 12)
+        IG.lumpy(&body, seed: UInt32(truncatingIfNeeded: rng.next()), amount: 0.0012, scale: 16)
+        IG.wrinkle(&body, rng: &rng, count: 14, amount: 0.0016, width: 0.007, centre: (lo + hi) / 2, extent: (hi - lo) / 2)
+        b.add(IG.tint(IG.scaleUV(body, ItemTextures.fabricUVScale), tone), m.fabric)
+        // Seams: piping round the outer face and the back face, where the side gusset is sewn on.
+        for z in [Float(0.014), d - 0.006] {
+            b.add(IG.tint(seam(SIMD3(-w / 2, 0, 0), SIMD3(w / 2, 0, h), y: 0, inset: 0.012, radius: 0.0045, corner: 0.03)
+                  .transformed(by: IG.translation(SIMD3(0, 0, z)) * IG.rotation(-.pi / 2, SIMD3(1, 0, 0))), tone * 0.86), m.webbing)
         }
-        b.add(Soft.tube([SIMD3(0, 0.05, d + 0.008), SIMD3(0.004, h * 0.5, d + 0.012), SIMD3(0, h - 0.05, d + 0.008)], radius: 0.0035, sides: 5), m.webbing)
-        // Velcro patches and a pocket flap on the outer face (slightly darker, raised).
-        for (cx, cy, sx, sy) in [(Float(-0.12), Float(0.52), Float(0.1), Float(0.05)), (0.12, 0.52, 0.1, 0.05), (0, 0.18, 0.26, 0.12)] {
-            var p = Soft.box(SIMD3(cx - sx / 2, cy - sy / 2, d + 0.004), SIMD3(cx + sx / 2, cy + sy / 2, d + 0.016), radius: 0.004, arc: 2)
-            p = IG.scaleUV(p, ItemTextures.fabricUVScale)
-            b.add(IG.tint(p, M.dustyWhiteDeep), m.fabric)
+        // Outer face: the big access flap over the upper two thirds, closed with snaps and
+        // Velcro along its lower edge; a pocket flap low down; the PLSS name plate.
+        let face = d + 0.006
+        var flap = Soft.box(SIMD3(-0.195, 0.29, face), SIMD3(0.195, 0.625, face + 0.012), radius: 0.006, bulge: SIMD3(0, 0, 0.004), arc: 2, middle: 6)
+        IG.wrinkle(&flap, rng: &rng, count: 6, amount: 0.001, width: 0.006, centre: SIMD3(0, 0.46, face), extent: SIMD3(0.19, 0.17, 0.01))
+        b.add(IG.tint(IG.scaleUV(flap, ItemTextures.fabricUVScale), tone * 1.03), m.fabric)
+        b.add(IG.tint(Shapes.box(SIMD3(-0.18, 0.282, face + 0.004), SIMD3(0.18, 0.3, face + 0.0075)), SIMD3(0.36, 0.35, 0.33)), m.webbing)   // Velcro
+        for k in 0..<5 {
+            let x = -0.16 + Float(k) * 0.08
+            b.add(Shapes.lathe([SIMD2(0, 0), SIMD2(0.008, 0), SIMD2(0.0085, 0.002), SIMD2(0.006, 0.004), SIMD2(0, 0.0045)], segments: 10)
+                  .transformed(by: IG.translation(SIMD3(x, 0.6, face + 0.012)) * IG.rotation(.pi / 2, SIMD3(1, 0, 0))), m.brightMetal)
         }
-        // OPS mounting on the top: an aluminium plate with two latch receptacles and a guide rail.
+        var pocket = Soft.box(SIMD3(-0.13, 0.11, face - 0.002), SIMD3(0.13, 0.23, face + 0.01), radius: 0.005, arc: 2)
+        IG.wrinkle(&pocket, rng: &rng, count: 5, amount: 0.0015, width: 0.004, centre: SIMD3(0, 0.17, face), extent: SIMD3(0.13, 0.06, 0.01))
+        b.add(IG.tint(IG.scaleUV(pocket, ItemTextures.fabricUVScale), tone * 0.95), m.fabric)
+        // Name plate: a riveted aluminium tag with three stamped lines (part and serial numbers).
+        let plateC = SIMD3<Float>(0.1, 0.255, face + 0.009)
+        b.add(Shapes.chamferedBox(size: SIMD3(0.075, 0.032, 0.0025), chamfer: 0.0008, center: plateC), m.aluminium)
+        for k in 0..<3 {
+            let y = plateC.y + 0.008 - Float(k) * 0.008
+            let lw: Float = k == 0 ? 0.05 : 0.036
+            b.add(Shapes.box(SIMD3(plateC.x - 0.03, y - 0.0012, plateC.z + 0.0012), SIMD3(plateC.x - 0.03 + lw, y + 0.0012, plateC.z + 0.0018)), m.black)
+        }
+        for sx: Float in [-1, 1] {
+            b.add(Shapes.cylinder(from: plateC + SIMD3(sx * 0.032, 0, 0.001), to: plateC + SIMD3(sx * 0.032, 0, 0.0025), radius: 0.0025, segments: 6), m.brightMetal)
+        }
+        // OPS mounting on the top: an aluminium plate with two latch receptacles, a guide rail
+        // and its bolt heads.
         b.add(Shapes.chamferedBox(size: SIMD3(0.38, 0.014, 0.2), chamfer: 0.003, center: SIMD3(0, h + 0.004, d / 2)), m.aluminium)
         for sx: Float in [-1, 1] {
             b.add(Shapes.chamferedBox(size: SIMD3(0.05, 0.04, 0.05), chamfer: 0.005, center: SIMD3(sx * 0.14, h + 0.03, d / 2 + 0.03)), m.aluminium)
             b.add(Shapes.cylinder(from: SIMD3(sx * 0.14, h + 0.05, d / 2 + 0.03), to: SIMD3(sx * 0.14, h + 0.065, d / 2 + 0.03), radius: 0.012, segments: 10), m.black)
+            for sz: Float in [-1, 1] {
+                b.add(Shapes.cylinder(from: SIMD3(sx * 0.175, h + 0.011, d / 2 + sz * 0.085), to: SIMD3(sx * 0.175, h + 0.015, d / 2 + sz * 0.085),
+                                      radius: 0.0055, segments: 6), m.brightMetal)
+            }
         }
         b.add(Shapes.box(SIMD3(-0.17, h + 0.011, d / 2 - 0.07), SIMD3(0.17, h + 0.022, d / 2 - 0.055)), m.aluminium)
         // Antenna stub (the VHF ribbon antenna was on the OPS; its base stays): a short post.
         b.add(Shapes.cylinder(from: SIMD3(0.17, h, d * 0.25), to: SIMD3(0.17, h + 0.05, d * 0.25), radius: 0.007, segments: 8), m.black)
-        // Umbilical connector block on the right side, low.
-        let cb = SIMD3<Float>(w / 2 + 0.01, 0.16, d * 0.45)
-        b.add(Shapes.chamferedBox(size: SIMD3(0.03, 0.12, 0.09), chamfer: 0.006, center: cb), m.aluminium)
-        // Shoulder-harness attach fittings at the top corners of the back face.
+        // Umbilical connector panel on the right side, low: an aluminium plate with the oxygen
+        // outlet and inlet (red and blue anodised rings, sun-faded) and the water connector.
+        let cb = SIMD3<Float>(w / 2 + 0.006, 0.16, d * 0.45)
+        b.add(Shapes.chamferedBox(size: SIMD3(0.012, 0.15, 0.11), chamfer: 0.003, center: cb), m.aluminium)
+        for sy: Float in [-1, 1] { for sz: Float in [-1, 1] {
+            b.add(Shapes.cylinder(from: cb + SIMD3(0.006, sy * 0.064, sz * 0.045), to: cb + SIMD3(0.009, sy * 0.064, sz * 0.045), radius: 0.004, segments: 6), m.brightMetal)
+        } }
+        let toSide = simd_float4x4(simd_quatf(from: SIMD3(0, 1, 0), to: SIMD3(1, 0, 0)))
+        let ringTones = [SIMD3<Float>(0.32, 0.1, 0.08), SIMD3<Float>(0.1, 0.14, 0.27), SIMD3<Float>(0.4, 0.4, 0.4)]
+        for (k, o) in plssConnectors(w: w, d: d).enumerated() {
+            let at = IG.translation(SIMD3(cb.x + 0.006, o.y, o.z)) * toSide
+            b.add(Shapes.lathe([SIMD2(0, 0), SIMD2(0.021, 0), SIMD2(0.021, 0.008), SIMD2(0.017, 0.01), SIMD2(0.017, 0.022), SIMD2(0, 0.022)], segments: 14)
+                  .transformed(by: at), m.brightMetal)
+            b.add(IG.tint(Shapes.cylinder(from: SIMD3(0, 0.009, 0), to: SIMD3(0, 0.017, 0), radius: 0.0215, segments: 14), ringTones[k]).transformed(by: at), m.paint)
+            if k == 2 {
+                // The water connector's dust cap, still on.
+                b.add(Shapes.lathe([SIMD2(0, 0.022), SIMD2(0.018, 0.022), SIMD2(0.018, 0.034), SIMD2(0, 0.036)], segments: 12).transformed(by: at), m.black)
+            }
+        }
+        // Shoulder-harness attach fittings at the top corners of the back face, the lower
+        // attach brackets at the bottom corners, scuff guards along the base.
         for sx: Float in [-1, 1] {
             b.add(Shapes.chamferedBox(size: SIMD3(0.05, 0.03, 0.02), chamfer: 0.004, center: SIMD3(sx * 0.16, h - 0.06, -0.006)), m.aluminium)
+            b.add(Shapes.chamferedBox(size: SIMD3(0.04, 0.05, 0.018), chamfer: 0.004, center: SIMD3(sx * 0.17, 0.07, -0.005)), m.aluminium)
+            b.add(Shapes.cylinder(from: SIMD3(sx * 0.17 - 0.012, 0.07, -0.015), to: SIMD3(sx * 0.17 + 0.012, 0.07, -0.015), radius: 0.005, segments: 8), m.brightMetal)
+            b.add(Shapes.chamferedBox(size: SIMD3(0.09, 0.008, d - 0.04), chamfer: 0.002, center: SIMD3(sx * 0.15, -0.002, d / 2)), m.aluminium)
         }
         // Lie it down: on its back (outer face up) or on its side, base towards the heading.
         var t = IG.groundFrame(terrain, it.position, heading: it.heading, footprint: 0.3)
@@ -159,25 +213,27 @@ enum JettisonBuilder {
             t = t * IG.rotation(-.pi / 2, SIMD3(0, 0, 1)) * IG.rotation(IG.deg(-80), SIMD3(0, 1, 0))
         }
         t = t * IG.translation(SIMD3(0, -h / 2, -d / 2))
-        let final = IG.settleTransform(b, t, sink: 0.018, terrain)
+        let final = IG.settleTransform(b, t, sink: 0.026, terrain)
         var world = MeshBatch()
         world.add(b, transform: final)
 
         // Hoses: oxygen supply and return from the connector block, falling to the soil and
         // curling away, each with its coloured connector (blue in, red out, sun-faded).
-        let hoseOrigins = [SIMD3<Float>(w / 2 + 0.025, 0.13, d * 0.42), SIMD3<Float>(w / 2 + 0.025, 0.19, d * 0.5)]
-        let colours = [SIMD3<Float>(0.10, 0.13, 0.24), SIMD3<Float>(0.30, 0.09, 0.07)]
+        let connectors = plssConnectors(w: w, d: d)
+        let hoseOrigins = [connectors[0], connectors[1]].map { SIMD3<Float>(cb.x + 0.03, $0.y, $0.z) }
+        let colours = [SIMD3<Float>(0.30, 0.09, 0.07), SIMD3<Float>(0.10, 0.13, 0.24)]
         for (k, o) in hoseOrigins.enumerated() {
             let a = final.transformPoint(o)
             let outDir = simd_normalize(final.transformDirection(SIMD3(1, -0.4, 0.1 * Float(k))))
-            let hoseR: Float = 0.013
+            let hoseR: Float = 0.012
             let start2 = SIMD2(a.x, a.z) + SIMD2(outDir.x, outDir.z) * 0.14
             let headingOut = atan2(outDir.x, -outDir.z) * 180 / .pi + Float(k) * 25 - 10
             let plan = IG.wander(from: start2, heading: headingOut, length: rng.range(0.2, 0.32), step: 0.025, bend: 6, seed: UInt32(truncatingIfNeeded: rng.next()))
             let ground = IG.onGround(plan, lift: hoseR - 0.004, terrain)
             let drop = TVBuilder.hang(from: a, startDir: outDir, to: ground[0], endDir: simd_normalize(ground[1] - ground[0]), terrain: terrain, steps: 10)
             let path = Array(drop.dropLast()) + ground
-            world.add(IG.tint(Soft.tube(path, radius: hoseR, sides: 10), SIMD3(0.36, 0.355, 0.35)), m.paint)
+            // Convoluted hose under its white cover: ribbed every 9 mm.
+            world.add(IG.tint(IG.ribbedTube(path, radius: hoseR, pitch: 0.012, depth: 0.09, sides: 8), SIMD3(0.5, 0.49, 0.46)), m.fabric)
             // Connector at the free end: a ringed coupling with its dust cap gone.
             let e = path[path.count - 1], e0 = path[path.count - 2]
             let dir = simd_normalize(e - e0)
@@ -226,12 +282,22 @@ enum JettisonBuilder {
         cluster.add(name + ".rcu", rcuWorld)
     }
 
+    /// The umbilical connectors on the PLSS's right side (pack frame): oxygen out, oxygen in, water.
+    static func plssConnectors(w: Float, d: Float) -> [SIMD3<Float>] {
+        [SIMD3(w / 2, 0.125, d * 0.36), SIMD3(w / 2, 0.195, d * 0.36), SIMD3(w / 2, 0.16, d * 0.6)]
+    }
+
     /// The chest-mounted remote control unit: a box with the O2 gauge, fan, pump and PTT
     /// switches, the camera bracket on its front. Local +X along its length.
     static func remoteControlUnit(_ m: ItemMaterials) -> MeshBatch {
         var b = MeshBatch()
-        b.add(IG.tint(Soft.box(SIMD3(-0.11, 0, -0.07), SIMD3(0.11, 0.09, 0.07), radius: 0.012, arc: 2), M.paleGrey), m.paint)
+        b.add(IG.tint(Soft.box(SIMD3(-0.11, 0, -0.07), SIMD3(0.11, 0.09, 0.07), radius: 0.008, arc: 2), M.paleGrey), m.paint)
         b.add(Shapes.box(SIMD3(-0.09, 0.09, -0.055), SIMD3(0.09, 0.094, 0.055)), m.black)
+        // Corner screws on the face plate and the lid seam.
+        for sx: Float in [-1, 1] { for sz: Float in [-1, 1] {
+            b.add(Shapes.cylinder(from: SIMD3(sx * 0.082, 0.093, sz * 0.047), to: SIMD3(sx * 0.082, 0.097, sz * 0.047), radius: 0.0035, segments: 6), m.brightMetal)
+        } }
+        b.add(IG.tint(Shapes.box(SIMD3(-0.111, 0.05, -0.071), SIMD3(0.111, 0.053, 0.071)), M.paleGrey * 0.7), m.paint)
         // Gauge and switches.
         b.add(Shapes.cylinder(from: SIMD3(-0.04, 0.094, 0), to: SIMD3(-0.04, 0.104, 0), radius: 0.024, segments: 16), m.brightMetal)
         b.add(Shapes.cylinder(from: SIMD3(-0.04, 0.104, 0), to: SIMD3(-0.04, 0.106, 0), radius: 0.019, segments: 16), m.lens)
@@ -245,67 +311,102 @@ enum JettisonBuilder {
 
     // MARK: Overshoes
 
-    /// A lunar overshoe: white beta-cloth upper over a blue silicone sole with transverse
-    /// ribs and a smooth margin. Local +X towards the toe, sole at y = 0.
+    /// A lunar overshoe: a woven Chromel-R upper (stainless-steel cloth, dull silver) over the
+    /// blue-grey silicone sole whose transverse bars made the famous print, the sole's rand
+    /// rising round the edge, a white Beta-cloth tongue held by two straps, the boot opening
+    /// with its rolled collar. Local +X towards the toe, sole at y = 0.
     static func overshoe(_ m: ItemMaterials, rng: inout ContentRNG) -> MeshBatch {
         var b = MeshBatch()
-        let len: Float = 0.34, hw: Float = 0.07
+        let len: Float = 0.34, hw: Float = 0.068
         // Sole outline (half-width along x): heel round, waist, ball wide, toe round.
         func halfWidth(_ x: Float) -> Float {
             let u = (x + len / 2) / len   // 0 heel … 1 toe
-            let base: Float = 0.78 + 0.22 * sin(u * .pi * 0.95 + 0.1)
-            let ends = sqrt(max(0, 1 - pow(abs(u * 2 - 1), 6)))
+            let base: Float = 0.8 + 0.2 * sin(u * .pi * 0.95 + 0.1)
+            let ends = sqrt(max(0, 1 - pow(abs(u * 2 - 1), 5)))
             return hw * base * ends
         }
         var outline: [SIMD2<Float>] = []
-        let n = 28
+        let n = 32
         // Sampled just inside the heel and toe so no two points coincide.
         func xs(_ i: Int) -> Float { -len / 2 + 0.003 + (len - 0.006) * Float(i) / Float(n) }
         for i in 0...n { outline.append(SIMD2(xs(i), -halfWidth(xs(i)))) }
         for i in stride(from: n, through: 0, by: -1) { outline.append(SIMD2(xs(i), halfWidth(xs(i)))) }
-        // Extrude the sole (profile in x, z → MeshBuilder's x, y; then lay it flat).
-        let soleT: Float = 0.018
-        var sole = MeshBuilder.extrude(profile: outline, depth: soleT)
-        sole = sole.transformed(by: IG.translation(SIMD3(0, soleT / 2 + 0.008, 0)) * IG.rotation(.pi / 2, SIMD3(1, 0, 0)))
-        let blue = SIMD3<Float>(0.11, 0.14, 0.2)
+        // The sole slab with its rand: silicone from the tread up 2.6 cm round the edge.
+        let blue = SIMD3<Float>(0.13, 0.165, 0.235)
+        let soleLo: Float = 0.009, soleHi: Float = 0.034
+        var sole = MeshBuilder.extrude(profile: outline, depth: soleHi - soleLo)
+        sole = sole.transformed(by: IG.translation(SIMD3(0, (soleLo + soleHi) / 2, 0)) * IG.rotation(.pi / 2, SIMD3(1, 0, 0)))
         b.add(IG.tint(sole, blue), m.rubber)
-        // Ribs under the sole: 11 flat-topped bars across, inside the margin.
-        for k in 0..<11 {
-            let x = -len / 2 + 0.035 + Float(k) * 0.027
-            let half = halfWidth(x) - 0.01
-            guard half > 0.01 else { continue }
-            b.add(IG.tint(Shapes.box(SIMD3(x - 0.007, 0, -half), SIMD3(x + 0.007, 0.009, half)), blue), m.rubber)
+        // Tread: 13 hard-edged bars across, inside a smooth margin (the print's ribs).
+        let bars = 13
+        let pitch = (len - 0.05) / Float(bars)
+        for k in 0..<bars {
+            let x = -len / 2 + 0.025 + (Float(k) + 0.5) * pitch
+            let half = min(halfWidth(x - pitch * 0.25), halfWidth(x + pitch * 0.25)) - 0.013
+            guard half > 0.012 else { continue }
+            b.add(IG.tint(Shapes.chamferedBox(size: SIMD3(pitch * 0.52, soleLo + 0.001, 2 * half), chamfer: 0.0015,
+                                              center: SIMD3(x, (soleLo + 0.001) / 2, 0)), blue), m.rubber)
         }
-        // Margin ring.
+        // The margin: a flat band round the tread, as deep as the bars.
         var margin: [SIMD3<Float>] = []
-        for i in stride(from: 0, to: outline.count, by: 2) { margin.append(SIMD3(outline[i].x * 0.97, 0.004, outline[i].y * 0.9)) }
-        b.add(IG.tint(Soft.loop(margin, radius: 0.004, bend: 0.01, sides: 5), blue), m.rubber)
-        // Upper: a rounded body shaped to the outline, low at the toe, high at the heel.
-        var up = Soft.box(SIMD3(-len / 2 + 0.005, 0.02, -hw), SIMD3(len / 2 - 0.005, 0.16, hw), radius: 0.05, bulge: SIMD3(0, 0.01, 0.006), arc: 3, middle: 8)
+        for i in stride(from: 0, to: outline.count - 1, by: 2) { margin.append(SIMD3(outline[i].x * 0.975, 0.0045, outline[i].y * 0.9)) }
+        b.add(IG.tint(IG.ring(margin, radius: 0.0045), blue), m.rubber)
+        // A moulded lip where the upper is bonded to the rand.
+        var lip: [SIMD3<Float>] = []
+        for i in stride(from: 0, to: outline.count - 1, by: 2) { lip.append(SIMD3(outline[i].x * 0.995, soleHi, outline[i].y * 0.985)) }
+        b.add(IG.tint(IG.ring(lip, radius: 0.0035), blue * 1.1), m.rubber)
+
+        // Upper: a rounded body on the outline, high at the heel, a lower boxy toe cap.
+        func topHeight(_ x: Float) -> Float {
+            let u = (x + len / 2) / len
+            return 0.175 - 0.085 * smooth(0.42, 0.95, u)
+        }
+        let y0 = soleHi - 0.004
+        var up = Soft.box(SIMD3(-len / 2 + 0.006, y0, -hw), SIMD3(len / 2 - 0.006, 0.175, hw), radius: 0.04, bulge: SIMD3(0, 0.008, 0.005),
+                          arc: 3, middle: 10)
         for i in up.vertices.indices {
             var p = up.vertices[i].position
-            let u = (p.x + len / 2) / len
-            let top: Float = 0.16 - 0.08 * smooth(0.45, 1.0, u)            // toe box lower
-            let t = (p.y - 0.02) / 0.14
-            p.y = 0.02 + t * (top - 0.02)
-            p.z *= halfWidth(p.x) / hw * (1 - 0.15 * t * t)
+            let t = (p.y - y0) / (0.175 - y0)
+            p.y = y0 + t * (topHeight(p.x) - y0)
+            p.z *= halfWidth(p.x) / hw * (1 - 0.12 * t * t)
             up.vertices[i].position = p
         }
         IG.recomputeNormals(&up)
-        IG.wrinkle(&up, rng: &rng, count: 10, amount: 0.004, width: 0.008, centre: SIMD3(0, 0.09, 0), extent: SIMD3(len / 2, 0.07, hw))
-        up = IG.scaleUV(up, ItemTextures.fabricUVScale)
-        b.add(IG.tint(up, M.dustyWhite), m.fabric)
-        // Boot opening (where the suit boot went): a dark recess with a rolled collar.
-        let oc = SIMD3<Float>(-0.06, 0.158, 0)
+        // Chromel-R is stiff: it creases in a few sharp folds across the instep and ankle.
+        IG.wrinkle(&up, rng: &rng, count: 14, amount: 0.0045, width: 0.006, centre: SIMD3(0, 0.1, 0), extent: SIMD3(len / 2, 0.07, hw))
+        up = IG.scaleUV(up, ItemTextures.fabricUVScale * 1.6)
+        b.add(IG.tint(up, SIMD3(0.92, 0.91, 0.88)), m.chromel)
+        // Boot opening (where the suit boot went): a dark recess with a rolled Beta collar.
+        let oc = SIMD3<Float>(-0.065, topHeight(-0.065) - 0.002, 0)
         b.add(Shapes.lathe([SIMD2(0, -0.002), SIMD2(0.052, -0.002), SIMD2(0.052, 0.003), SIMD2(0, 0.003)], segments: 18)
               .transformed(by: IG.translation(oc) * simd_float4x4(scale: SIMD3(1.3, 1, 0.85))), m.black)
         var collar: [SIMD3<Float>] = []
-        for k in 0..<14 { let a = Float(k) / 14 * 2 * .pi; collar.append(oc + SIMD3(cos(a) * 0.068, 0.004, sin(a) * 0.046)) }
+        for k in 0..<16 { let a = Float(k) / 16 * 2 * .pi; collar.append(oc + SIMD3(cos(a) * 0.068, 0.004 + 0.003 * sin(a * 3), sin(a) * 0.046)) }
         b.add(IG.tint(Soft.loop(collar, radius: 0.009, bend: 0.02, sides: 6), M.dustyWhite), m.fabric)
-        // Instep strap with its buckle.
-        b.add(IG.tint(IG.strap([SIMD3(0.04, 0.03, -0.075), SIMD3(0.045, 0.125, -0.05), SIMD3(0.05, 0.14, 0), SIMD3(0.045, 0.125, 0.05), SIMD3(0.04, 0.03, 0.075)],
-                               width: 0.025, thickness: 0.003, up: SIMD3(1, 0, 0)), M.dustyWhiteDeep), m.webbing)
-        b.add(Shapes.chamferedBox(size: SIMD3(0.03, 0.006, 0.03), chamfer: 0.002, center: SIMD3(0.048, 0.143, 0.0)), m.aluminium)
+        // Tongue: a white Beta-cloth flap from the opening down over the instep.
+        var tongue: [SIMD3<Float>] = []
+        for k in 0...8 {
+            let x = -0.01 + Float(k) * 0.016
+            tongue.append(SIMD3(x, topHeight(x) + 0.006 - 0.003 * Float(k) / 8, 0))
+        }
+        var tg = IG.strap(tongue, width: 0.058, thickness: 0.004)
+        IG.lumpy(&tg, seed: UInt32(truncatingIfNeeded: rng.next()), amount: 0.0012, scale: 40)
+        b.add(IG.tint(IG.scaleUV(tg, ItemTextures.fabricUVScale), M.dustyWhite * 1.04), m.fabric)
+        // Two latching straps across the instep, buckles on the outer side.
+        for (k, x) in [Float(0.015), 0.07].enumerated() {
+            let top = topHeight(x) + 0.008
+            let hwx = halfWidth(x)
+            let path = [SIMD3(x, y0 + 0.006, -hwx - 0.002), SIMD3(x, top - 0.03, -hwx * 0.9), SIMD3(x, top, -hwx * 0.4), SIMD3(x, top + 0.001, 0),
+                        SIMD3(x, top, hwx * 0.4), SIMD3(x, top - 0.03, hwx * 0.9), SIMD3(x, y0 + 0.006, hwx + 0.002)]
+            b.add(IG.tint(IG.strap(Soft.rounded(path, bend: 0.015, steps: 3), width: 0.022, thickness: 0.003), M.dustyWhiteDeep), m.webbing)
+            let bk = SIMD3<Float>(x, top - 0.03 - Float(k) * 0.004, hwx * 0.92 + 0.004)
+            b.add(Shapes.chamferedBox(size: SIMD3(0.03, 0.022, 0.005), chamfer: 0.0015, center: .zero)
+                  .transformed(by: IG.translation(bk) * IG.rotation(-0.5, SIMD3(1, 0, 0))), m.aluminium)
+        }
+        // Heel pull tab: a folded webbing loop stitched to the back of the collar.
+        let ht = topHeight(-len / 2 + 0.02)
+        b.add(IG.tint(Soft.box(SIMD3(-len / 2 - 0.004, ht - 0.035, -0.011), SIMD3(-len / 2 + 0.006, ht + 0.018, 0.011), radius: 0.003, arc: 2),
+                      M.dustyWhiteDeep), m.webbing)
         return b
     }
 
@@ -316,26 +417,123 @@ enum JettisonBuilder {
 
     // MARK: LiOH, bags, padding
 
-    /// A lithium hydroxide cartridge: an aluminium can with ribbed ends and a webbing handle.
+    /// A lithium hydroxide cartridge: an aluminium can with flanged ends bolted on, the flow
+    /// grille in each end plate, a stencilled band and a webbing handle.
     /// Local: axis along Y, base at y = 0 (laid on its side by the caller).
     static func liohCanister(_ m: ItemMaterials) -> MeshBatch {
         var b = MeshBatch()
         let r: Float = 0.085, h: Float = 0.3
-        b.add(Shapes.lathe([SIMD2(0, 0), SIMD2(r - 0.01, 0), SIMD2(r, 0.01), SIMD2(r, 0.04), SIMD2(r - 0.004, 0.045), SIMD2(r - 0.004, h - 0.045),
-                            SIMD2(r, h - 0.04), SIMD2(r, h - 0.01), SIMD2(r - 0.01, h), SIMD2(0, h)], segments: 32, center: SIMD3(0, 0, -0.0)), m.aluminium)
-        // End plates with the flow grille.
+        b.add(Shapes.lathe([SIMD2(0, 0), SIMD2(r - 0.006, 0), SIMD2(r, 0.004), SIMD2(r, 0.036), SIMD2(r - 0.002, 0.04), SIMD2(r - 0.005, 0.042),
+                            SIMD2(r - 0.005, h - 0.042), SIMD2(r - 0.002, h - 0.04), SIMD2(r, h - 0.036), SIMD2(r, h - 0.004), SIMD2(r - 0.006, h),
+                            SIMD2(0, h)], segments: 36), m.aluminium)
+        // End plates with the flow grille and the bolt circle.
         for y in [Float(-0.001), h + 0.001] {
-            b.add(IG.tint(Shapes.cylinder(from: SIMD3(0, y, 0), to: SIMD3(0, y + (y < 0 ? -0.004 : 0.004), 0), radius: r - 0.012, segments: 28), SIMD3(0.12, 0.12, 0.12)), m.paint)
+            let s: Float = y < 0 ? -1 : 1
+            b.add(IG.tint(Shapes.cylinder(from: SIMD3(0, y, 0), to: SIMD3(0, y + s * 0.004, 0), radius: r - 0.014, segments: 28), SIMD3(0.12, 0.12, 0.12)), m.paint)
             for k in -2...2 {
-                let yy = y + (y < 0 ? -0.005 : 0.005)
+                let yy = y + s * 0.005
                 b.add(Shapes.box(SIMD3(Float(k) * 0.025 - 0.003, min(y, yy), -0.05), SIMD3(Float(k) * 0.025 + 0.003, max(y, yy), 0.05)), m.aluminium)
+            }
+            for k in 0..<10 {
+                let a = Float(k) / 10 * 2 * .pi
+                let p = SIMD3<Float>(cos(a) * (r - 0.008), y, sin(a) * (r - 0.008))
+                b.add(Shapes.cylinder(from: p, to: p + SIMD3(0, s * 0.004, 0), radius: 0.0045, segments: 6), m.brightMetal)
             }
         }
         // Handle strap along the side.
         b.add(IG.tint(IG.strap([SIMD3(r, 0.05, 0), SIMD3(r + 0.03, 0.1, 0), SIMD3(r + 0.035, h / 2, 0), SIMD3(r + 0.03, h - 0.1, 0), SIMD3(r, h - 0.05, 0)],
                                width: 0.03, thickness: 0.003, up: SIMD3(1, 0, 0)), M.dustyWhiteDeep), m.webbing)
-        // Label band.
-        b.add(IG.tint(Shapes.cylinder(from: SIMD3(0, 0.12, 0), to: SIMD3(0, 0.18, 0), radius: r - 0.003, segments: 32, capped: false), M.dustyWhite), m.paint)
+        // Stencilled label band: pale paint with three black lines of lettering on the far side.
+        b.add(IG.tint(Shapes.cylinder(from: SIMD3(0, 0.11, 0), to: SIMD3(0, 0.19, 0), radius: r - 0.0035, segments: 36, capped: false), M.dustyWhite * 1.1), m.paint)
+        for (k, lw) in [Float(0.06), 0.045, 0.03].enumerated() {
+            let y = 0.172 - Float(k) * 0.017
+            b.add(Shapes.box(SIMD3(-r - 0.0005, y - 0.003, -lw / 2), SIMD3(-r + 0.004, y + 0.003, lw / 2)), m.black)
+        }
+        return b
+    }
+
+    /// A crumpled white Beta-cloth sack stuffed with trash, its mouth gathered with a drawstring:
+    /// rounded, slumped flat where it lies, the cloth folded in sharp creases over the lumps
+    /// of what is inside, pleats radiating from the cinched neck, a short frill beyond it and
+    /// the cord's two tails with their toggle lying on the soil.
+    /// Local: +X from the closed bottom to the gathered mouth, centred on x/z, base at y = 0.
+    static func sack(length: Float, radius: Float, height: Float, tone: SIMD3<Float>, _ m: ItemMaterials, rng: inout ContentRNG) -> MeshBatch {
+        var b = MeshBatch()
+        let nu = 56, nv = 48
+        let neckAt: Float = 0.78
+        let seed = UInt32(truncatingIfNeeded: rng.next())
+        let ky = height / (2 * radius)
+        func profile(_ u: Float) -> Float {
+            if u < neckAt {
+                let t = u / neckAt
+                let bottom = sqrt(max(0, 1 - pow(1 - min(t / 0.22, 1), 2)))
+                let shoulder = 1 - 0.8 * pow(max(0, (t - 0.55) / 0.45), 1.5)
+                return max(bottom * shoulder, 0.02)
+            }
+            let t = (u - neckAt) / (1 - neckAt)
+            return 0.2 + 0.2 * sin(min(t / 0.45, 1) * .pi / 2) - (t > 0.45 ? 0.36 * pow((t - 0.45) / 0.55, 1.5) : 0)
+        }
+        // Maps (axial x, ring radius, angle) to the slumped bag.
+        func place(_ x: Float, _ r: Float, _ v: Float) -> SIMD3<Float> {
+            var y = r * sin(v) * ky + height / 2
+            // The weight of the contents flattens the bottom onto the soil.
+            let k: Float = 0.03
+            y = 0.5 * (y + sqrt(y * y + k * k)) - 0.5 * k
+            let z = r * cos(v) * (1 + 0.14 * (1 - min(y / height, 1)))
+            return SIMD3(x, y, z)
+        }
+        var g = MeshGeometry()
+        for iu in 0...nu {
+            let u = Float(iu) / Float(nu)
+            let x = (u - 0.5) * length
+            for iv in 0...nv {
+                let v = Float(iv) / Float(nv) * 2 * .pi
+                var r = radius * profile(u)
+                // Pleats gathered by the drawstring, radiating either side of the neck.
+                let neck = exp(-pow((u - neckAt) / 0.07, 2)) + (u > neckAt ? 0.6 : 0)
+                let wob = Noise.perlin(u * 6, Float(iv % nv) * 0.37, seed: seed)
+                r *= 1 + 0.28 * neck * sin(v * 9 + 2.5 * wob)
+                // Slack cloth: large soft dents between the lumps.
+                r *= 1 + 0.08 * Noise.perlin(u * 4.3 + 7, cos(v) * 1.6 + sin(v) * 0.9, seed: seed &+ 3)
+                let p = place(x, r, v)
+                g.vertices.append(Vertex(position: p, normal: simd_normalize(SIMD3(0, p.y - height / 2, p.z) + SIMD3(0, 0.0001, 0)),
+                                         uv0: SIMD2(x, v * radius)))
+            }
+        }
+        let row = UInt32(nv + 1)
+        for iu in 0..<UInt32(nu) {
+            for iv in 0..<UInt32(nv) {
+                let a = iu * row + iv, bq = a + 1, c = a + row, d = c + 1
+                // Wound outwards (away from the bag's axis).
+                let pa = g.vertices[Int(a)].position, pb = g.vertices[Int(bq)].position, pc = g.vertices[Int(c)].position
+                let out = SIMD3<Float>(0, pa.y - height / 2, pa.z)
+                if simd_dot(simd_cross(pb - pa, pc - pa), out) >= 0 { g.indices += [a, bq, d, a, d, c] } else { g.indices += [a, c, d, a, d, bq] }
+            }
+        }
+        IG.recomputeNormals(&g)
+        IG.lumpy(&g, seed: seed &+ 5, amount: radius * 0.045, scale: 6)
+        IG.wrinkle(&g, rng: &rng, count: 44, amount: radius * 0.075, width: 0.01, centre: SIMD3(-length * 0.1, height / 2, 0),
+                   extent: SIMD3(length * 0.4, height / 2, radius))
+        g = IG.scaleUV(g, ItemTextures.fabricUVScale)
+        b.add(IG.tint(g, tone), m.fabric)
+        // The drawstring round the neck, its two tails and the toggle.
+        let xn = (neckAt - 0.5) * length
+        let rn = radius * profile(neckAt) * 1.02
+        var ring: [SIMD3<Float>] = []
+        for k in 0..<20 { ring.append(place(xn, rn, Float(k) / 20 * 2 * .pi)) }
+        b.add(IG.tint(IG.ring(ring, radius: 0.0035), tone * 0.9), m.webbing)
+        let knot = place(xn, rn, -0.3)
+        let side: Float = rng.chance(0.5) ? 1 : -1
+        for (k, sp) in [Float(0.05), 0.11].enumerated() {
+            let tail = [knot, knot + SIMD3(0.02, -0.02, side * 0.03), SIMD3(knot.x + 0.04 + sp * 0.3, 0.0035, knot.z + side * (0.06 + sp * 0.2)),
+                        SIMD3(knot.x + 0.02 + sp * 0.5, 0.0035, knot.z + side * (0.1 + sp * 0.35)),
+                        SIMD3(knot.x - 0.02 + sp * 0.6, 0.0035, knot.z + side * (0.13 + sp * 0.4))]
+            b.add(IG.tint(Soft.tube(Soft.rounded(tail, bend: 0.03), radius: 0.0028, sides: 6), tone * 0.9), m.webbing)
+            if k == 0 {
+                let c = tail[2]
+                b.add(Shapes.chamferedBox(size: SIMD3(0.022, 0.012, 0.014), chamfer: 0.003, center: c + SIMD3(0, 0.003, 0)), m.black)
+            }
+        }
         return b
     }
 
@@ -395,25 +593,28 @@ enum JettisonBuilder {
 
     // MARK: LEC
 
-    /// The Lunar Equipment Conveyor thrown down at the end of the EVA: a long flat strap
-    /// lying in loose overlapping loops, its hook at one end.
+    /// The Lunar Equipment Conveyor thrown down at the end of the EVA: a flat woven strap,
+    /// 2.5 cm wide and a millimetre and a half thick, lying in loose flat loops that ride over
+    /// each other where they cross, an edge curling up here and there, its hook at one end.
+    /// It came down dusty from being dragged through the soil and lies in more: the vertex
+    /// colour carries a grey-tan film over the weave, heavier at the edges and in drifts.
     static func lec(_ m: ItemMaterials, terrain: LunarTerrain, rng: inout ContentRNG) -> MeshBatch {
         var b = MeshBatch()
         let it = L.item("lec")
-        // A wandering loop path that stays within the footprint (curls back towards the centre).
+        // A wandering path that stays within the footprint (curls back towards the centre).
         var plan: [SIMD2<Float>] = []
         var p = it.position + L.bearingVector(it.heading + 180) * 0.5
         var a = IG.deg(it.heading)
-        let step: Float = 0.025
+        let step: Float = 0.02
         let seed = UInt32(truncatingIfNeeded: rng.next())
-        for k in 0..<180 {
+        for k in 0..<230 {
             let s = Float(k) * step
             let toCentre = it.position - p
             let wantA = atan2(toCentre.x, -toCentre.y)
-            // Thrown down, it fell in loops of every size: tight curls, long lazy arcs, a kink
-            // where it doubled back.
-            var turn = 3.2 * Noise.perlin(s * 0.55, 3.1, seed: seed) + 1.6 * Noise.perlin(s * 2.1, 7.7, seed: seed) + 0.6
-            if simd_length(toCentre) > it.radius * 0.7 {
+            // Thrown down, it fell in big lazy loops, a tighter curl or two, a kink where it
+            // doubled back.
+            var turn = 2.4 * Noise.perlin(s * 0.45, 3.1, seed: seed) + 0.7 * Noise.perlin(s * 1.7, 7.7, seed: seed) + 0.9
+            if simd_length(toCentre) > it.radius * 0.72 {
                 var da = wantA - a
                 while da > .pi { da -= 2 * .pi }
                 while da < -.pi { da += 2 * .pi }
@@ -423,29 +624,52 @@ enum JettisonBuilder {
             p += SIMD2(sin(a), -cos(a)) * step
             plan.append(p)
         }
-        // Heights: lying flat; where it crosses an earlier pass it rides over it.
-        var lift = [Float](repeating: 0.002, count: plan.count)
+        // The strap rolls a little about its length (a curled edge), now and then more.
+        let roll = plan.indices.map { i -> Float in
+            let s = Float(i) * step
+            return 0.22 * Noise.perlin(s * 1.3, 11.3, seed: seed &+ 1) + 0.3 * max(0, Noise.perlin(s * 0.6, 4.4, seed: seed &+ 2) - 0.25)
+        }
+        // Heights: lying flat, the low edge on the soil; where it crosses an earlier pass it
+        // rides over it.
+        let width: Float = 0.025, thick: Float = 0.0015
+        var lift = roll.map { 0.0012 + abs(sin($0)) * width / 2 }
         for j in plan.indices {
-            for i in 0..<max(0, j - 6) where simd_distance(plan[i], plan[j]) < 0.03 {
-                lift[j] = max(lift[j], lift[i] + 0.0045)
+            for i in 0..<max(0, j - 8) where simd_distance(plan[i], plan[j]) < 0.028 {
+                lift[j] = max(lift[j], lift[i] + 0.003)
             }
         }
-        // Smooth the lifts so the strap bends over crossings.
-        for _ in 0..<3 {
+        for _ in 0..<4 {
             var s = lift
             for i in 1..<(lift.count - 1) { s[i] = max(lift[i], (lift[i - 1] + lift[i] + lift[i + 1]) / 3) }
             lift = s
         }
-        // The 2.5 cm strap rests on the higher of the exact and the drawn (smoothed) ground, so
-        // it neither sinks into the mesh nor hangs over prints.
+        // It rests on the higher of the exact and the drawn (smoothed) ground, so it neither
+        // sinks into the mesh nor hangs over prints.
         let path = zip(plan, lift).map { SIMD3($0.0.x, TVCable.restingGround($0.0, terrain) + $0.1, $0.0.y) }
-        b.add(IG.tint(IG.strap(path, width: 0.025, thickness: 0.0025), M.dustyWhiteDeep * 0.95), m.webbing)
+        var strap = IG.strap(path, width: width, thickness: thick, roll: roll)
+        // Dust: a film over the weave, drifts of it, the edges and underside caked.
+        let target = ItemWeather.dustAlbedo / 0.86
+        let clean = SIMD3<Float>(0.5, 0.48, 0.44)
+        for i in strap.vertices.indices {
+            let v = strap.vertices[i]
+            let q = v.position
+            let drift = Noise.perlin(q.x * 7, q.z * 7, seed: seed &+ 9) + 0.5 * Noise.perlin(q.x * 31, q.z * 31, seed: seed &+ 10)
+            var d: Float = 0.66 + 0.3 * drift
+            if v.normal.y < 0.5 { d = max(d, 0.85) }     // edges and the underside
+            d = min(max(d, 0.15), 0.9)
+            strap.vertices[i].color = ColorMath.packRGBA8(SIMD4(simd_mix(clean, target, SIMD3(repeating: d)), 1))
+        }
+        b.add(strap, m.webbing)
         // The hook at the end: a bent bar and a snap gate.
         let e = path[path.count - 1], e0 = path[path.count - 3]
         let d = simd_normalize((e - e0) * SIMD3(1, 0, 1))
         let side = simd_cross(SIMD3(0, 1, 0), d)
         let hook = [e, e + d * 0.05, e + d * 0.09 + side * 0.02, e + d * 0.08 + side * 0.05, e + d * 0.04 + side * 0.045]
         b.add(Soft.tube(hook.map { $0 + SIMD3(0, 0.004, 0) }, radius: 0.0045, bend: 0.015, sides: 8), m.aluminium)
+        b.add(Shapes.cylinder(from: e + d * 0.04 + side * 0.045 + SIMD3(0, 0.004, 0), to: e + d * 0.005 + SIMD3(0, 0.004, 0), radius: 0.0025, segments: 6), m.brightMetal)
+        // The strap's sewn loop through the hook's eye.
+        b.add(IG.tint(Shapes.chamferedBox(size: SIMD3(0.03, 0.004, width + 0.002), chamfer: 0.001, center: .zero), SIMD3(0.42, 0.4, 0.36))
+              .transformed(by: IG.translation(e - d * 0.012 + SIMD3(0, 0.002, 0)) * simd_float4x4(simd_quatf(from: SIMD3(1, 0, 0), to: d))), m.webbing)
         return b
     }
 
@@ -569,6 +793,18 @@ enum JettisonBuilder {
                   .transformed(by: simd_float4x4(scale: SIMD3(-1, 1, 1))), m.aluminium)
         }
         b.add(Shapes.box(SIMD3(-t, 0, -w / 2), SIMD3(0, h, w / 2)), m.aluminium)
+        // The pan's sharpened front edge, its rolled top rims, and the rivets joining sides to floor.
+        b.add(Shapes.extrude(profile: [SIMD2(0, 0), SIMD2(0.012, 0), SIMD2(0, t)], from: SIMD3(l, 0, -w / 2), to: SIMD3(l, 0, w / 2), up: SIMD3(0, 1, 0)), m.brightMetal)
+        for sz: Float in [-1, 1] {
+            b.add(Shapes.cylinder(from: SIMD3(0, h, sz * w / 2), to: SIMD3(l * 0.7, h, sz * w / 2), radius: 0.0025, segments: 6), m.aluminium)
+            for k in 0..<5 {
+                let x = 0.015 + Float(k) * (l - 0.03) / 4
+                b.add(Shapes.cylinder(from: SIMD3(x, 0.006, sz * (w / 2 + t / 2)), to: SIMD3(x, 0.006, sz * (w / 2 + t / 2 + 0.0012)), radius: 0.0022, segments: 6), m.brightMetal)
+            }
+        }
+        // Hinge block on the back with its locking knob (the angle was set by hand).
+        b.add(Shapes.chamferedBox(size: SIMD3(0.018, 0.03, 0.05), chamfer: 0.003, center: SIMD3(-0.009, h * 0.6, 0)), m.aluminium)
+        b.add(Shapes.cylinder(from: SIMD3(-0.009, h * 0.6, 0.025), to: SIMD3(-0.009, h * 0.6, 0.04), radius: 0.008, segments: 10), m.black)
         // Socket and short shank rising backwards.
         b.add(Shapes.cylinder(from: SIMD3(-0.005, h * 0.6, 0), to: SIMD3(-0.12, h * 0.6 + 0.04, 0), radius: 0.013, segments: 10), m.aluminium)
         b.add(Shapes.cylinder(from: SIMD3(-0.12, h * 0.6 + 0.04, 0), to: SIMD3(-0.15, h * 0.6 + 0.05, 0), radius: 0.017, segments: 10), m.black)
@@ -580,7 +816,9 @@ enum JettisonBuilder {
         var b = MeshBatch()
         let r: Float = 0.0125
         b.add(Shapes.cylinder(from: SIMD3(-0.38, r, 0), to: SIMD3(0.36, r, 0), radius: r, segments: 12), m.aluminium)
-        b.add(Shapes.cylinder(from: SIMD3(0.36, r, -0.07), to: SIMD3(0.36, r, 0.07), radius: 0.014, segments: 10), m.black)       // T grip
+        b.add(IG.ribbedTube([SIMD3(0.36, r, -0.07), SIMD3(0.36, r, 0.07)], radius: 0.014, pitch: 0.008, depth: 0.08, sides: 10), m.black)   // T grip
+        b.add(Shapes.chamferedBox(size: SIMD3(0.03, 0.03, 0.03), chamfer: 0.004, center: SIMD3(0.36, r, 0)), m.aluminium)
+        b.add(Shapes.cylinder(from: SIMD3(-0.31, r + 0.012, 0), to: SIMD3(-0.31, r + 0.017, 0), radius: 0.004, segments: 8), m.brightMetal)   // release button
         b.add(Shapes.cylinder(from: SIMD3(-0.4, r, 0), to: SIMD3(-0.36, r, 0), radius: 0.017, segments: 12), m.brightMetal)      // coupling
         b.add(Shapes.cylinder(from: SIMD3(-0.34, r, 0), to: SIMD3(-0.33, r, 0), radius: 0.016, segments: 12), m.black)
         return b
@@ -590,7 +828,8 @@ enum JettisonBuilder {
     static func tongs(_ m: ItemMaterials) -> MeshBatch {
         var b = MeshBatch()
         b.add(Shapes.cylinder(from: SIMD3(-0.28, 0, 0), to: SIMD3(0.26, 0, 0), radius: 0.009, segments: 10), m.aluminium)
-        b.add(Shapes.cylinder(from: SIMD3(0.26, 0, -0.06), to: SIMD3(0.26, 0, 0.06), radius: 0.012, segments: 10), m.black)
+        b.add(IG.ribbedTube([SIMD3(0.26, 0, -0.06), SIMD3(0.26, 0, 0.06)], radius: 0.012, pitch: 0.008, depth: 0.08, sides: 10), m.black)
+        b.add(Shapes.chamferedBox(size: SIMD3(0.006, 0.05, 0.014), chamfer: 0.0015, center: SIMD3(0.2, -0.04, 0)), m.aluminium)   // trigger
         b.add(Shapes.chamferedBox(size: SIMD3(0.04, 0.02, 0.025), chamfer: 0.004, center: SIMD3(0.22, -0.015, 0)), m.aluminium)
         // Jaws: three curved fingers.
         for k in -1...1 {
@@ -620,6 +859,7 @@ enum JettisonBuilder {
             let a = Float(k) / 3 * 2 * .pi + 0.4
             let d = SIMD3<Float>(0, cos(a), sin(a))
             b.add(Shapes.cylinder(from: SIMD3(-0.02, 0, 0) + d * 0.04, to: SIMD3(-0.24, 0, 0) + d * 0.13, radius: 0.0045, segments: 6), m.aluminium)
+            b.add(Shapes.cylinder(from: SIMD3(-0.235, 0, 0) + d * 0.13, to: SIMD3(-0.25, 0, 0) + d * 0.135, radius: 0.012, segments: 10), m.aluminium)   // foot pad
         }
         return b
     }
@@ -628,10 +868,13 @@ enum JettisonBuilder {
     static func hammer(_ m: ItemMaterials) -> MeshBatch {
         var b = MeshBatch()
         b.add(Shapes.cylinder(from: SIMD3(-0.2, 0, 0), to: SIMD3(0.17, 0, 0), radius: 0.011, segments: 10), m.aluminium)
-        b.add(Shapes.cylinder(from: SIMD3(-0.2, 0, 0), to: SIMD3(-0.08, 0, 0), radius: 0.0135, segments: 10), m.black)   // grip
+        b.add(IG.ribbedTube([SIMD3(-0.2, 0, 0), SIMD3(-0.08, 0, 0)], radius: 0.0135, pitch: 0.007, depth: 0.07, sides: 10), m.black)   // grip
+        b.add(Shapes.cylinder(from: SIMD3(-0.205, 0, 0), to: SIMD3(-0.198, 0, 0), radius: 0.016, segments: 12), m.black)   // end cap
         // Head across the handle end (along Z): face one side, pick the other.
         b.add(Shapes.chamferedBox(size: SIMD3(0.035, 0.03, 0.08), chamfer: 0.004, center: SIMD3(0.18, 0, -0.015)), m.brightMetal)
         b.add(Shapes.cylinder(from: SIMD3(0.18, 0, -0.055), to: SIMD3(0.18, 0, -0.075), radius: 0.017, segments: 12), m.brightMetal)
+        b.add(Shapes.cylinder(from: SIMD3(0.18, 0, -0.075), to: SIMD3(0.18, 0, -0.077), radius: 0.0155, segments: 12), m.aluminium)   // battered face
+        b.add(Shapes.cylinder(from: SIMD3(0.18, 0.016, -0.015), to: SIMD3(0.18, 0.018, -0.015), radius: 0.006, segments: 8), m.aluminium)   // wedge in the eye
         b.add(Shapes.extrude(profile: [SIMD2(-0.016, -0.012), SIMD2(0.016, -0.012), SIMD2(0.004, 0.012), SIMD2(-0.004, 0.012)],
                              from: SIMD3(0.18, 0, 0.025), to: SIMD3(0.18, 0, 0.09), up: SIMD3(1, 0, 0)), m.brightMetal)
         return b
