@@ -160,7 +160,8 @@ enum RockScatter {
                         let d = RockLaw.diameter(u: rng.unit(), dmin: d0, dmax: d1)
                         let shape = Int(rng.unit() * Float(shapeCount)) % shapeCount
                         let yaw = rng.unit() * 2 * .pi
-                        let flat = 0.45 + 0.35 * rng.unit()
+                        // Pebbles are chunky fragments, not flat discs.
+                        let flat = (d < 0.12 ? 0.6 : 0.45) + 0.35 * rng.unit()
                         let width = 0.6 + 0.35 * rng.unit()
                         let burial = 0.12 + 0.38 * rng.unit()
                         let kindU = rng.unit()
