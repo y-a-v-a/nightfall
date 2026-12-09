@@ -94,7 +94,8 @@ struct LanderKit {
         let t = tint ?? self.tint(c)
         let g = Blanket.sheet(size: size, style: s, rng: &rng, pinned: pinned, wrapU: wrapU, tint: t, base: base, extra: extra,
                               tintAt: tintAt)
-        let (clean, dusty) = Self.settleDust(g)
+        // Dust shows grey on the black film, and it slid off its slicker surface: less of it.
+        let (clean, dusty) = Self.settleDust(g, bias: c == .black ? 0.025 : 0)
         add(clean, material(c))
         if !dusty.indices.isEmpty { add(dusty, m.dusty) }
         return g
@@ -104,7 +105,7 @@ struct LanderKit {
     /// the facets that face up most squarely, so it gathers on the flats between creases and
     /// follows the crinkle pattern: often on the deck and the pad tops, now and then on the tops
     /// of struts and ledges, never on the sides. A slow noise lets it drift in patches.
-    static func settleDust(_ g: MeshGeometry) -> (clean: MeshGeometry, dusty: MeshGeometry) {
+    static func settleDust(_ g: MeshGeometry, bias: Float = 0) -> (clean: MeshGeometry, dusty: MeshGeometry) {
         var clean = MeshGeometry(), dusty = MeshGeometry()
         clean.vertices.reserveCapacity(g.vertices.count)
         clean.indices.reserveCapacity(g.indices.count)
@@ -120,6 +121,7 @@ struct LanderKit {
                 var threshold: Float = 0.985
                 if p.y > deck { threshold = 0.94 }
                 else if p.y < 0.45 && r > 3.6 { threshold = 0.975 }
+                threshold += bias
                 let drift = 0.08 * Noise.fbm(p.x * 4, p.z * 4 + p.y * 2, octaves: 2, seed: 979)
                 isDusty = up + drift > threshold
             }
@@ -162,7 +164,13 @@ struct LanderKit {
                        bulge: Float = 0.006, tint: SIMD3<Float>? = nil) {
         let t = tint ?? self.tint(c)
         var s = style
-        if c == .black { s.uvScale = 1 }
+        if c == .black {
+            s.uvScale = 1
+            // Thick blanket round a tube: soft bulges, not the foil's sharp creases (on the
+            // semi-gloss film those glittered like a string of beads).
+            s.slope = (s.slope.lowerBound * 0.4)...(s.slope.upperBound * 0.4)
+            s.density *= 0.5
+        }
         let g = Blanket.wrap(from: a, to: b, radius: radius, style: s, tint: t, rng: &rng, bulge: bulge)
         add(g, material(c))
     }

@@ -263,7 +263,7 @@ enum EASEPBuilder {
         b.add(IG.tint(Shapes.chamferedBox(size: SIMD3(side, thick, side), chamfer: 0.006, center: SIMD3(0, -thick / 2 - 0.002, 0)).transformed(by: toArray), white), m.paint)
         // Face plate with 100 recessed sockets and corner cubes.
         let (plate, cubes, walls) = cubeArray(size: side - 0.02, n: ItemLayout.lrrrCubeGrid)
-        b.add(plate.transformed(by: toArray), m.aluminium)
+        b.add(plate.transformed(by: toArray), m.lrrrFace)
         b.add(walls.transformed(by: toArray), m.brightMetal)
         b.add(cubes.transformed(by: toArray), m.cornerCube)
         // Raised rim round the face.

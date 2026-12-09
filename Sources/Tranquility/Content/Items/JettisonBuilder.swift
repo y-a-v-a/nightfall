@@ -410,7 +410,9 @@ enum JettisonBuilder {
             let s = Float(k) * step
             let toCentre = it.position - p
             let wantA = atan2(toCentre.x, -toCentre.y)
-            var turn = 1.4 * Noise.perlin(s * 0.8, 3.1, seed: seed) + 0.9
+            // Thrown down, it fell in loops of every size: tight curls, long lazy arcs, a kink
+            // where it doubled back.
+            var turn = 3.2 * Noise.perlin(s * 0.55, 3.1, seed: seed) + 1.6 * Noise.perlin(s * 2.1, 7.7, seed: seed) + 0.6
             if simd_length(toCentre) > it.radius * 0.7 {
                 var da = wantA - a
                 while da > .pi { da -= 2 * .pi }
@@ -434,7 +436,9 @@ enum JettisonBuilder {
             for i in 1..<(lift.count - 1) { s[i] = max(lift[i], (lift[i - 1] + lift[i] + lift[i + 1]) / 3) }
             lift = s
         }
-        let path = zip(plan, lift).map { SIMD3($0.0.x, terrain.height(x: $0.0.x, z: $0.0.y) + $0.1, $0.0.y) }
+        // The 2.5 cm strap rests on the higher of the exact and the drawn (smoothed) ground, so
+        // it neither sinks into the mesh nor hangs over prints.
+        let path = zip(plan, lift).map { SIMD3($0.0.x, TVCable.restingGround($0.0, terrain) + $0.1, $0.0.y) }
         b.add(IG.tint(IG.strap(path, width: 0.025, thickness: 0.0025), M.dustyWhiteDeep * 0.95), m.webbing)
         // The hook at the end: a bent bar and a snap gate.
         let e = path[path.count - 1], e0 = path[path.count - 3]

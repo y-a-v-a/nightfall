@@ -81,15 +81,13 @@ enum ItemLayout {
     /// The camera's cable socket (rear of the body), world x/z and height above the ground at the tripod.
     static var cableCameraEnd: SIMD2<Float> { tv + bearingVector(tvBearing + 180) * 0.16 }
 
-    /// The cable as it lies: dense plan points (≈1.5 cm apart) from the MESA drop to the
-    /// tripod, and the height of the cable's centre-line above the ground at each point
-    /// minus the cable radius (0 = resting on the soil). Loops stand up to ~10 cm: the
-    /// cable kept the spiral set of its storage reel in 1/6 g. Crossings are lifted so
-    /// the cable never passes through itself.
-    static var cableRoute: [SIMD2<Float>] { cable.plan }
-    static var cableLift: [Float] { cable.lift }
+    /// The meander amplitude of the cable's route as the terrain's scratch band assumes it.
+    /// The cable itself is laid on the finished ground in 3D (`TVCable`), which solves its own
+    /// amplitude for the 100 ft along that surface; it lands within a few centimetres of this
+    /// (a test keeps the two together), so the scratches stay under the loops.
+    static let cableGuideAmplitude: Float = 0.77
     /// The route's centre (no loops), sparse: for the scratch band the cable dragged (≈0.5 m wide).
-    static var cableGuide: [SIMD2<Float>] { cable.guide }
+    static let cableGuide: [SIMD2<Float>] = cableShape(amplitude: cableGuideAmplitude).guide
 
     // MARK: Jettisoned and left items (5.6, 5.7, 5.8)
 
@@ -140,7 +138,7 @@ enum ItemLayout {
     // MARK: Footprints
 
     /// Ground circles of every object, for rock scatter and bootprint avoidance.
-    /// The cable is not included (use `cableRoute` with `cableRadius`), nor the foil scraps
+    /// The cable is not included (use `TVCable.plan` with `cableRadius`), nor the foil scraps
     /// (use `foilScraps(seed:)`).
     static let footprints: [Footprint] = {
         var f: [Footprint] = [
@@ -265,42 +263,17 @@ enum ItemLayout {
 
     // MARK: The cable's shape
 
+    /// The cable's route on the ground in plan, before it is laid on the terrain.
     struct CableShape: Sendable {
+        /// Dense plan points (≈1.2 cm apart) from where the MESA drop meets the soil to where
+        /// the rise to the camera leaves it.
         var plan: [SIMD2<Float>]
+        /// Height of the cable's underside above the surface it rests on: loops stand up to
+        /// ~10 cm and the spiral set of the storage reel lifts it a little where the coil
+        /// turns over (it kept that set in 1/6 g). 0 = lying on the ground.
         var lift: [Float]
+        /// The route's centre without loops and coil, points ~0.5 m apart.
         var guide: [SIMD2<Float>]
-    }
-
-    /// Length of the two hanging ends (from the MESA down to the soil, and from the soil
-    /// up to the camera), approximated as slightly sagging straight runs.
-    static var cableHangingLength: Float {
-        let mesaEnd = simd_length(SIMD3(cableGroundStart.x - mesa.x, cableMESAHeight, cableGroundStart.y - mesa.y)) * 1.04
-        let camEnd = simd_length(SIMD3(cableGroundEnd.x - cableCameraEnd.x, tvHeight - 0.03, cableGroundEnd.y - cableCameraEnd.y)) * 1.08
-        return mesaEnd + camEnd
-    }
-
-    /// The cable on the ground, built once. The meander amplitude is solved so the cable's
-    /// whole length (ground part plus the two hanging ends) is 100 ft.
-    static let cable: CableShape = {
-        let target = cableLength - cableHangingLength
-        var lo: Float = 0, hi: Float = 3
-        var best = makeCable(amplitude: 1)
-        for _ in 0..<30 {
-            let mid = (lo + hi) / 2
-            let c = makeCable(amplitude: mid)
-            if pathLength(c) < target { lo = mid } else { hi = mid }
-            best = c
-        }
-        return best
-    }()
-
-    static func pathLength(_ c: CableShape) -> Float {
-        var l: Float = 0
-        for i in 1..<c.plan.count {
-            let d = c.plan[i] - c.plan[i - 1]
-            l += simd_length(SIMD3(d.x, c.lift[i] - c.lift[i - 1], d.y))
-        }
-        return l
     }
 
     /// Loops the cable kept from its storage reel: guide arc length where each starts,
@@ -315,7 +288,9 @@ enum ItemLayout {
         Loop(s: 19.8, radius: 0.15, advance: 0.22, side: 1, tilt: 20),
     ]
 
-    private static func makeCable(amplitude: Float) -> CableShape {
+    /// The route for a meander amplitude (m): the same guide wander, loops and coil at any
+    /// amplitude, so the length can be solved for (see `TVCable`).
+    static func cableShape(amplitude: Float) -> CableShape {
         let a = cableGroundStart, b = cableGroundEnd
         let ab = b - a
         let L = simd_length(ab)
@@ -369,13 +344,13 @@ enum ItemLayout {
         }
         if simd_distance(plan.last!, b) > 1e-4 { plan.append(b); lift.append(0) }
         guidePts.append(b)
-        resolveCrossings(plan, &lift)
         return CableShape(plan: plan, lift: lift, guide: guidePts)
     }
 
     /// Lifts the later pass wherever the cable crosses over itself, so the two passes are a
-    /// cable diameter apart, with a smooth ramp either side.
-    private static func resolveCrossings(_ plan: [SIMD2<Float>], _ lift: inout [Float]) {
+    /// cable diameter apart, with a smooth ramp either side. `lift` is any height of the
+    /// centre line (absolute heights work as well as heights above the ground).
+    static func resolveCrossings(_ plan: [SIMD2<Float>], _ lift: inout [Float]) {
         let clearance = 2 * cableRadius + 0.0015
         let cell: Float = 0.02
         var grid: [SIMD2<Int32>: [Int]] = [:]

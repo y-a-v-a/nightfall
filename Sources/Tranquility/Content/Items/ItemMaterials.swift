@@ -29,6 +29,9 @@ struct ItemMaterials {
     /// The fused-silica corner cubes: a mirror trihedral behind a dusty face; with traced
     /// reflections it sends the view back to the viewer (black sky) as the real ones do.
     let cornerCube: MaterialID
+    /// The LRRR face plate round the cubes: bead-blasted, dust-filmed aluminium (satin, part
+    /// diffuse), so the panel reads silver round the dark eyes even out of the sun.
+    let lrrrFace: MaterialID
     /// Solar cells: dark blue-black glass with the silver contact grid (texture).
     let solarCell: MaterialID
     /// The back of the solar panels: white paint on aluminium honeycomb.
@@ -93,8 +96,16 @@ struct ItemMaterials {
         m.normalScale = 1.3
         mylar = scene.add(m)
 
-        m = Material(name: "items.cornercube", baseColor: SIMD3(0.55, 0.58, 0.62), metallic: 1, roughness: 0.07)
+        // Seen off the retro direction a corner cube sends the eye back out past the viewer, to
+        // the black sky: what shows is the silica's front face (4 % Fresnel, a sun or ground
+        // glint) over black. A single traced bounce off mirror facets would show the ground
+        // instead and turn the dark eyes grey (reference 5.5: "round dark eyes").
+        m = Material(name: "items.cornercube", baseColor: SIMD3(0.004, 0.0045, 0.006), metallic: 0, roughness: 0.05)
         cornerCube = scene.add(m)
+
+        m = Material(name: "items.lrrrface", baseColor: SIMD3(0.62, 0.62, 0.61), metallic: 0.55, roughness: 0.5)
+        m.baseColorTexture = dust
+        lrrrFace = scene.add(m)
 
         m = Material(name: "items.solarcell", baseColor: SIMD3(1, 1, 1), metallic: 0, roughness: 0.42)
         m.baseColorTexture = scene.add(ItemTextures.solarCellAlbedo())
@@ -106,8 +117,9 @@ struct ItemMaterials {
         m.baseColorTexture = dust
         panelBack = scene.add(m)
 
-        m = Material(name: "items.flag", baseColor: SIMD3(1, 1, 1), roughness: 0.85)
+        m = Material(name: "items.flag", baseColor: SIMD3(1, 1, 1), roughness: 0.8)
         m.baseColorTexture = scene.add(ItemTextures.flagAlbedo())
+        m.normalTexture = scene.add(ItemTextures.flagNormal())
         m.alphaMode = .mask
         m.alphaCutoff = 0.5
         m.doubleSided = true
@@ -250,27 +262,67 @@ enum ItemTextures {
 
     // MARK: Flag
 
+    /// The flag's surface in its uv (one texture over the 1.52 × 0.91 m cloth, ~1.5 mm per
+    /// texel): the creases of the folds it was packed in for 4 days (a grid: halved twice
+    /// along its length, accordion-folded across), soft wrinkles between them, and the grain
+    /// of the nylon weave.
+    static func flagNormal() -> TextureAsset {
+        TextureGen.normalMap(name: "items.flag.normal", width: 1024, height: 512, texelSize: 0.0016, strength: 1) { u, v in
+            var h: Float = 0
+            // Packing folds: valleys and ridges alternate; each crease wanders a little.
+            // Mostly relaxed after decades: shallow, soft, and fading out along their length.
+            for (k, at) in [Float(0.25), 0.5, 0.75].enumerated() {
+                let d = (v - at - 0.006 * Noise.tileable(u * 9, Float(k), period: 9, seed: 471)) * 0.91
+                let fade = 0.3 + 0.7 * Noise.tileable(u * 5 + 0.5, Float(k) + 3, period: 5, seed: 477)
+                h += (k == 1 ? -1 : 1) * 0.00045 * fade * exp(-(d * d) / (2 * 0.006 * 0.006))
+            }
+            for k in [2, 4, 6] {
+                let at = Float(k) / 8
+                let d = (u - at - 0.004 * Noise.tileable(v * 7, Float(k), period: 7, seed: 472)) * 1.52
+                let fade = 0.3 + 0.7 * Noise.tileable(v * 4 + 0.5, Float(k) + 7, period: 4, seed: 478)
+                h += (k == 4 ? -1 : 1) * 0.00035 * fade * exp(-(d * d) / (2 * 0.007 * 0.007))
+            }
+            // Soft wrinkles: stretched ridged noise in two directions.
+            let r1 = Noise.tileableFBM(u * 6, v * 16, period: 6, octaves: 4, seed: 473)
+            let r2 = Noise.tileableFBM(u * 14, v * 5, period: 14, octaves: 3, seed: 474)
+            h += pow(1 - abs(r1 - 0.5) * 2, 5) * 0.0006 + pow(1 - abs(r2 - 0.5) * 2, 7) * 0.0006
+            // Weave grain (threads are finer than a texel: a faint cross-hatch of noise).
+            h += 0.00004 * Noise.tileable(u * 600, v * 40, period: 600, seed: 475) + 0.00004 * Noise.tileable(u * 60, v * 360, period: 60, seed: 476)
+            return h
+        }
+    }
+
     /// The flag cloth in its own uv (u 0 at the hoist → 1 at the fly, v 0 at the top hem →
-    /// 1 at the bottom). Bleached nylon: near-white with the stripes and canton a faint
-    /// pink-grey and blue-grey ghost; dust in the weave; alpha cuts a frayed, torn fly edge
-    /// and a few splits (the film is brittle after 57 years of UV).
+    /// 1 at the bottom). Bleached nylon (reference 7: "probably ... bleached white"): the dyes
+    /// have faded to a ghost, but not to nothing — the stripes are a pale dusty pink, ~12 %
+    /// darker than the white ones, and the canton a pale slate blue ~25 % darker, so the
+    /// pattern still reads at a few metres. The white stripes are a little greyer where the
+    /// red dye ran into them along the stitched seams. Dust in the weave; alpha cuts a frayed,
+    /// torn fly edge and a few splits (the film is brittle after 57 years of UV).
     static func flagAlbedo() -> TextureAsset {
         TextureGen.color(name: "items.flag.albedo", width: 1024, height: 512) { u, v in
-            let stripe = Int(floor(v * 13))
+            let sv = v * 13
+            let stripe = Int(floor(sv))
             let red = stripe % 2 == 0
             let canton = u < 0.4 && v < 7.0 / 13.0
-            var c = SIMD3<Float>(0.53, 0.52, 0.495)
+            var c = SIMD3<Float>(0.54, 0.53, 0.505)
             if canton {
-                c = SIMD3(0.40, 0.44, 0.52)
+                c = SIMD3(0.36, 0.40, 0.49)
                 // Star ghosts: 50 stars in offset rows, faintly whiter.
                 let su = u / 0.4 * 12, sv = v / (7.0 / 13.0) * 10
                 let iu = Int(floor(su)), iv = Int(floor(sv))
                 if (iu + iv) & 1 == 1 && iu >= 1 && iu <= 11 && iv >= 1 && iv <= 9 {
                     let d = simd_length(SIMD2(su - floor(su) - 0.5, (sv - floor(sv) - 0.5) * 0.9))
-                    if d < 0.3 { c = SIMD3(0.52, 0.525, 0.52) }
+                    if d < 0.3 { c = SIMD3(0.50, 0.505, 0.50) }
                 }
             } else if red {
-                c = SIMD3(0.54, 0.42, 0.40)
+                // Sun-faded unevenly: the dye survives a little better in patches.
+                let fade = Noise.tileableFBM(u * 4 + 0.4, v * 3, period: 4, octaves: 3, seed: 466)
+                c = SIMD3(0.53, 0.40, 0.375) + SIMD3(0.0, 0.04, 0.045) * (fade - 0.5) * 2
+            } else {
+                // Seam lines between stripes, a hair darker.
+                let e = min(sv - floor(sv), 1 - (sv - floor(sv)))
+                if e < 0.04 { c *= 0.95 }
             }
             let n = Noise.tileableFBM(u * 9, v * 5, period: 9, octaves: 4, seed: 461)
             c *= 0.92 + 0.16 * (n - 0.5)

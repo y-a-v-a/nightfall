@@ -36,6 +36,10 @@ enum ItemCameras {
         // The fallen flag from the south, the sun from the right.
         let flagMid = L.flagBase + L.bearingVector(L.flagFallBearing) * 1.35 + L.bearingVector(L.flagCrossbarBearing) * 0.45
         cams["flag"] = look(from: flagMid + SIMD2(0.6, 2.9), height: 1.6, at: flagMid, focal: 30)
+        // The cloth close up: the faded canton and stripes, the weave, the folded fly corner.
+        let flagTop = L.flagBase + L.bearingVector(L.flagFallBearing) * (L.flagStaffLength + 0.02)
+        let flyCorner = flagTop + L.bearingVector(L.flagCrossbarBearing) * 1.0 - L.bearingVector(L.flagFallBearing) * 0.7
+        cams["flag.close"] = look(from: flyCorner + SIMD2(0.35, 1.0), height: 0.75, at: flyCorner, focal: 35)
         // From behind the TV camera along the cable to the lander.
         cams["tv-cable"] = look(from: L.tv + L.bearingVector(L.tvBearing + 180) * 0.9 + SIMD2(0.12, 0), height: 1.62,
                                 at: SIMD2(0, 0), targetHeight: 0.6, focal: 28)

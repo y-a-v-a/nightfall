@@ -115,6 +115,17 @@ enum LanderBody {
                 tape(&kit, f, from: SIMD2(s, y0 + 0.02), to: SIMD2(s, y.upperBound - 0.02), width: 0.045, .black,
                      out: out + 0.01, tint: SIMD3(repeating: kit.rng.range(1.5, 1.9)))
             }
+            // The panel is buttoned to the structure along its pinned top and bottom edges: a
+            // row of small stud fasteners with washers every ~14 cm.
+            for (edge, yy) in [(Blanket.Edges.v0, y0 + 0.02), (Blanket.Edges.v1, y.upperBound - 0.02)] where pins.contains(edge) {
+                let count = max(2, Int(((u.upperBound - u0) / 0.14).rounded()))
+                for i in 0...count {
+                    let s = u0 + 0.05 + (u.upperBound - u0 - 0.1) * Float(i) / Float(count) + kit.rng.range(-0.01, 0.01)
+                    let a = f.point(s, yy, out: out), b = f.point(s, yy, out: out + 0.022)
+                    kit.rod(a, b, radius: 0.0085, kit.m.darkMetal, sides: 6)
+                    kit.rod(b, b + f.n * 0.004, radius: 0.0035, kit.m.aluminium, sides: 5)
+                }
+            }
         }
     }
 

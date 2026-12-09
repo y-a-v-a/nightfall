@@ -101,11 +101,20 @@ enum FlagBuilder {
                 var t = Float(j) / Float(nt) * H
                 var lifted: Float = 0
                 // Corner folded back: mirror across the fold line.
-                let side = simd_dot(SIMD2(s, t) - f0, fn) * cornerSide
+                var side = simd_dot(SIMD2(s, t) - f0, fn) * cornerSide
+                // Vertices within a grid step of the crease sit on it, so the folded edge is a
+                // straight line instead of a saw-tooth of the grid's cells.
+                let snap = 1.05 * max(W / Float(ns), H / Float(nt))
+                if abs(side) < snap {
+                    let q = SIMD2(s, t) - fn * cornerSide * side
+                    s = q.x; t = q.y
+                    side = 0
+                    lifted = 0.0035   // the crease: half way up the turn of the fold
+                }
                 if side > 0 {
                     let q = SIMD2(s, t) - fn * cornerSide * (2 * side)
                     s = q.x; t = q.y
-                    lifted = 0.0035 + 0.012 * min(1, side / 0.06) * max(0, 1 - side / 0.25)
+                    lifted = 0.0065 + 0.01 * min(1, side / 0.06) * max(0, 1 - side / 0.25)
                 }
                 let tn = t / H
                 // Gathering: the hem is held 1.18/1.52 of the cloth's width; lower down it spreads.
@@ -141,11 +150,15 @@ enum FlagBuilder {
                 g.indices += [a, c, d, a, d, bb]
             }
         }
-        // Drape on the terrain (heights above are relative to the soil).
+        // Drape on the terrain (heights above are relative to the soil). The ground mesh is drawn
+        // from heights smoothed over ~5 cm and interpolated linearly between its 2.5 cm vertices,
+        // so over a print or a clod hollow it stands above the exact surface: the cloth rests on
+        // the higher of the two. Then the cloth's own stiffness: it bridges hollows narrower than
+        // a few centimetres (a dilation of the support by a parabola of radius `bend`).
+        let support = drapeSupport(g.vertices.map { SIMD2($0.position.x, $0.position.z) }, columns: ns + 1, rows: nt + 1,
+                                   terrain: terrain)
         for i in g.vertices.indices {
-            var p = g.vertices[i].position
-            p.y += terrain.height(x: p.x, z: p.z) + 0.002
-            g.vertices[i].position = p
+            g.vertices[i].position.y += support[i] + 0.004
         }
         IG.recomputeNormals(&g, weld: 1e-6)
         // Unfolded parts face up; make the winding agree with the normals per triangle.
@@ -156,6 +169,37 @@ enum FlagBuilder {
             if simd_dot(fnrm, vn) < 0 { g.indices.swapAt(t + 1, t + 2) }
         }
         return g
+    }
+
+    /// Height a sheet of cloth rests at over each point of a grid of ground positions (row-major,
+    /// `columns` × `rows`): the higher of the exact surface and the drawn ground mesh, dilated by
+    /// a parabola of radius `bend` over the neighbours within `reach` grid steps (the sheet
+    /// spans small hollows instead of dipping into them).
+    static func drapeSupport(_ plan: [SIMD2<Float>], columns: Int, rows: Int, terrain: LunarTerrain,
+                             bend: Float = 0.06, reach: Int = 3) -> [Float] {
+        let ground = plan.map { p in
+            max(terrain.height(x: p.x, z: p.y), terrain.height(x: p.x, z: p.y, footprint: 0.05) + 0.002)
+        }
+        var out = ground
+        for j in 0..<rows {
+            for i in 0..<columns {
+                let k = j * columns + i
+                var best = ground[k]
+                for dj in -reach...reach {
+                    let jj = j + dj
+                    guard jj >= 0 && jj < rows else { continue }
+                    for di in -reach...reach where di != 0 || dj != 0 {
+                        let ii = i + di
+                        guard ii >= 0 && ii < columns else { continue }
+                        let q = jj * columns + ii
+                        let d2 = simd_distance_squared(plan[k], plan[q])
+                        best = max(best, ground[q] - d2 / (2 * bend))
+                    }
+                }
+                out[k] = best
+            }
+        }
+        return out
     }
 
     // MARK: Solar wind staff

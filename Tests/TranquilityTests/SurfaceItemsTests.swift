@@ -128,16 +128,20 @@ final class SurfaceItemsTests: XCTestCase {
         XCTAssertEqual(heights.max()!, 0.35, accuracy: 0.06)
     }
 
+    private static let cable = TVCable(terrain: .shared)
+
     func testCableLengthAndEnds() {
-        let path = TVBuilder.cablePath(terrain)
-        XCTAssertEqual(TVBuilder.cableLength(terrain), ItemLayout.cableLength, accuracy: 0.4, "100 ft of cable")
+        let path = Self.cable.path
+        // 100 ft measured along the cable's 3D centre line as it lies on the actual ground.
+        XCTAssertEqual(TVCable.length(path), ItemLayout.cableLength, accuracy: 0.05, "100 ft of cable")
+        XCTAssertEqual(TVBuilder.cableLength(terrain), ItemLayout.cableLength, accuracy: 0.05)
         let first = path.first!, last = path.last!
         XCTAssertLessThan(simd_distance(SIMD2(first.x, first.z), ItemLayout.mesa), 0.05)
         XCTAssertEqual(first.y - terrain.height(x: first.x, z: first.z), ItemLayout.cableMESAHeight, accuracy: 0.05)
         XCTAssertLessThan(simd_distance(SIMD2(last.x, last.z), ItemLayout.tv), 0.3)
         XCTAssertEqual(last.y - terrain.height(x: ItemLayout.tv.x, z: ItemLayout.tv.y), ItemLayout.tvHeight, accuracy: 0.08)
         // Between the ends it lies on the soil, loops standing a few inches at most.
-        let lifts = ItemLayout.cableLift
+        let lifts = Self.cable.lift
         XCTAssertGreaterThan(lifts.max()!, 0.05)
         XCTAssertLessThan(lifts.max()!, 0.16)
         // It passes north-east of the flag (the flag stays south-west of the route).
@@ -145,6 +149,44 @@ final class SurfaceItemsTests: XCTestCase {
         let nearestToFlag = guide.min { simd_distance($0, ItemLayout.flagBase) < simd_distance($1, ItemLayout.flagBase) }!
         XCTAssertGreaterThan(nearestToFlag.x, ItemLayout.flagBase.x, "the cable runs east of the flag")
         XCTAssertGreaterThan(simd_distance(nearestToFlag, ItemLayout.flagBase), 1.0)
+    }
+
+    func testCableRestsOnTheGroundIn3D() {
+        let c = Self.cable
+        let r = ItemLayout.cableRadius
+        // Never through the soil (nor through the drawn mesh, which stands above the exact
+        // surface over prints), and mostly lying on it: it bridges hollows, it does not float.
+        // Where neither a loop nor the coil's set lifts it (about half its length), it touches
+        // down: only the spans over hollows stand off, and those by less than a centimetre.
+        var flat = 0, touching = 0, near = 0, worst: Float = .infinity
+        for (p, l) in zip(c.ground, c.lift) {
+            let under = p.y - r - TVCable.restingGround(SIMD2(p.x, p.z), terrain)
+            worst = min(worst, under)
+            guard l < 0.003 else { continue }
+            flat += 1
+            if under < 0.004 { touching += 1 }
+            if under < 0.012 { near += 1 }
+        }
+        XCTAssertGreaterThan(worst, -0.003, "the cable dips into the ground")
+        XCTAssertGreaterThan(Float(flat) / Float(c.ground.count), 0.45, "the cable should mostly lie flat")
+        XCTAssertGreaterThan(Float(touching) / Float(flat), 0.7, "the cable should rest on the soil")
+        XCTAssertGreaterThan(Float(near) / Float(flat), 0.9, "the cable floats over the soil")
+        // Spanning a hollow it stays within its bend: no kinks along the ground part.
+        for i in stride(from: 2, to: c.ground.count, by: 1) where c.lift[i] < 0.003 && c.lift[i - 2] < 0.003 {
+            let a = c.ground[i - 2], b = c.ground[i - 1], d = c.ground[i]
+            let h = simd_distance(SIMD2(a.x, a.z), SIMD2(d.x, d.z))
+            guard h > 0.015 else { continue }
+            let sag = abs(b.y - (a.y + d.y) / 2)
+            XCTAssertLessThan(sag, 0.006, "kink at \(b)")
+        }
+        // The solved route stays with the guide the terrain's scratch band follows.
+        XCTAssertEqual(c.amplitude, ItemLayout.cableGuideAmplitude, accuracy: 0.06)
+        let guide = ItemLayout.cableGuide
+        for p in stride(from: 0, to: c.plan.count, by: 7).map({ c.plan[$0] }) {
+            var d = Float.infinity
+            for k in 1..<guide.count { d = min(d, ItemLayout.distance(p, segment: guide[k - 1], guide[k])) }
+            XCTAssertLessThan(d, 0.4, "the cable strays from its scratch band at \(p)")
+        }
     }
 
     // MARK: On the ground, clear of the lander
@@ -203,7 +245,7 @@ final class SurfaceItemsTests: XCTestCase {
 
     func testCableKeepsClearOfTheObjects() {
         for fp in ItemLayout.footprints where fp.name != "tv" {
-            let d = ItemLayout.cableRoute.map { simd_distance($0, fp.centre) }.min()!
+            let d = Self.cable.plan.map { simd_distance($0, fp.centre) }.min()!
             XCTAssertGreaterThan(d, fp.radius + ItemLayout.cableRadius, "the cable runs through \(fp.name)")
         }
     }

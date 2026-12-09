@@ -65,12 +65,15 @@ struct LanderMaterials {
         gold = foil("lander.foil.gold", SIMD3(0.80, 0.58, 0.20))
         silver = foil("lander.foil.silver", SIMD3(0.86, 0.86, 0.88), roughness: 0.3)
 
-        // Dull black film (black Kapton, Z306-type paint on Inconel): a rough dielectric. Diffuse
-        // 1.5 % plus the 4 % Fresnel sheen gives the solar absorptance of ~0.95 such coatings
-        // have. Rough rather than glossy: in down-sun views the sun sits behind the camera, and a
-        // sun-facing panel catches 3–4× the ground's irradiance, so a narrow retro-reflected lobe
-        // would light it up; a broad one keeps it a dull dark grey.
-        var m = Material(name: "lander.blanket.black", baseColor: SIMD3(repeating: 0.015), roughness: 0.9)
+        // Black film (black Kapton, Z306-type paint on Inconel): a semi-gloss dielectric. Diffuse
+        // 1.5 % plus the 4 % Fresnel sheen is a total reflectance of ~5.5 % (solar absorptance
+        // ~0.94, as such coatings have). A sun-facing panel under the 14° sun catches ~3× the
+        // ground's irradiance, so a higher diffuse albedo alone would put it at a third of the
+        // soil's brightness. A broad, rough lobe (0.9) spread the sheen over every view as well and
+        // turned those panels a flat mid grey; a tighter lobe (0.5–0.72 from the texture) keeps
+        // it in the buckles that face the half vector, so the blanket shows broad broken
+        // highlights and mirrors the black sky elsewhere.
+        var m = Material(name: "lander.blanket.black", baseColor: SIMD3(repeating: 0.015), roughness: 0.72)
         m.normalTexture = scene.add(LanderTextures.blackNormal())
         m.ormTexture = scene.add(LanderTextures.blackORM())
         black = scene.add(m)
