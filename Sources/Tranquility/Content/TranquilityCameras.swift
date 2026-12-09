@@ -32,6 +32,7 @@ enum TranquilityCameras {
         cams["overview"] = aimed(x: 45, z: 45, height: 30, bearing: 315, pitch: -25)
         cams.merge(ItemCameras.all) { current, _ in current }
         cams.merge(LanderCameras.all) { a, _ in a }
+        cams.merge(VisitorCameras.all) { current, _ in current }
         return cams
     }
 
