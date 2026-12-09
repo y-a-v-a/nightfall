@@ -69,13 +69,15 @@ enum TranquilityCameras {
         let lander = SIMD2<Float>(0, 0)
         return [
             all["hero"]!,
-            looking(x: 13, z: 20, at: SIMD2(-1, 24), targetHeight: 0.4),          // the EASEP ahead
-            looking(x: 3.5, z: 25, height: 1.2, at: SIMD2(-1.8, 21.5), targetHeight: 0.3),   // the retroreflector
-            looking(x: 4, z: 33, at: lander, targetHeight: 1.8, focal: 35),       // back to Eagle over the seismometer
+            // South along the east side, the sun on our left, never looking straight down-sun
+            // (there the ground is flat and bright, as it was for the crew).
+            looking(x: 9, z: 19, at: SIMD2(-1, 27), targetHeight: 0.4),            // the EASEP ahead
+            looking(x: 2.5, z: 25.5, height: 1.2, at: SIMD2(-1.8, 21.5), targetHeight: 0.3),   // the retroreflector
+            looking(x: 3, z: 34, at: lander, targetHeight: 1.8, focal: 35),        // back to Eagle over the seismometer
             looking(x: -9, z: 20, at: lander, targetHeight: 1.8),
-            looking(x: -16, z: 4, at: lander, targetHeight: 1.8),                 // up-sun, the ladder side
-            looking(x: -12, z: -3, height: 1.3, at: SIMD2(-8.3, -6.8), targetHeight: 0.1),   // the fallen flag
-            looking(x: -11, z: -14, at: SIMD2(-15.6, -19), targetHeight: 0.8),    // the TV camera
+            looking(x: -16, z: 4, at: lander, targetHeight: 1.8),                  // up-sun, the ladder side
+            looking(x: -9.5, z: -1.5, height: 1.3, at: SIMD2(-8.3, -6.8), targetHeight: 0.1),   // the fallen flag, cross-sun
+            looking(x: -14.5, z: -12.5, at: SIMD2(-15.6, -19), targetHeight: 0.8), // the TV camera, cross-sun
             looking(x: -3, z: -15, at: lander, targetHeight: 1.8),
             looking(x: 11, z: -9, at: lander, targetHeight: 1.8),
             looking(x: 14, z: 3, at: lander, targetHeight: 2.0),

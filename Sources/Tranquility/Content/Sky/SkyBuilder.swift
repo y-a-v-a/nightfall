@@ -61,6 +61,13 @@ enum SkyBuilder {
         if settings.quality == .film { settings.shadows.cascadeResolution = 4096 }
         settings.shadows.directionalContactShadows = true
         settings.gi.exactSkyAboveScene = true
+        // Limits for `--set autoExposure=1` (off by default: the named cameras carry the crew's settings).
+        // Walking round the site the ground is two stops brighter down-sun than up-sun; a meter follows
+        // that, within what a photographer would choose: EV100 11 to 15 by day, -1 to 3 at night. The
+        // black sky fills half of most frames, so the meter reads the brighter half only.
+        settings.post.minEV100 = config.time == .day ? 11 : -1
+        settings.post.maxEV100 = config.time == .day ? 15 : 3
+        settings.post.meteringLowPercentile = 0.6
     }
 
     /// World direction of the Earth's north pole for an observer looking along `direction`.

@@ -51,7 +51,9 @@ TRANQ_TIME=night .build/release/Tranquility      # earthlight, stars and our wor
 - `TRANQ_TIME=day|night`: the morning of the moonwalk (the sun 14° up in the
   east, the Earth 59° up in the west), or the lunar night
 - `TRANQ_SUN=degrees`: another sun elevation for the day
-- `--list` prints the cameras; `--flythrough` and `--video` walk once round the site
+- `--list` prints the cameras; `--flythrough` and `--video` walk once round the site.
+  Add `--set autoExposure=1` for the walk: the ground is about two stops
+  brighter looking down-sun than up-sun, and a meter follows that
 
 The pictures are in [`docs/gallery/tranquility/`](docs/gallery/tranquility/README.md).
 The `high` preset runs in real time here too: 20 to 26 ms per frame on
