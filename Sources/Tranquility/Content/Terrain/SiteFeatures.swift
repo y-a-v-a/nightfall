@@ -15,7 +15,9 @@ struct SiteFeatures: Sendable {
     /// The −Y probe's gouge, ending under the engine bell.
     static let gouge: (SIMD2<Float>, SIMD2<Float>) = (SIMD2(0.55, 2.9), SIMD2(0.12, 0.35))
     /// The TV cable from the MESA, past the flag's north-east side, to the tripod: the
-    /// items' guide line (the route's centre without its loops, points ~0.5 m apart).
+    /// items' guide line (the route's centre without its loops, points ~0.5 m apart), for
+    /// the thin scratches its loops left as they were dragged. The cable itself is laid on
+    /// the finished surface by the items (`TVCable`).
     static let cable: [SIMD2<Float>] = ItemLayout.cableGuide
     static let coreHoles: [SIMD2<Float>] = [SIMD2(-3.5, -6.5), SIMD2(-5.2, -8.9)]
 
@@ -140,15 +142,6 @@ struct SiteFeatures: Sendable {
         for p in cable { lo = simd_min(lo, p); hi = simd_max(hi, p) }
         return (lo - 0.5, hi + 0.5)
     }()
-
-    /// 1 in the band the cable's loops lie in and were dragged across (prints there are
-    /// scuffed smooth and the cable bridges what is left), 0 outside.
-    @inline(__always)
-    func cableBand(_ p: SIMD2<Float>) -> Float {
-        let b = Self.cableBounds
-        guard p.x > b.0.x, p.y > b.0.y, p.x < b.1.x, p.y < b.1.y else { return 0 }
-        return 1 - TMath.smoothstep(0.3, 0.45, abs(cableDistance(p).across))
-    }
 
     /// Albedo multiplier from the engine, the blast and the cable (prints are separate).
     @inline(__always)

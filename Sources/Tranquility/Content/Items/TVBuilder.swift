@@ -97,16 +97,13 @@ enum TVBuilder {
 
     // MARK: Cable
 
-    /// The cable's centre line in the world: the drop from the MESA table edge, the route
-    /// on the soil from `ItemLayout` (with its loops and lifted crossings), and the rise to
-    /// the camera's plug.
-    static func cablePath(_ terrain: LunarTerrain) -> [SIMD3<Float>] {
-        let r = ItemLayout.cableRadius
-        let plan = ItemLayout.cableRoute, lift = ItemLayout.cableLift
-        var ground: [SIMD3<Float>] = []
-        for (p, l) in zip(plan, lift) {
-            ground.append(SIMD3(p.x, terrain.height(x: p.x, z: p.y) + r - 0.0015 + l, p.y))
-        }
+    /// The cable's centre line in the world: the drop from the MESA table edge, the route laid
+    /// on the soil in 3D (`TVCable`, with its loops and lifted crossings), and the rise to the
+    /// camera's plug.
+    static func cablePath(_ terrain: LunarTerrain) -> [SIMD3<Float>] { TVCable(terrain: terrain).path }
+
+    /// The full centre line for a laid ground part (drop, ground, rise), near-duplicates dropped.
+    static func assemble(ground: [SIMD3<Float>], _ terrain: LunarTerrain) -> [SIMD3<Float>] {
         // MESA end: from the table edge down to the first ground point, arriving along the route.
         let mesa = ItemLayout.mesa
         let top = SIMD3(mesa.x, terrain.height(x: mesa.x, z: mesa.y) + ItemLayout.cableMESAHeight, mesa.y)
@@ -141,7 +138,7 @@ enum TVBuilder {
             let t = Float(i) / Float(steps)
             let u = 1 - t
             var p = u * u * u * a + 3 * u * u * t * c1 + 3 * u * t * t * c2 + t * t * t * b
-            let floor = terrain.height(x: p.x, z: p.z) + ItemLayout.cableRadius - 0.0015
+            let floor = TVCable.restingGround(SIMD2(p.x, p.z), terrain) + ItemLayout.cableRadius - 0.0015
             p.y = max(p.y, floor)
             pts.append(p)
         }
@@ -158,11 +155,100 @@ enum TVBuilder {
         return b
     }
 
-    /// Length of the modelled cable (m).
-    static func cableLength(_ terrain: LunarTerrain) -> Float {
-        let p = cablePath(terrain)
+    /// Length of the modelled cable along its 3D centre line (m).
+    static func cableLength(_ terrain: LunarTerrain) -> Float { TVCable.length(cablePath(terrain)) }
+}
+
+/// The TV cable laid on the finished ground in 3D (reference 5.2: 100 ft from the MESA to
+/// the camera, ~8–12 m of slack in loose loops; 3.2: it scraped the ground as it was
+/// dragged). The route in plan comes from `ItemLayout.cableShape`; here it is laid on the
+/// surface the ground mesh actually draws, bridging hollows narrower than its stiffness
+/// allows (a print, a clod pit), with the loops and the coil standing up from that, and the
+/// meander amplitude is solved so the whole cable, the two hanging ends included, measures
+/// 30.5 m along its 3D centre line.
+struct TVCable {
+    /// The solved meander amplitude.
+    let amplitude: Float
+    /// The ground part in plan, and the centre line laid on the soil (world).
+    let plan: [SIMD2<Float>]
+    let ground: [SIMD3<Float>]
+    /// Height of the centre line above where it would rest (loops, coil, crossings):
+    /// 0 = lying on the surface.
+    let lift: [Float]
+    /// The whole centre line: MESA drop, ground, rise to the camera.
+    let path: [SIMD3<Float>]
+
+    /// Bending radius the cable's stiffness allows when it spans a hollow (m), and how far
+    /// along the cable a high point holds it up.
+    static let bendRadius: Float = 0.25
+    static let bridgeReach: Float = 0.2
+
+    init(terrain: LunarTerrain) {
+        // Secant iteration on the amplitude; the 3D length grows smoothly with it.
+        func evaluate(_ a: Float) -> (Float, ItemLayout.CableShape, [SIMD3<Float>], [Float], [SIMD3<Float>]) {
+            let shape = ItemLayout.cableShape(amplitude: a)
+            let (ground, lift) = Self.lay(shape, terrain)
+            let path = TVBuilder.assemble(ground: ground, terrain)
+            return (Self.length(path) - ItemLayout.cableLength, shape, ground, lift, path)
+        }
+        var a0 = ItemLayout.cableGuideAmplitude, a1 = a0 * 0.9
+        var e0 = evaluate(a0), e1 = evaluate(a1)
+        for _ in 0..<10 where abs(e1.0) > 0.005 {
+            let slope = (e1.0 - e0.0) / (a1 - a0)
+            guard abs(slope) > 1e-6 else { break }
+            let a2 = min(max(a1 - e1.0 / slope, 0), 3)
+            a0 = a1; e0 = e1
+            a1 = a2; e1 = evaluate(a2)
+        }
+        let best = abs(e1.0) <= abs(e0.0) ? (a1, e1) : (a0, e0)
+        amplitude = best.0
+        plan = best.1.1.plan
+        ground = best.1.2
+        lift = best.1.3
+        path = best.1.4
+    }
+
+    static func length(_ p: [SIMD3<Float>]) -> Float {
         var l: Float = 0
         for i in 1..<p.count { l += simd_distance(p[i], p[i - 1]) }
         return l
+    }
+
+    /// The surface the cable rests on at a plan point: the exact ground, or the drawn mesh
+    /// where that stands higher (it is built from heights smoothed over ~5 cm, so it fills
+    /// prints and pits a little).
+    static func restingGround(_ p: SIMD2<Float>, _ terrain: LunarTerrain) -> Float {
+        max(terrain.height(x: p.x, z: p.y), terrain.height(x: p.x, z: p.y, footprint: 0.05) + 0.001)
+    }
+
+    /// Lays a route on the ground: the resting surface dilated along the cable by a parabola of
+    /// the bending radius (it spans small hollows and drapes over bumps), the loops and coil
+    /// on top, crossings lifted clear. Returns the centre line and its lift above the rest.
+    static func lay(_ shape: ItemLayout.CableShape, _ terrain: LunarTerrain) -> ([SIMD3<Float>], [Float]) {
+        let plan = shape.plan
+        let n = plan.count
+        var arc = [Float](repeating: 0, count: n)
+        for i in 1..<n { arc[i] = arc[i - 1] + simd_distance(plan[i], plan[i - 1]) }
+        let g = plan.map { restingGround($0, terrain) }
+        var rest = g
+        var lo = 0
+        for i in 0..<n {
+            while arc[i] - arc[lo] > bridgeReach { lo += 1 }
+            var best = g[i]
+            var j = lo
+            while j < n && arc[j] - arc[i] <= bridgeReach {
+                let d = arc[j] - arc[i]
+                best = max(best, g[j] - d * d / (2 * bendRadius))
+                j += 1
+            }
+            rest[i] = best
+        }
+        // The cable's centre a radius up, bedded a millimetre or two into the dust.
+        let r = ItemLayout.cableRadius
+        var y = (0..<n).map { rest[$0] + r - 0.0015 + shape.lift[$0] }
+        ItemLayout.resolveCrossings(plan, &y)
+        let ground = (0..<n).map { SIMD3(plan[$0].x, y[$0], plan[$0].y) }
+        let lift = (0..<n).map { y[$0] - (rest[$0] + r - 0.0015) }
+        return (ground, lift)
     }
 }

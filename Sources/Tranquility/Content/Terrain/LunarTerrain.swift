@@ -131,10 +131,6 @@ struct LunarTerrain: Sendable {
 
     func sample(_ p: SIMD2<Float>, footprint fp: Float, prints: Bool = true, fillets useFillets: Bool = true,
                 curvature: Bool = true) -> Sample {
-        // Under the TV cable the ground is scuffed smooth below ~8 cm (prints dragged over,
-        // clods crushed), and the stiff cable bridges what is left.
-        let band = fp < 0.08 ? features.cableBand(p) : 0
-        let fp = fp + (0.08 - fp) * band
         let d2 = simd_length_squared(p)
         let d = sqrt(d2)
         var h = base(p, d: d, footprint: fp)
@@ -165,9 +161,10 @@ struct LunarTerrain: Sendable {
         h += features.height(p, footprint: fp)
         var inside: Float = 0
         if prints {
-            // In the cable's band the dragged loops half erased the prints.
-            let e = printField.evaluate(p, footprint: fp + (0.14 - fp) * band)
-            h += e.height * (1 - 0.5 * band)
+            // Prints and relief continue under the TV cable: it rests on them (the items lay it
+            // on this surface in 3D, bridging small hollows), it did not wipe them out.
+            let e = printField.evaluate(p, footprint: fp)
+            h += e.height
             inside = e.inside
         }
         if useFillets { h += fillets.height(p, footprint: fp) }
@@ -389,7 +386,7 @@ struct TerrainLayout: Sendable {
     func disturbance(x: Float, z: Float) -> Float { disturbanceMap.sample(SIMD2(x, z)) }
 
     /// The site map: albedo multiplier from the engine-swept zone (brighter, streaked),
-    /// the blast halo, the cable band and the trampled soil (15-30 % darker).
+    /// the blast halo, the cable's scratch band and the trampled soil (15-30 % darker).
     func siteMap(_ p: SIMD2<Float>) -> Float {
         features.albedo(p) * (1 - 0.24 * disturbanceMap.sample(p))
     }
