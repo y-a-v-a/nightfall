@@ -70,10 +70,10 @@ struct LanderMaterials {
         // ~0.94, as such coatings have). A sun-facing panel under the 14° sun catches ~3× the
         // ground's irradiance, so a higher diffuse albedo alone would put it at a third of the
         // soil's brightness. A broad, rough lobe (0.9) spread the sheen over every view as well and
-        // turned those panels a flat mid grey; a tighter lobe (0.45–0.65 from the texture) keeps
+        // turned those panels a flat mid grey; a tighter lobe (0.5–0.72 from the texture) keeps
         // it in the buckles that face the half vector, so the blanket shows broad broken
         // highlights and mirrors the black sky elsewhere.
-        var m = Material(name: "lander.blanket.black", baseColor: SIMD3(repeating: 0.015), roughness: 0.65)
+        var m = Material(name: "lander.blanket.black", baseColor: SIMD3(repeating: 0.015), roughness: 0.72)
         m.normalTexture = scene.add(LanderTextures.blackNormal())
         m.ormTexture = scene.add(LanderTextures.blackORM())
         black = scene.add(m)

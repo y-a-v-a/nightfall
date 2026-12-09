@@ -15,29 +15,36 @@ enum LanderTextures {
 
     // MARK: Foil (aluminised Kapton and Mylar), one repeat = 0.5 m
 
-    /// Fine crinkles the geometry cannot carry: straight, sharp creases a few millimetres to
-    /// a few centimetres apart, so each facet is a small flat mirror. Tileable.
+    /// Crinkles the geometry cannot carry, from 1 to 8 cm (log-distributed: many small, a few
+    /// large) with a sparse, gentle scatter of millimetre creases. In slow patches the film
+    /// lies smoother, so a panel has broad mirror-like facets beside crinkled clusters instead
+    /// of one even glitter: dense high-slope millimetre creases each caught the sun on their
+    /// own and sparkled uniformly at 15 m. Tileable.
     static func foilNormal(size: Int = 1024) -> TextureAsset {
         var rng = ContentRNG(seed: 0xF011)
         // One repeat = 0.5 m, so 0.01 = 5 mm.
-        let fine = CrinkleField(size: SIMD2(1, 1), density: 700, width: 0.012...0.04, length: 0.04...0.14,
-                                slope: 0.04...0.12, rng: &rng, period: SIMD2(1, 1))
-        let mid = CrinkleField(size: SIMD2(1, 1), density: 160, width: 0.04...0.1, length: 0.1...0.3,
-                               slope: 0.05...0.15, rng: &rng, period: SIMD2(1, 1))
+        let fine = CrinkleField(size: SIMD2(1, 1), density: 220, width: 0.006...0.025, length: 0.02...0.09,
+                                slope: 0.02...0.06, rng: &rng, period: SIMD2(1, 1))
+        let mid = CrinkleField(size: SIMD2(1, 1), density: 110, width: 0.02...0.16, length: 0.06...0.5,
+                               slope: 0.04...0.13, rng: &rng, period: SIMD2(1, 1), sizeSkew: 1.5)
         return TextureGen.normalMap(name: "lander.foil.normal", width: size, texelSize: 1 / Float(size), strength: 1) { u, v in
-            fine.height(SIMD2(u, v)) + mid.height(SIMD2(u, v))
+            let calm = Noise.tileableFBM(u * 5 + 0.7, v * 5, period: 5, octaves: 3, seed: 24)
+            let k: Float = 0.25 + 0.75 * CrinkleField.smooth((calm - 0.38) / 0.24)
+            return k * (fine.height(SIMD2(u, v)) + mid.height(SIMD2(u, v)))
         }
     }
 
-    /// r = occlusion, g = roughness multiplier (material roughness 0.25: 0.12–0.25 inside facets),
-    /// b = metallic.
+    /// r = occlusion, g = roughness multiplier (material roughness 0.25: 0.1–0.25), b = metallic.
+    /// Gloss varies in patches a few centimetres to a decimetre across, so some facets are
+    /// sharp mirrors and others throw a softer, broader highlight.
     static func foilORM(size: Int = 256) -> TextureAsset {
         TextureGen.orm(name: "lander.foil.orm", width: size) { u, v in
-            let n = Noise.tileableFBM(u * 24, v * 24, period: 24, octaves: 3, seed: 11)
+            let n = Noise.tileableFBM(u * 9, v * 9, period: 9, octaves: 3, seed: 11)
+            let big = Noise.tileableFBM(u * 3 + 0.2, v * 3, period: 3, octaves: 2, seed: 12)
             let speck = Noise.tileable(u * 120, v * 120, period: 120, seed: 13)
-            var g = 0.5 + 0.3 * n
-            if speck > 0.9 { g += 0.2 }
-            return SIMD3(1, min(max(g, 0.48), 1), 1)
+            var g = 0.35 + 0.45 * n + 0.35 * (big - 0.5)
+            if speck > 0.92 { g += 0.15 }
+            return SIMD3(1, min(max(g, 0.4), 1), 1)
         }
     }
 
@@ -63,7 +70,7 @@ enum LanderTextures {
     static func blackNormal(size: Int = 512) -> TextureAsset {
         var rng = ContentRNG(seed: 0xB1AC)
         let buckle = CrinkleField(size: SIMD2(1, 1), density: 90, width: 0.03...0.16, length: 0.1...0.45,
-                                  slope: 0.14...0.4, rng: &rng, period: SIMD2(1, 1))
+                                  slope: 0.12...0.34, rng: &rng, period: SIMD2(1, 1))
         let swell = CrinkleField(size: SIMD2(1, 1), density: 10, width: 0.15...0.32, length: 0.35...0.9,
                                  slope: 0.06...0.14, rng: &rng, period: SIMD2(1, 1))
         let crinkle = CrinkleField(size: SIMD2(1, 1), density: 240, width: 0.008...0.03, length: 0.03...0.1,
@@ -103,7 +110,7 @@ enum LanderTextures {
         }
     }
 
-    /// Roughness multiplier on 0.65: 0.45–0.65. Semi-gloss film, rougher where dust and
+    /// Roughness multiplier on 0.72: 0.5–0.72. Semi-gloss film, rougher where dust and
     /// handling scuffed it.
     static func blackORM(size: Int = 256) -> TextureAsset {
         TextureGen.orm(name: "lander.black.orm", width: size) { u, v in

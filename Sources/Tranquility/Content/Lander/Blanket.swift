@@ -25,9 +25,13 @@ struct CrinkleField {
 
     /// Folds scattered over `size` (from the origin) at `density` per m²; widths and lengths in
     /// metres; `slope` = crease height / width (facet tilt). `period` wraps both axes (textures).
+    /// `sizeSkew` > 0 draws each fold's width and length together, log-uniformly over their
+    /// ranges with the unit variate raised to `sizeSkew` (> 1: mostly small folds, a few big
+    /// ones), so the facets between creases come in a wide range of sizes; 0 draws them
+    /// uniformly and independently.
     init(size: SIMD2<Float>, density: Float, width: ClosedRange<Float>, length: ClosedRange<Float>,
          slope: ClosedRange<Float>, rng: inout ContentRNG, period: SIMD2<Float>? = nil, direction: SIMD2<Float>? = nil,
-         directionBias: Float = 0) {
+         directionBias: Float = 0, sizeSkew: Float = 0) {
         self.period = period
         cell = max(width.upperBound, length.upperBound) * 1.05
         let count = max(1, Int(size.x * size.y * density))
@@ -40,11 +44,20 @@ struct CrinkleField {
                 a = atan2(d.y, d.x) + .pi / 2 + rng.gauss() * 0.25
             }
             let t = SIMD2(cos(a), sin(a))
-            let w = rng.range(width.lowerBound, width.upperBound)
+            var w = rng.range(width.lowerBound, width.upperBound)
             let s = rng.range(slope.lowerBound, slope.upperBound)
-            let amp = (rng.chance(0.5) ? 1 : -1) * w * s
-            folds.append(Fold(c: c, n: SIMD2(-t.y, t.x), t: t, amp: amp, width: w,
-                              halfLength: rng.range(length.lowerBound, length.upperBound) * 0.5))
+            let amp = (rng.chance(0.5) ? 1 : -1) * s
+            var len = rng.range(length.lowerBound, length.upperBound)
+            if sizeSkew > 0 {
+                let k = pow(rng.unit(), sizeSkew)
+                let jitter = rng.range(-0.15, 0.15)
+                func logLerp(_ r: ClosedRange<Float>, _ x: Float) -> Float {
+                    r.lowerBound * pow(r.upperBound / r.lowerBound, min(max(x, 0), 1))
+                }
+                w = logLerp(width, k)
+                len = logLerp(length, k + jitter)
+            }
+            folds.append(Fold(c: c, n: SIMD2(-t.y, t.x), t: t, amp: amp * w, width: w, halfLength: len * 0.5))
         }
         for (i, f) in folds.enumerated() {
             let r = max(f.width, f.halfLength)
@@ -120,13 +133,17 @@ enum Blanket {
         /// Crease direction preference: creases run along this (u, v) direction with probability `creaseBias`.
         var creaseAlong: SIMD2<Float>? = nil
         var creaseBias: Float = 0
+        /// Fold size distribution (see `CrinkleField.init`): 0 = uniform.
+        var sizeSkew: Float = 0
 
-        /// Hand-crinkled Kapton: facets of 5–20 cm between sharp creases.
-        static let foil = Style(density: 85, width: 0.03...0.12, length: 0.1...0.36, slope: 0.3...0.75, billow: 0.03, lumps: 0.006,
-                                cell: 0.018)
+        /// Hand-crinkled Kapton: facets from a few centimetres to a quarter metre between sharp
+        /// creases (many small folds, a few long ones), so a panel shows broad mirror patches
+        /// where one big facet catches the sun beside clusters of small glints.
+        static let foil = Style(density: 56, width: 0.025...0.24, length: 0.08...0.7, slope: 0.3...0.85, billow: 0.03, lumps: 0.008,
+                                cell: 0.018, facetTint: 0.05, sizeSkew: 1.7)
         /// Big glossy facets (the forward face, pad tops).
-        static let glossy = Style(density: 40, width: 0.06...0.2, length: 0.2...0.6, slope: 0.3...0.65, billow: 0.04,
-                                  lumps: 0.008, cell: 0.022)
+        static let glossy = Style(density: 26, width: 0.04...0.32, length: 0.12...0.9, slope: 0.3...0.75, billow: 0.04,
+                                  lumps: 0.01, cell: 0.022, facetTint: 0.05, sizeSkew: 1.4)
         /// Thick black blanket: pillowed between its tapes, buckled in broad soft folds where it
         /// was pressed round the structure (the normal map carries the smaller wrinkles).
         static let black = Style(density: 22, width: 0.1...0.32, length: 0.3...0.9, slope: 0.03...0.08, billow: 0.04,
@@ -164,7 +181,8 @@ enum Blanket {
         // CrinkleField's `direction` is across the crease.
         let across = style.creaseAlong.map { SIMD2($0.y, -$0.x) }
         let field = CrinkleField(size: size, density: style.density, width: style.width, length: style.length, slope: style.slope,
-                                 rng: &rng, period: wrapU ? SIMD2(size.x, 1e6) : nil, direction: across, directionBias: style.creaseBias)
+                                 rng: &rng, period: wrapU ? SIMD2(size.x, 1e6) : nil, direction: across, directionBias: style.creaseBias,
+                                 sizeSkew: style.sizeSkew)
         let lumpSeed = UInt32(truncatingIfNeeded: rng.next())
         let uvOffset = SIMD2(rng.range(0, 7), rng.range(0, 7))
         let nu = max(1, Int((size.x / style.cell).rounded(.up)))
