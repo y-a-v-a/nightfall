@@ -1,0 +1,244 @@
+import DemoKit
+import Nightfall
+import simd
+@testable import Tranquility
+import XCTest
+
+/// The visitors: the companion's build and footing, the hidden photographer,
+/// the night lights, the distances kept from the 1969 site, budgets.
+final class VisitorsTests: XCTestCase {
+    private func config(_ time: SiteTime) -> TranquilityConfig {
+        var c = TranquilityConfig()
+        c.time = time
+        return c
+    }
+
+    /// A scene with only the visitors in it.
+    private func visitorsScene(_ time: SiteTime) -> Scene {
+        let scene = Scene()
+        let c = config(time)
+        VisitorsBuilder.build(scene: scene, config: c, terrain: .shared, rng: ContentRNG(seed: c.seed).fork("visitors"))
+        return scene
+    }
+
+    private func instance(_ scene: Scene, named name: String) throws -> Instance {
+        try XCTUnwrap(scene.instances.first { $0.name == name }, "no instance '\(name)'")
+    }
+
+    private func worldBounds(_ scene: Scene, _ inst: Instance) -> AABB {
+        scene.meshes[inst.mesh.index].bounds.transformed(by: inst.transform)
+    }
+
+    // MARK: The companion
+
+    func testCompanionIsAboutOnePointNineMetresTall() throws {
+        let scene = visitorsScene(.day)
+        let b = worldBounds(scene, try instance(scene, named: "visitor companion"))
+        let ground = LunarTerrain.shared.height(x: VisitorLayout.companion.x, z: VisitorLayout.companion.y)
+        let height = b.max.y - ground
+        XCTAssertGreaterThan(height, 1.84, "suited figure too short: \(height) m")
+        XCTAssertLessThan(height, 1.95, "suited figure too tall: \(height) m")
+        // Standing, not sprawled: the figure fits in a 1.3 m square (it stands diagonally).
+        XCTAssertLessThan(b.max.x - b.min.x, 1.3)
+        XCTAssertLessThan(b.max.z - b.min.z, 1.3)
+    }
+
+    func testBothBootsRestOnTheGroundSunkACentimetreOrTwo() throws {
+        let scene = Scene()
+        let m = VisitorMaterials(scene: scene, config: config(.day), lampNits: 1, panelNits: 1)
+        let (sk, place) = VisitorsBuilder.companionSkeleton()
+        let figure = SuitFigure.build(sk, detail: .full, m: m)
+        XCTAssertEqual(figure.soles.count, 2)
+        for sole in figure.soles {
+            let w = place.transformPoint(sole)
+            let sink = LunarTerrain.shared.height(x: w.x, z: w.z) - w.y
+            XCTAssertGreaterThan(sink, 0.008, "boot floats: \(sink) m into the ground")
+            XCTAssertLessThan(sink, 0.025, "boot buried: \(sink) m into the ground")
+        }
+        // The lowest point of the figure is a boot sole, within the same band.
+        let b = worldBounds(scene, Instance(mesh: scene.add(try XCTUnwrap(figure.batch.mesh(name: "f"))), transform: place))
+        let lowest = figure.soles.map { place.transformPoint($0) }.map { LunarTerrain.shared.height(x: $0.x, z: $0.z) }.min()!
+        XCTAssertGreaterThan(b.min.y, lowest - 0.04)
+        // Both feet carry the figure: the ankles are apart and under the body.
+        XCTAssertGreaterThan(simd_distance(sk.left.ankle, sk.right.ankle), 0.2)
+        let hips = 0.5 * (sk.left.hip + sk.right.hip)
+        XCTAssertLessThan(simd_length(SIMD2(hips.x, hips.z)), 0.15)
+    }
+
+    func testCompanionLooksAtTheDescentStage() {
+        let (sk, place) = VisitorsBuilder.companionSkeleton()
+        let forward = simd_normalize(place.transformDirection(sk.chest.transformDirection(SIMD3(0, 0, 1))))
+        let toStage = simd_normalize(SIMD3(0, 0, 0) - place.translation)
+        let flat = simd_normalize(SIMD2(forward.x, forward.z))
+        XCTAssertGreaterThan(simd_dot(flat, simd_normalize(SIMD2(toStage.x, toStage.z))), cos(15 * Float.pi / 180))
+    }
+
+    // MARK: The photographer
+
+    func testPhotographerOnlyCastsAShadowAndStandsUnderTheHeroCamera() throws {
+        let scene = visitorsScene(.day)
+        let p = try instance(scene, named: "visitor photographer (shadow only)")
+        XCTAssertEqual(p.flags, [.castsShadow, .isStatic])
+        XCTAssertFalse(p.flags.contains(.visible), "the photographer must never be drawn")
+        XCTAssertFalse(p.flags.contains(.rayTraced), "rays must not see the photographer")
+        let hero = try XCTUnwrap(TranquilityCameras.all["hero"])
+        XCTAssertEqual(hero.position.x, VisitorLayout.photographer.x, accuracy: 1e-4)
+        XCTAssertEqual(hero.position.z, VisitorLayout.photographer.y, accuracy: 1e-4)
+        let b = worldBounds(scene, p)
+        let centre = 0.5 * (b.min + b.max)
+        XCTAssertLessThan(simd_distance(SIMD2(centre.x, centre.z), VisitorLayout.photographer), 0.35)
+        // The camera is above the photographer's chest, not floating off to the side.
+        XCTAssertGreaterThan(hero.position.y, b.min.y + 1.4)
+        XCTAssertLessThan(hero.position.y, b.max.y + 0.1)
+    }
+
+    // MARK: Lights
+
+    func testDayHasNoAreaLights() {
+        XCTAssertTrue(visitorsScene(.day).areaLights.isEmpty)
+    }
+
+    func testNightLightsAreSane() throws {
+        let scene = visitorsScene(.night)
+        XCTAssertEqual(scene.areaLights.count, 4, "two work lights and two helmet lamps")
+        var panels = 0
+        for light in scene.areaLights {
+            XCTAssertGreaterThan(light.luminance, 1_000)
+            XCTAssertLessThan(light.luminance, 1e7)
+            XCTAssertGreaterThanOrEqual(light.range, 15)
+            XCTAssertLessThanOrEqual(light.range, 80)
+            XCTAssertNotEqual(light.shadowMode, .none)
+            XCTAssertFalse(light.volumetric, "no air to scatter in")
+            if case .rect(let w, let h) = light.shape {
+                panels += 1
+                XCTAssertEqual(w, 0.30, accuracy: 1e-4)
+                XCTAssertEqual(h, 0.20, accuracy: 1e-4)
+                // Lumens of a Lambertian panel: pi L A. "A few thousand".
+                let lumens = Float.pi * light.luminance * light.area
+                XCTAssertGreaterThan(lumens, 2_000)
+                XCTAssertLessThan(lumens, 10_000)
+                // Illuminance on the stage at the aim point: a few to a few tens of lux.
+                let p = light.transform.translation
+                let fwd = -simd_normalize(light.transform.columns.2.xyz)
+                let d = VisitorLayout.aimPoint - p
+                let lux = light.peakIntensity * max(0, simd_dot(fwd, simd_normalize(d))) / simd_length_squared(d)
+                XCTAssertGreaterThan(lux, 3, "panel at \(p) gives \(lux) lx on the stage")
+                XCTAssertLessThan(lux, 40)
+                XCTAssertGreaterThan(simd_dot(fwd, simd_normalize(d)), 0.99, "panel not aimed at the stage")
+                XCTAssertLessThan(simd_length(d), light.range * 0.5, "the stage sits in the range window's fade")
+            }
+        }
+        XCTAssertEqual(panels, 2)
+        XCTAssertTrue(visitorsScene(.night).areaLights.allSatisfy { $0.color.x > 0.9 })
+    }
+
+    // MARK: Respect for the site
+
+    /// Object table positions (reference section 8) that are points on the ground.
+    private let objectTable: [(String, SIMD2<Float>)] = [
+        ("footpad +Z", SIMD2(-4.14, 0.98)), ("footpad -Z", SIMD2(4.14, -0.98)),
+        ("footpad +Y", SIMD2(-0.98, -4.14)), ("footpad -Y", SIMD2(0.98, 4.14)),
+        ("ladder", SIMD2(-3.1, 0.74)), ("porch", SIMD2(-2.53, 0.6)), ("MESA", SIMD2(-2.1, -1.3)),
+        ("flag", SIMD2(-8.3, -6.8)), ("SWC", SIMD2(-3.9, -7.1)), ("TV camera", SIMD2(-15.6, -19.0)),
+        ("PSEP", SIMD2(-0.2, 28.5)), ("LRRR", SIMD2(-1.8, 21.5)), ("LRRR cover", SIMD2(1.15, 23.05)),
+        ("LRRR fitting", SIMD2(-1.15, 21.8)), ("Hasselblad", SIMD2(-3, -1)), ("IVA camera", SIMD2(-5.5, 1)),
+        ("ALSCC", SIMD2(-4, -0.5)), ("PLSS 1", SIMD2(-5.5, 0.5)), ("PLSS 2", SIMD2(-6.5, 2.0)),
+        ("jettison bag", SIMD2(-1.0, 2.1)), ("memorial packet", SIMD2(-5, 0.5)), ("Kapton cover", SIMD2(4.0, -0.6)),
+        ("contingency sampler", SIMD2(-4.5, 1.5)),
+    ]
+
+    /// Craters of the object table: centre and radius.
+    private let craters: [(String, SIMD2<Float>, Float)] = [
+        ("Little West", SIMD2(68, -2), 16.5), ("Double Crater W", SIMD2(-19.3, 9.6), 7),
+        ("Double Crater E", SIMD2(-7.4, 12.9), 6.5), ("West Crater", SIMD2(527, 126), 90),
+    ]
+
+    /// Where we put things, with the radius of what stands there.
+    private var placements: [(String, SIMD2<Float>, Float)] {
+        var p: [(String, SIMD2<Float>, Float)] = [
+            ("companion", VisitorLayout.companion, 0.4), ("photographer", VisitorLayout.photographer, 0.4),
+            ("camera case", VisitorLayout.cameraCase, 0.3), ("stake", VisitorLayout.stake, 0.2),
+        ]
+        for (i, l) in VisitorLayout.workLights.enumerated() { p.append(("work light \(i)", l, 0.65)) }
+        return p
+    }
+
+    func testEverythingKeepsTwoMetresFromTheObjectTable() {
+        for (what, p, r) in placements {
+            // The descent stage: 4.34 m across corners.
+            XCTAssertGreaterThan(simd_length(p) - r, 2.17 + 2, "\(what) too close to the descent stage")
+            for (item, q) in objectTable {
+                XCTAssertGreaterThan(simd_distance(p, q) - r, 2, "\(what) within 2 m of the \(item)")
+            }
+            for (name, c, radius) in craters {
+                XCTAssertGreaterThan(simd_distance(p, c) - r, radius, "\(what) inside \(name)")
+            }
+        }
+    }
+
+    func testEverythingStaysOffThe1969Tracks() {
+        // Reference 5.9 as shapes: the trampled core round the LM (15 m E-W x 20 m N-S, centred 3 m NW),
+        // the path to the TV, the path to the EASEP, Armstrong's run to Little West and back.
+        func segment(_ p: SIMD2<Float>, _ a: SIMD2<Float>, _ b: SIMD2<Float>) -> Float {
+            let ab = b - a
+            let t = min(max(simd_dot(p - a, ab) / max(simd_length_squared(ab), 1e-9), 0), 1)
+            return simd_distance(p, a + ab * t)
+        }
+        let bands: [(String, SIMD2<Float>, SIMD2<Float>, Float)] = [
+            ("TV path", SIMD2(-2.1, -1.3), SIMD2(-15.6, -19.0), 1.5),
+            ("EASEP path", SIMD2(3, 3), SIMD2(-1.8, 21.5), 1.5),
+            ("PSEP patch", SIMD2(-1.8, 21.5), SIMD2(-0.2, 28.5), 4),
+            ("run out", SIMD2(10, 5), SIMD2(17, 10.1), 1),
+            ("run out", SIMD2(17, 10.1), SIMD2(56.1, 8.6), 1),
+            ("run back", SIMD2(56.1, 8.6), SIMD2(34, 9), 1),
+            ("run back", SIMD2(34, 9), SIMD2(10, 5), 1),
+            ("run start", SIMD2(4, 2), SIMD2(10, 5), 1),
+            ("Armstrong's SEQ photo station", SIMD2(11.9, 6.2), SIMD2(11.9, 6.2), 0.8),
+        ]
+        for (what, p, r) in placements {
+            let e = (p - SIMD2(-2.1, -2.1)) / SIMD2(7.5, 10)
+            XCTAssertGreaterThan(simd_length(e), 1.15, "\(what) on the trampled ground round the LM")
+            for (name, a, b, half) in bands {
+                XCTAssertGreaterThan(segment(p, a, b) - r, half + 0.4, "\(what) on the \(name)")
+            }
+        }
+    }
+
+    // MARK: Budgets, validity, determinism
+
+    func testBudgets() {
+        for time in SiteTime.allCases {
+            let scene = visitorsScene(time)
+            let tris = scene.meshes.reduce(0) { $0 + $1.triangleCount }
+            XCTAssertLessThan(tris, 300_000, "\(time): \(tris) triangles")
+            let draws = scene.instances.reduce(0) { $0 + scene.meshes[$1.mesh.index].submeshes.count }
+            XCTAssertLessThanOrEqual(draws, 20, "\(time): \(draws) draws")
+            XCTAssertLessThanOrEqual(scene.instances.count, 4)
+        }
+    }
+
+    func testSceneValidatesDayAndNight() throws {
+        for time in SiteTime.allCases {
+            let scene = try TranquilityScene(config: config(time)).makeScene()
+            XCTAssertNoThrow(try scene.validate(), "\(time)")
+        }
+    }
+
+    func testCamerasAreListed() {
+        let all = TranquilityCameras.all
+        for name in ["visitor-companion", "visitor-visor", "visitor-shadow", "visitor-night"] {
+            XCTAssertNotNil(all[name], name)
+        }
+    }
+
+    func testDeterministic() {
+        let a = visitorsScene(.night), b = visitorsScene(.night)
+        XCTAssertEqual(a.meshes.count, b.meshes.count)
+        for (ma, mb) in zip(a.meshes, b.meshes) {
+            XCTAssertEqual(ma.vertices.count, mb.vertices.count)
+            XCTAssertEqual(ma.indices, mb.indices)
+            XCTAssertTrue(zip(ma.vertices, mb.vertices).allSatisfy { $0.position == $1.position && $0.color == $1.color })
+        }
+        XCTAssertEqual(a.areaLights.map(\.transform.translation), b.areaLights.map(\.transform.translation))
+    }
+}
