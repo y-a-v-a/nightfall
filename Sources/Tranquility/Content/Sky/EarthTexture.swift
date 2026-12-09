@@ -174,18 +174,23 @@ enum EarthTexture {
     }
 
     private static func cloudOpacity(latitude: Float, point: SIMD3<Float>, seed: UInt32) -> Float {
-        let q = point * 3.2
+        let q = point * 2.6
         let warp = SIMD3(noise(q, seed: seed &+ 101), noise(q + SIMD3(7, 3, 11), seed: seed &+ 102),
                          noise(q + SIMD3(13, 9, 2), seed: seed &+ 103))
-        // Tangential displacement curls weather systems without a longitude seam or polar pinch.
-        let curled = point * 9 + simd_cross(point, warp) * 2.8 + warp * 1.2
-        let weather = fractal(curled, seed: seed &+ 211, octaves: 5)
+        // Tangential displacement curls weather systems a little, without a longitude seam or
+        // polar pinch. Large systems set where cloud is; a finer field breaks it into cells
+        // and streets, so the decks have ragged, translucent edges instead of painted swirls.
+        let curled = point * 5.5 + simd_cross(point, warp) * 1.0 + warp * 0.4
+        let systems = fractal(curled, seed: seed &+ 211, octaves: 4)
+        let cells = fractal(point * 31 + warp * 1.6, seed: seed &+ 307, octaves: 5)
+        let weather = systems * 0.8 + cells * 0.5
         let lat = abs(latitude)
         let itcz = 1 - smooth(3, 15, lat)
         let subtropics = smooth(12, 23, lat) * (1 - smooth(28, 38, lat))
         let stormBelt = smooth(30, 45, lat) * (1 - smooth(60, 75, lat))
         let threshold: Float = 0.005 - itcz * 0.13 + subtropics * 0.14 - stormBelt * 0.06
-        return smooth(-0.13, 0.17, weather - threshold)
+        let density = weather - threshold + 0.095
+        return smooth(-0.04, 0.34, density) * (0.6 + 0.4 * smooth(0.1, 0.5, density))
     }
 
     private static func foldedSeed(_ seed: UInt64) -> UInt32 {

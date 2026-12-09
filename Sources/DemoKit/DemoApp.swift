@@ -74,6 +74,7 @@ struct Shell {
     /// The quality preset with the named camera's look applied on top.
     func renderSettings(camera name: String?, preset: RenderSettings.Quality, context: RenderContext) -> RenderSettings {
         var settings = RenderSettings.recommended(for: context.capabilities, quality: preset)
+        provider.configure(settings: &settings)
         provider.look(forCamera: name ?? provider.defaultCamera).apply(to: &settings)
         return settings
     }

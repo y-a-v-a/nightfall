@@ -26,6 +26,8 @@ struct TranquilityScene: SceneProvider {
 
     func look(forCamera name: String) -> CameraLook { TranquilityCameras.look(for: name) }
 
+    func configure(settings: inout RenderSettings) { SkyBuilder.configure(settings: &settings, config: config) }
+
     func makeScene() throws -> Scene {
         let t0 = Date()
         let scene = Scene()

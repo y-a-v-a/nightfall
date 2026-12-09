@@ -34,6 +34,11 @@ package protocol SceneProvider {
     /// `--set` overrides, in both the window and headless paths.
     func look(forCamera name: String) -> CameraLook
 
+    /// Render settings that belong to the scene as a whole (shadow range for
+    /// its scale, GI options for its sky, ...). Applied on top of the quality
+    /// preset, before the camera's look and any `--set` overrides. Default: no change.
+    func configure(settings: inout RenderSettings)
+
     /// The stops of the looping flythrough path (`--flythrough` and the F key
     /// in the window, `--fly-at`, `--video`), in order. Only each stop's
     /// position and view direction are used; the optics and exposure stay
@@ -49,6 +54,7 @@ package protocol SceneProvider {
 extension SceneProvider {
     package func update(scene: Scene, time: Double) {}
     package func look(forCamera name: String) -> CameraLook { CameraLook() }
+    package func configure(settings: inout RenderSettings) {}
     package var flythroughStops: [Camera] { [] }
     package var benchmarkCameras: [String] { cameras.keys.sorted() }
 }

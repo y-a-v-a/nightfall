@@ -3,22 +3,67 @@ import Foundation
 import Nightfall
 import simd
 
-/// The sky of an airless world: the sun, the Earth, the stars.
-/// SCAFFOLD: the sun and a black sky.
+/// The sky of an airless world: the sun, the Earth and the stars
+/// (docs/reference/apollo-11-tranquility-base.md, section 2).
 enum SkyBuilder {
+    /// Sunlight at the Moon on 21 July 1969 (lux): 128 000 at 1 AU, the Earth near aphelion.
+    static let sunIlluminance: Float = 124_000
+    /// Angular radius of the Earth from the Moon (radians): 1.889° across.
+    static let earthAngularRadius: Float = 0.01648
+    /// The point of the Earth under the Moon at the first step: the central Pacific.
+    static let subLunarLatitude: Float = -6.0
+    static let subLunarLongitude: Float = -153.1
+    /// The Earth's north pole, seen facing the Earth: this many degrees clockwise from "up".
+    static let earthPoleAngle: Float = 70
+
     static func apply(to scene: Scene, config: TranquilityConfig) {
-        var env = Environment()
+        var env = Environment.airless(planetRadius: Site.moonRadius)
         env.sunDirection = config.sunDirection
-        env.sunIlluminance = config.time == .day ? 124_000 : 0
-        env.moon.illuminance = 0
-        env.atmosphere.planetRadius = Site.moonRadius
-        env.atmosphere.rayleighScale = 0
-        env.atmosphere.mieScale = 0
-        env.atmosphere.ozoneScale = 0
-        env.atmosphere.skyGlow = .zero
-        env.clouds.coverage = 0
-        env.fog.density = 0
-        env.ambient = .zero
+        env.sunIlluminance = sunIlluminance
+        // The mare below the horizon, where no mesh covers it.
+        env.atmosphere.groundAlbedo = 0.085
+
+        var earth = Environment.Planet(direction: config.earthDirection, angularRadius: earthAngularRadius)
+        earth.albedoTexture = scene.add(EarthTexture.make(width: 2048, seed: config.seed))
+        earth.poleAxis = earthPole(towards: config.earthDirection)
+        // EarthTexture puts Greenwich at u = 0.5; the renderer puts longitude 0 at u = 0.
+        earth.rotation = (subLunarLongitude + 180) * .pi / 180
+        // Mean albedo of the cloudy disc: what reflections and bounce light see.
+        earth.color = SIMD3(0.30, 0.33, 0.40)
+        earth.limbGlow = SIMD3(0.25, 0.45, 1.0) * 0.15
+        env.planet = earth
+
+        // No air: the stars are steady and far more numerous than from any place on Earth.
+        // At a sunlit exposure they are still 15 stops under the ground and do not show.
+        env.stars.luminance = 0.6
+        env.stars.density = 1
+        env.stars.twinkle = 0
+
+        if config.time == .night {
+            // The sun is far below the horizon behind us; the nearly full Earth is the light.
+            env.usePlanetAsNightLight()
+        }
         scene.environment = env
+    }
+
+    /// Settings that belong to the place: shadows out to the horizon, and a sky that is
+    /// exactly black for bounce light (the only fill in the shadows is the sunlit ground).
+    static func configure(settings: inout RenderSettings, config: TranquilityConfig) {
+        settings.shadows.maxDistance = 2500
+        settings.shadows.splitLambda = 0.97
+        settings.shadows.directionalContactShadows = true
+        settings.gi.exactSkyAboveScene = true
+    }
+
+    /// World direction of the Earth's north pole for an observer looking along `direction`.
+    static func earthPole(towards direction: SIMD3<Float>) -> SIMD3<Float> {
+        let e = simd_normalize(direction)
+        let up = simd_normalize(SIMD3<Float>(0, 1, 0) - e.y * e)
+        let right = simd_cross(e, up)
+        let a = earthPoleAngle * .pi / 180
+        let inSky = cos(a) * up + sin(a) * right
+        // The pole leans away from the viewer by the sub-lunar latitude (south: towards us is negative).
+        let lat = subLunarLatitude * .pi / 180
+        return simd_normalize(cos(lat) * inSky + sin(lat) * -e)
     }
 }

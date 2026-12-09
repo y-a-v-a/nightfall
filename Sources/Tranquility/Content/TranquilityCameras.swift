@@ -25,6 +25,10 @@ enum TranquilityCameras {
     static var all: [String: Camera] {
         var cams: [String: Camera] = [:]
         cams["hero"] = aimed(x: 9, z: 12, bearing: 323, pitch: -3)
+        // The Earth through a 250 mm lens, exposed for its sunlit clouds.
+        cams["earth"] = aimed(x: 6, z: -1, bearing: 272.96, pitch: 59.09, focal: 250, aperture: 11)
+        // The Earth above the deck of the descent stage (the AS11-40-5924 view).
+        cams["earthrise"] = aimed(x: 5, z: -1, height: 1.3, bearing: 273, pitch: 40, focal: 28)
         cams["overview"] = aimed(x: 45, z: 45, height: 30, bearing: 315, pitch: -25)
         return cams
     }
