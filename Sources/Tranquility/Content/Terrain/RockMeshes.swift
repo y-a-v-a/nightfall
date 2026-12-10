@@ -12,19 +12,19 @@ import simd
 ///     instead of a zigzag across a radially sampled surface. Triangles squeezed
 ///     flat onto an edge by the snap are dropped.
 ///   - Rounding is a Taubin smoothing of that polytope, scaled to the mesh step so
-///     every LOD has the same edge radius: a trace on the angular blocks, a lot on
-///     the sub-rounded ones (one in five).
+///     every LOD has the same edge radius: a trace on angular fragments, light wear
+///     on the sub-rounded ones (three in ten).
 ///   - Flake scars (spherical scoops out of the edges), pits (zap pits, vesicles)
 ///     and a faint waviness are radial, after the snap.
 ///   - Albedo in vertex colours, with `RockTextures` for the grain below the mesh:
-///     clean rock lighter grey than the soil, dust on the upward faces and round the
+///     dark basalt, no brighter than the soil, dust on the upward faces and round the
 ///     base, dark freshly broken facets, dark pit floors, breccia clasts.
 ///   - UVs project each facet onto its own plane (no stretching on a facet; a seam
 ///     at its edges, where the shading changes anyway).
 enum RockMeshes {
     struct Shape {
         var planes: [SIMD4<Float>]     // normal xyz, offset w
-        /// Edge radius (unit-sphere units): ~0.01 angular, ~0.1 sub-rounded.
+        /// Edge radius (unit-sphere units): ~0.01 angular, ~0.04 sub-rounded.
         var rounding: Float
         var angular: Bool
         var pits: [SIMD4<Float>]       // direction xyz, radius w
@@ -87,22 +87,20 @@ enum RockMeshes {
         let count = angular ? 4 + Int(rng.unit() * 5) : 7 + Int(rng.unit() * 4)
         var planes: [SIMD4<Float>] = []
         if angular {
-            // A joint block first: six faces of a skewed box, each tilted up to ~25°, so the rock
-            // is bounded by a few big flat faces; the random planes below cut its corners.
+            // Unequally spaced, oblique fracture faces around the fragment, rather than
+            // three pairs of box sides. Stagger the roof fractures relative to the flanks;
+            // there is no horizontal lid or rectangular shoulder to read as a cut block.
             let yaw = rng.unit() * 2 * .pi
-            let axes: [SIMD3<Float>] = [SIMD3(cos(yaw), 0, sin(yaw)), SIMD3(-sin(yaw), 0, cos(yaw)), SIMD3(0, 1, 0)]
-            for ax in axes {
-                for sgn: Float in [1, -1] {
-                    let j = SIMD3<Float>(rng.unit() - 0.5, rng.unit() - 0.5, rng.unit() - 0.5) * 0.9
-                    planes.append(SIMD4(simd_normalize(ax * sgn + j), 0.48 + 0.24 * rng.unit()))
-                }
+            let sides = 5 + index % 2
+            for k in 0..<sides {
+                let a = yaw + (Float(k) + 0.3 * (rng.unit() - 0.5)) * 2 * .pi / Float(sides)
+                let n = simd_normalize(SIMD3<Float>(cos(a), rng.unit() * 0.8 - 0.35, sin(a)))
+                planes.append(SIMD4(n, 0.43 + 0.24 * rng.unit()))
             }
-            // Roof facets: the top broken along one or two sloping fractures, so not every block
-            // is a flat-topped slab.
-            for _ in 0..<Int(rng.unit() * 2.6) {
-                let a = rng.unit() * 2 * .pi
-                let n = simd_normalize(SIMD3<Float>(cos(a), 0.7 + 0.6 * rng.unit(), sin(a)))
-                planes.append(SIMD4(n, 0.5 + 0.12 * rng.unit()))
+            for k in 0..<3 {
+                let a = yaw + (Float(k) + 0.45) * 2 * .pi / 3
+                let n = simd_normalize(SIMD3<Float>(cos(a), 0.8 + 0.65 * rng.unit(), sin(a)))
+                planes.append(SIMD4(n, 0.43 + 0.18 * rng.unit()))
             }
         }
         for _ in 0..<count {
@@ -187,15 +185,15 @@ enum RockMeshes {
             let r = sqrt(max(0, 1 - z * z))
             fresh.append(SIMD3(r * cos(a), z, r * sin(a)))
         }
-        return Shape(planes: planes, rounding: angular ? 0.006 + 0.024 * rng.unit() : 0.07 + 0.05 * rng.unit(),
+        return Shape(planes: planes, rounding: angular ? 0.006 + 0.024 * rng.unit() : 0.025 + 0.025 * rng.unit(),
                      angular: angular, pits: pits, scoops: scoops, fresh: fresh, seed: UInt32(index))
     }
 
-    /// A weathered boulder from a block shape: edges worn round (a broad radius at every LOD) and
+    /// A weathered boulder: lightly worn edges retain fracture shoulders at every LOD, and
     /// no dark fresh facet (a fresh break would have darkened long ago under the dust).
     static func boulder(_ s: Shape) -> Shape {
         var b = s
-        b.rounding = 0.1
+        b.rounding = 0.035
         b.fresh = []
         return b
     }
@@ -352,8 +350,8 @@ enum RockMeshes {
             faces.append((a, b, c, n, pl))
         }
         // 8. Colour per vertex.
-        let colour = colours(s, kind: kind, tone: tone, colorScale: colorScale, pts: pts, plane: plane, pitAt: pitAt,
-                             faces: faces, around: around, extraDust: dust, topDust: topDust)
+        let colour = colours(s, kind: kind, tone: tone, pts: pts, plane: plane, pitAt: pitAt,
+                             faces: faces, around: around, extraDust: dust)
         // 9. Vertices: creased normals (a corner averages only the faces round it within ~35° of its own
         // face, so fracture edges stay sharp and facets flat), uvs in the facet's plane.
         let crease: Float = cos(35 * Float.pi / 180)
@@ -395,7 +393,18 @@ enum RockMeshes {
                 let p = pts[v]
                 let q = p * aspect
                 let uv = SIMD2(simd_dot(q, bt), simd_dot(q, bb)) * uvScale + off
-                g.vertices.append(Vertex(position: p, normal: n, tangent: SIMD4(1, 0, 0, 1), uv0: uv, color: colour[v]))
+                // Dust follows this creased face normal. Averaging across the fracture first
+                // puts dust on vertical walls and strips it off upward shoulders at the same vertex.
+                var c = colour[v]
+                if topDust > 0 && kind != .glass {
+                    let seed = s.seed &+ UInt32(kind.rawValue) &* 13
+                    let q = p * 2.6 + SIMD3(Float(seed % 37), 0, 0)
+                    let drift = Noise.perlin(q.x - q.z * 0.7, q.y + q.z * 0.4, seed: seed &+ 19)
+                    let cover = min(1, max(0, TMath.smoothstep(0.45, 0.9, n.y) * topDust * (0.9 + 0.3 * drift)))
+                    c += (settledDust - c) * cover
+                }
+                g.vertices.append(Vertex(position: p, normal: n, tangent: SIMD4(1, 0, 0, 1), uv0: uv,
+                                         color: ColorMath.packRGBA8(SIMD4(c / colorScale, 1))))
                 g.indices.append(id)
             }
         }
@@ -403,28 +412,25 @@ enum RockMeshes {
         return g
     }
 
-    /// Linear albedo of clean rock of each kind, about 1.3× the soil's (reference 3.1: rock
-    /// surfaces look lighter grey than the soil), a little greyer but of the same brownish cast
-    /// (a neutral grey read as blue-white chips on the warm soil).
+    /// Linear albedo of exposed basalt/breccia, darker than mare soil. Upward faces
+    /// acquire the soil's tone separately; steep sun-facing fractures stay dark.
     static func cleanAlbedo(_ kind: RockKind) -> SIMD3<Float> {
         switch kind {
-        case .basalt: return SIMD3(0.124, 0.116, 0.105)
-        case .vesicular: return SIMD3(0.116, 0.108, 0.098)
-        case .speckled: return SIMD3(0.131, 0.123, 0.112)
-        case .breccia: return SIMD3(0.136, 0.126, 0.113)
+        case .basalt: return SIMD3(0.078, 0.071, 0.061)
+        case .vesicular: return SIMD3(0.070, 0.064, 0.055)
+        case .speckled: return SIMD3(0.081, 0.074, 0.064)
+        case .breccia: return SIMD3(0.083, 0.075, 0.064)
         case .glass: return SIMD3(0.05, 0.045, 0.04)
         }
     }
 
-    /// Soil dust on rock, a shade lighter than the soil itself.
-    static let dustAlbedo = SIMD3<Float>(0.1, 0.09, 0.077)
-    /// A thick coat of settled dust on a boulder's top: the soil's own tone (the rock material is
-    /// shaded with the regolith model, like the ground).
-    static let settledDust = SIMD3<Float>(0.1, 0.092, 0.08)
+    /// Thin dust and settled drifts share the mare soil's colour.
+    static let dustAlbedo = SIMD3<Float>(0.095, 0.085, 0.072)
+    static let settledDust = dustAlbedo
 
-    private static func colours(_ s: Shape, kind: RockKind, tone: Float, colorScale: Float, pts: [SIMD3<Float>], plane: [Int],
+    private static func colours(_ s: Shape, kind: RockKind, tone: Float, pts: [SIMD3<Float>], plane: [Int],
                                 pitAt: [Float], faces: [(a: Int, b: Int, c: Int, n: SIMD3<Float>, plane: Int)],
-                                around: [[Int]], extraDust: Float = 0, topDust: Float = 0) -> [UInt32] {
+                                around: [[Int]], extraDust: Float = 0) -> [SIMD3<Float>] {
         var rng = SplitMix(seed: UInt64(s.seed) &* 31 + UInt64(kind.rawValue))
         let base = cleanAlbedo(kind)
         let tint = (0.9 + 0.2 * rng.unit()) * tone
@@ -444,7 +450,7 @@ enum RockMeshes {
         }
         let dustCover: Float = 0.3 + 0.3 * rng.unit()             // how dusty this rock is
         let seed = s.seed &+ UInt32(kind.rawValue) &* 13
-        var out = [UInt32](repeating: 0, count: pts.count)
+        var out = [SIMD3<Float>](repeating: .zero, count: pts.count)
         for i in pts.indices {
             var n = SIMD3<Float>.zero
             for t in around[i] { n += faces[t].n }
@@ -458,7 +464,7 @@ enum RockMeshes {
                 c *= cl > 0.28 ? 1.3 : (cl < -0.3 ? 0.7 : 1)
             }
             if kind == .glass {
-                out[i] = ColorMath.packRGBA8(SIMD4(c / colorScale, 1))
+                out[i] = c
                 continue
             }
             // Pit floors are dark (vesicle walls, zap-pit glass); their rims lighter.
@@ -473,16 +479,7 @@ enum RockMeshes {
             dust += extraDust * (0.75 + 0.25 * patch)
             dust = min(max(dust, 0), 0.9 + 0.08 * extraDust)
             c += (dustAlbedo * tone - c) * dust
-            if topDust > 0 {
-                // Settled dust lying on the top in drifts: the soil's own tone (not darkened with the
-                // stone), gone where the flanks steepen; the sides keep the darker stone, so the
-                // faces turned to the low sun stay near the soil's brightness.
-                let up = TMath.smoothstep(0.45, 0.9, n.y + 0.25 * patch)
-                let q2 = p * 2.6 + SIMD3(Float(seed % 37), 0, 0)
-                let drift = Noise.perlin(q2.x - q2.z * 0.7, q2.y + q2.z * 0.4, seed: seed &+ 19)
-                c += (settledDust - c) * min(1, max(0, up * topDust * (0.75 + 0.6 * drift)))
-            }
-            out[i] = ColorMath.packRGBA8(SIMD4(c / colorScale, 1))
+            out[i] = c
         }
         return out
     }
@@ -552,26 +549,47 @@ enum RockFillet {
         let bed = terrain.bedHeight(x: c.x, z: c.y, footprint: max(0.01, r.radius * 0.3))
         let fh = min(r.filletHeight, 0.4 * (1 - r.burial) * r.size.y)
         guard fh > 0.002 else { return nil }
-        // The rock's widest reach round its base, per azimuth (nearest ring direction).
-        var reach = [Float](repeating: 0, count: n)
-        let lo = bed - 0.15 * r.size.y, hi = bed + fh + 0.05 * r.size.y
-        for v in rock.vertices {
-            let w = m * SIMD4(v.position, 1)
-            guard w.y >= lo, w.y <= hi else { continue }
-            let d = SIMD2(w.x - c.x, w.z - c.y)
-            var a = atan2(d.y, d.x) / (2 * .pi)
-            if a < 0 { a += 1 }
-            let k = Int((a * Float(n)).rounded()) % n
-            reach[k] = max(reach[k], simd_length(d))
+        // Intersect the actual triangles with the soil contact plane. Sampling only vertices
+        // misses broad fracture faces and falls back to an oversized ellipse, exposing a soil
+        // apron beside an angular rock. A horizontal slice works even on the coarsest mesh.
+        let contactY = bed + 0.7 * fh
+        let points = rock.vertices.map { v -> SIMD3<Float> in
+            let p = m * SIMD4(v.position, 1)
+            return SIMD3(p.x - c.x, p.y, p.z - c.y)
         }
-        // Empty bins: the neighbours' reach, else the footprint ellipse.
-        let cy = cos(r.yaw), sy = sin(r.yaw)
+        var reach = [Float](repeating: 0, count: n)
+        let directions = (0..<n).map { k -> SIMD2<Float> in
+            let a = Float(k) / Float(n) * 2 * .pi
+            return SIMD2(cos(a), sin(a))
+        }
+        func cross(_ a: SIMD2<Float>, _ b: SIMD2<Float>) -> Float { a.x * b.y - a.y * b.x }
+        for t in stride(from: 0, to: rock.indices.count, by: 3) {
+            let tri = (0..<3).map { points[Int(rock.indices[t + $0])] }
+            var hits: [SIMD2<Float>] = []
+            for k in 0..<3 {
+                let a = tri[k], b = tri[(k + 1) % 3]
+                guard (a.y <= contactY && b.y > contactY) || (b.y <= contactY && a.y > contactY) else { continue }
+                let p = a + (b - a) * ((contactY - a.y) / (b.y - a.y))
+                hits.append(SIMD2(p.x, p.z))
+            }
+            guard hits.count == 2 else { continue }
+            let a = hits[0], edge = hits[1] - a
+            for k in 0..<n {
+                let dir = directions[k]
+                let det = cross(dir, edge)
+                guard abs(det) > 1e-8 else { continue }
+                let rad = cross(a, edge) / det, u = cross(a, dir) / det
+                if rad > 0 && u >= -1e-4 && u <= 1.0001 { reach[k] = max(reach[k], rad) }
+            }
+        }
+        // A rock fully below the soil (or above this contact plane on uneven terrain)
+        // has no outline here. Do not invent a small mound at its centre.
+        guard reach.contains(where: { $0 > 0 }) else { return nil }
+        // A heavily tilted rock can have no contact in one direction. Keep that sector tucked
+        // inside its neighbours instead of inventing a full-size footprint ellipse.
+        let measured = reach
         for k in 0..<n where reach[k] == 0 {
-            let side = max(reach[(k + n - 1) % n], reach[(k + 1) % n])
-            if side > 0 { reach[k] = side; continue }
-            let th = Float(k) / Float(n) * 2 * .pi
-            let u = cos(th) * cy + sin(th) * sy, v = cos(th) * sy - sin(th) * cy
-            reach[k] = 0.45 / sqrt(u * u / (r.size.x * r.size.x) + v * v / (r.size.z * r.size.z))
+            reach[k] = max(0.01, min(measured[(k + n - 1) % n], measured[(k + 1) % n]))
         }
         let w = r.filletWidth
         let sink = 0.004 + 0.03 * w
@@ -585,8 +603,7 @@ enum RockFillet {
         g.vertices.reserveCapacity(3 * n)
         for ringIndex in 0..<3 {
             for k in 0..<n {
-                let th = Float(k) / Float(n) * 2 * .pi
-                let dir = SIMD2(cos(th), sin(th))
+                let dir = directions[k]
                 let rad = reach[k] * radii[ringIndex].0 + w * radii[ringIndex].1
                 let p = c + dir * rad
                 let y = (ringIndex == 0 ? bed : ground(p)) + lift[ringIndex]

@@ -18,7 +18,7 @@ struct RockPlacement: Sendable {
     var kind: RockKind
     /// Name of a mapped rock (reference 3.5), nil for the population.
     var name: String?
-    /// A weathered, half-buried boulder (`RockMeshes.boulder`): rounded, lumpy in plan, its top
+    /// A weathered, half-buried boulder (`RockMeshes.boulder`): worn fracture edges, its top
     /// under settled dust, instead of a fresh-looking block.
     var boulder: Bool = false
 
@@ -75,12 +75,12 @@ enum RockScatter {
     static func mapped() -> [RockPlacement] {
         var r: [RockPlacement] = []
         func rock(_ name: String, _ x: Float, _ z: Float, _ l: Float, _ h: Float, _ w: Float, yaw: Float, shape: Int,
-                  burial: Float = 0.3, kind: RockKind = .basalt, boulder: Bool = false) {
+                  burial: Float = 0.38, kind: RockKind = .basalt, boulder: Bool = false) {
             r.append(RockPlacement(position: SIMD2(x, z), size: SIMD3(l, h, w), yaw: yaw, shape: shape, burial: burial, kind: kind, name: name,
                                    boulder: boulder))
         }
         func split(_ name: String, _ x: Float, _ z: Float, _ l: Float, _ h: Float, _ w: Float, yaw: Float, gap: Float, shape: Int,
-                   burial: Float = 0.25, boulder: Bool = false) {
+                   burial: Float = 0.35, boulder: Bool = false) {
             let dir = SIMD2<Float>(cos(yaw), sin(yaw))
             let half = (l - gap) * 0.5
             let off = dir * (half * 0.5 + gap * 0.5)
@@ -171,7 +171,7 @@ enum RockScatter {
                         let flat = (d < 0.12 ? 0.6 : 0.45) + 0.35 * rng.unit()
                         let width = 0.6 + 0.35 * rng.unit()
                         // Rocks under half a metre sit deeper: many are humps half sunk in the soil.
-                        let burial = d < 0.5 ? 0.18 + 0.42 * rng.unit() : 0.12 + 0.38 * rng.unit()
+                        let burial = d < 0.5 ? 0.28 + 0.32 * rng.unit() : 0.24 + 0.30 * rng.unit()
                         let kindU = rng.unit()
                         guard d >= dmin(p) else { continue }
                         var blocked = false

@@ -169,38 +169,35 @@ enum TerrainBuilder {
 
     // MARK: Rocks
 
-    /// How the far LODs and the small rocks are toned: at 15-40 m a rock in the Apollo 11 pans is a
-    /// soil-toned lump with a dark shadow side, its lit faces about as bright as the soil (they face
-    /// the low sun and catch 2-3× the flat ground's light, so they need a darker, dustier albedo
-    /// than the clean stone seen up close), and many are just rounded humps.
+    /// Dark basalt fragments with soil dust on upward faces. Keep the same material balance
+    /// through the LODs: fracture structure comes from the shape, rather than extra smoothing.
     enum RockLook {
         /// Instanced LODs 1-3: tone and extra dust coat.
-        static let lodTone: [Float] = [0.58, 0.5, 0.46]
-        static let lodDust: [Float] = [0.45, 0.55, 0.6]
-        /// Extra rounding of the instanced LODs 1-3 (soft edges at a distance, not crisp cubes).
-        static let lodErosion = [2, 3, 3]
+        static let lodTone: [Float] = [0.62, 0.60, 0.58]
+        static let lodDust: [Float] = [0.2, 0.22, 0.25]
+        /// Preserve fracture shoulders through LOD changes; the shape supplies edge wear.
+        static let lodErosion = [0, 0, 0]
         /// A faint swelling on every LOD of the instanced blocks, so their outline is not a
         /// perfect convex polygon at any distance.
-        static let blockLumps: Float = 0.045
+        static let blockLumps: Float = 0.065
         /// The instanced blocks seen up close: a little darker than clean stone and dust-coated.
-        static let blockTone: Float = 0.85
+        static let blockTone: Float = 0.64
         static let blockDust: Float = 0.2
-        /// The weathered boulders (`RockPlacement.boulder`): one tone at every distance (the dust on
-        /// top carries the soil's own albedo, the flanks a darkened stone, so the sides turned to the
-        /// low sun stay within ~1.25x of the soil from 30 m up), a strong swelling for a lumpy plan
-        /// outline, and knobs so the close-up is a worn surface, not a smooth pebble.
-        static let boulderTone: Float = 0.46
-        static let boulderLumps: Float = 0.1
+        static let blockTopDust: Float = 0.85
+        /// Half-buried boulders: dark flanks, settled soil on top, small hollows between
+        /// lightly worn fracture shoulders. One material balance at every distance.
+        static let boulderTone: Float = 0.64
+        static let boulderLumps: Float = 0.065
         static let boulderTopDust: Float = 0.95
-        static let boulderKnobs: Float = 0.035
+        static let boulderKnobs: Float = 0.018
         /// Merged rocks under 0.5 m (they stay at their one mesh out to ~200 m).
-        static let smallTone: Float = 0.74
-        static let pebbleTone: Float = 0.68
+        static let smallTone: Float = 0.64
+        static let pebbleTone: Float = 0.62
         static let smallDust: Float = 0.3
         /// Low-frequency swelling of the merged rocks' outline (fraction of the radius).
         static let smallLumps: Float = 0.07
-        /// Erosion passes of the merged rocks by shape: worn round, a little, or not at all.
-        static let smallErosion = [2, 1, 0]
+        /// Light edge wear on one in three merged fragments.
+        static let smallErosion = [1, 0, 0]
         /// Instanced shapes whose nearest instance is farther than this from the site (no camera
         /// comes within ~100 m of them) start at the 5 k-triangle mesh, not the 20 k one.
         static let farMeshDistance: Float = 120
@@ -233,14 +230,14 @@ enum TerrainBuilder {
                                           lumps: RockLook.boulderLumps, topDust: RockLook.boulderTopDust, knobs: RockLook.boulderKnobs)
                     : RockMeshes.geometry(s, subdivisions: sub, kind: kind, colorScale: Materials.rockColorScale,
                                           tone: RockLook.lodTone[k - 1], erosion: RockLook.lodErosion[k - 1],
-                                          dust: RockLook.lodDust[k - 1], lumps: RockLook.blockLumps))
+                                          dust: RockLook.lodDust[k - 1], lumps: RockLook.blockLumps, topDust: RockLook.blockTopDust))
                     .mesh(name: "\(name).lod\(k)", material: mat)
             }
             var mesh = (r.boulder
                 ? RockMeshes.geometry(s, subdivisions: top, kind: kind, colorScale: Materials.rockColorScale,
                                       tone: RockLook.boulderTone, lumps: RockLook.boulderLumps, topDust: RockLook.boulderTopDust, knobs: RockLook.boulderKnobs)
                 : RockMeshes.geometry(s, subdivisions: top, kind: kind, colorScale: Materials.rockColorScale,
-                                      tone: RockLook.blockTone, dust: RockLook.blockDust, lumps: RockLook.blockLumps))
+                                      tone: RockLook.blockTone, dust: RockLook.blockDust, lumps: RockLook.blockLumps, topDust: RockLook.blockTopDust))
                 .mesh(name: "\(name).\(kind)", material: mat)
             mesh.lods = [
                 MeshLOD(mesh: lod(1, sub: top - 1), screenFraction: 0.08),
@@ -258,13 +255,13 @@ enum TerrainBuilder {
             let key = ((shape * 8 + Int(kind.rawValue)) * 8 + sub) * 2 + (pebble ? 1 : 0)
             if let g = small[key] { return g }
             // Pebbles and small rocks are coated in soil: nearly its tone, not pale lumps lying on it.
-            // Two in three are worn round, one in three into a hump, and all swell irregularly (the
+            // Light edge wear and irregular swelling preserve angular fragments (the
             // low-resolution meshes would otherwise be crisp convex little cubes).
             let glass = kind == .glass
             let g = RockMeshes.geometry(shapes[shape % shapes.count], subdivisions: sub, kind: kind, colorScale: Materials.rockColorScale,
                                         tone: glass ? 1 : (pebble ? RockLook.pebbleTone : RockLook.smallTone),
                                         erosion: glass ? 0 : RockLook.smallErosion[shape % 3], dust: glass ? 0 : RockLook.smallDust,
-                                        lumps: glass ? 0 : RockLook.smallLumps)
+                                        lumps: glass ? 0 : RockLook.smallLumps, topDust: glass ? 0 : RockLook.blockTopDust)
             small[key] = g
             return g
         }
