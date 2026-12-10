@@ -648,18 +648,25 @@ enum JettisonBuilder {
         let path = zip(plan, lift).map { SIMD3($0.0.x, TVCable.restingGround($0.0, terrain) + $0.1, $0.0.y) }
         var strap = IG.strap(path, width: width, thickness: thick, roll: roll)
         // Dust: a film over the weave, drifts of it, the edges and underside caked.
+        // Where its upper face lies under a deposit, the dust is drawn as soil (ItemWeather's
+        // deposits): flat on the ground, a Lambert strap of the dust's albedo read as a clean white
+        // line against the soil whenever the sun was not behind the camera.
         let target = ItemWeather.dustAlbedo / 0.86
         let clean = SIMD3<Float>(0.5, 0.48, 0.44)
+        var heavy = [Float](repeating: 0, count: strap.vertices.count)
         for i in strap.vertices.indices {
             let v = strap.vertices[i]
             let q = v.position
             let drift = Noise.perlin(q.x * 7, q.z * 7, seed: seed &+ 9) + 0.5 * Noise.perlin(q.x * 31, q.z * 31, seed: seed &+ 10)
             var d: Float = 0.66 + 0.3 * drift
             if v.normal.y < 0.5 { d = max(d, 0.85) }     // edges and the underside
+            else { heavy[i] = d + 0.3 }
             d = min(max(d, 0.15), 0.9)
             strap.vertices[i].color = ColorMath.packRGBA8(SIMD4(simd_mix(clean, target, SIMD3(repeating: d)), 1))
         }
-        b.add(strap, m.webbing)
+        let (film, deposit) = ItemWeather.splitDeposits(strap, heavy: heavy)
+        b.add(film, m.webbing)
+        b.add(deposit, m.dust)
         // The hook at the end: a bent bar and a snap gate.
         let e = path[path.count - 1], e0 = path[path.count - 3]
         let d = simd_normalize((e - e0) * SIMD3(1, 0, 1))
