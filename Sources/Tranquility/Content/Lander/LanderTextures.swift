@@ -62,36 +62,50 @@ enum LanderTextures {
 
     // MARK: Black blanket (black Kapton, painted Inconel), one repeat = 1 m
 
-    /// The thick black blanket as the crew saw it: buckled where it was pressed round the
-    /// structure, soft rounded wrinkles 4–30 cm across (the film over 25 layers of Mylar does
-    /// not take sharp creases), a scatter of small sharper crinkles where it was handled, and
-    /// a faint grain. The wrinkles tilt the surface by up to ~15°, so the film throws broad,
-    /// broken sheens instead of shading as one flat sheet; rounded (a ~1.7 cm Gaussian), so
-    /// no buckle shows the straight-sided wedge of a crease's tent.
-    static func blackNormal(size: Int = 512) -> TextureAsset {
+    /// The black blanket's relief over one repeat (n × n texels, metres, wrapping): `soft`, the
+    /// buckles and long folds, mostly running across the panel (the blanket was pressed round the
+    /// structure and hangs between its fastener rows), rounded off by a ~1.7 cm blur because the film over 25
+    /// layers of Mylar does not take sharp creases; `fine`, a scatter of small sharper crinkles
+    /// where it was handled and a faint grain.
+    static let blackRelief: (n: Int, soft: [Float], fine: [Float]) = {
+        let n = 512
         var rng = ContentRNG(seed: 0xB1AC)
         let buckle = CrinkleField(size: SIMD2(1, 1), density: 90, width: 0.03...0.16, length: 0.1...0.45,
-                                  slope: 0.09...0.26, rng: &rng, period: SIMD2(1, 1))
-        let swell = CrinkleField(size: SIMD2(1, 1), density: 10, width: 0.15...0.32, length: 0.35...0.9,
-                                 slope: 0.05...0.11, rng: &rng, period: SIMD2(1, 1))
+                                  slope: 0.06...0.16, rng: &rng, period: SIMD2(1, 1), direction: SIMD2(0, 1), directionBias: 0.9)
         let crinkle = CrinkleField(size: SIMD2(1, 1), density: 240, width: 0.008...0.03, length: 0.03...0.1,
                                    slope: 0.05...0.16, rng: &rng, period: SIMD2(1, 1))
-        // Round the buckles' tents off: three passes of a separable box blur (σ ≈ 1.7 cm), wrapping.
-        let n = size
-        var soft = [Float](repeating: 0, count: n * n)
+        let folds = blackFolds
+        var soft = [Float](repeating: 0, count: n * n), fine = soft
         for y in 0..<n {
             for x in 0..<n {
                 let p = SIMD2((Float(x) + 0.5) / Float(n), (Float(y) + 0.5) / Float(n))
-                soft[y * n + x] = buckle.height(p) + swell.height(p)
+                soft[y * n + x] = buckle.height(p) + folds.height(p)
+                fine[y * n + x] = 0.4 * crinkle.height(p) + 0.0012 * Noise.tileableFBM(p.x * 10, p.y * 10, period: 10, octaves: 3, seed: 31)
+                    + 0.00004 * Noise.tileable(p.x * 200, p.y * 200, period: 200, seed: 32)
             }
         }
-        let r = max(1, n / 64)
-        for _ in 0..<3 {
-            var tmp = soft
+        soft = boxBlur(soft, n: n, radius: max(1, n / 64), passes: 3)
+        return (n, soft, fine)
+    }()
+
+    /// The long folds of the black blanket (one repeat, wrapping): creases 25-80 cm long, three in
+    /// four running across the panel within ~15°, ridges and valleys; in the relief and in the tone.
+    static let blackFolds: CrinkleField = {
+        var rng = ContentRNG(seed: 0xF01D)
+        return CrinkleField(size: SIMD2(1, 1), density: 26,
+                            width: 0.03...0.1, length: 0.25...0.8, slope: 0.08...0.15, rng: &rng, period: SIMD2(1, 1),
+                            direction: SIMD2(0, 1), directionBias: 0.75)
+    }()
+
+    /// Separable box blur, wrapping, `passes` times (3 passes ≈ a Gaussian of σ ≈ radius).
+    static func boxBlur(_ src: [Float], n: Int, radius r: Int, passes: Int) -> [Float] {
+        var a = src
+        for _ in 0..<passes {
+            var tmp = a
             for y in 0..<n {
                 for x in 0..<n {
                     var s: Float = 0
-                    for k in -r...r { s += soft[y * n + (x + k + n) % n] }
+                    for k in -r...r { s += a[y * n + (x + k + n) % n] }
                     tmp[y * n + x] = s / Float(2 * r + 1)
                 }
             }
@@ -99,17 +113,83 @@ enum LanderTextures {
                 for x in 0..<n {
                     var s: Float = 0
                     for k in -r...r { s += tmp[((y + k + n) % n) * n + x] }
-                    soft[y * n + x] = s / Float(2 * r + 1)
+                    a[y * n + x] = s / Float(2 * r + 1)
                 }
             }
         }
+        return a
+    }
+
+    /// The black blanket's wrinkles as a normal map (`blackRelief`), mostly tilting the film up and
+    /// down: at the material's normal scale they break its sheen close up without blotching it
+    /// under a raking lamp (where a small tilt makes a large change); the folds read by `blackAlbedo`.
+    static func blackNormal(size: Int = 512) -> TextureAsset {
+        let r = blackRelief, n = r.n
         return TextureGen.normalMap(name: "lander.black.normal", width: size, texelSize: 1 / Float(size), strength: 1) { u, v in
             let x = min(n - 1, Int(u * Float(n))), y = min(n - 1, Int(v * Float(n)))
-            return soft[y * n + x] + 0.4 * crinkle.height(SIMD2(u, v))
-                + 0.0012 * Noise.tileableFBM(u * 10, v * 10, period: 10, octaves: 3, seed: 31)
-                + 0.00004 * Noise.tileable(u * 200, v * 200, period: 200, seed: 32)
+            return r.soft[y * n + x] + r.fine[y * n + x]
         }
     }
+
+    /// The black blanket's tone (log of the albedo factor) over one repeat. The film reads buckled
+    /// by the light it loses in its folds as much as by its sheens: a dark line down each valley
+    /// crease of `blackFolds` (1-2 cm wide, the depth of the fold), a paler one along each ridge
+    /// (scuffed, catching the sky), the small crinkles' relief below/above its neighbourhood a
+    /// little darker/lighter, and slow patches of duller film. That holds whatever the light:
+    /// under the low sun behind the camera, where tilted wrinkles hardly change the shading,
+    /// and under a lamp raking the panel, where they change it a lot (the normal map is kept
+    /// gentle, so they do not blotch there).
+    static let blackTone: (n: Int, logk: [Float]) = {
+        let r = blackRelief, n = r.n
+        let local = boxBlur(r.fine, n: n, radius: n / 64, passes: 2)
+        var hp = [Float](repeating: 0, count: n * n)
+        var ss: Float = 0
+        for i in hp.indices { hp[i] = r.fine[i] - local[i]; ss += hp[i] * hp[i] }
+        let sigma = max(sqrt(ss / Float(hp.count)), 1e-6)
+        // Log-albedo weights: valley line and band, ridge line, crinkles (per σ), slow patches.
+        let cv: Float = 1.1, cb: Float = 0.6, cr: Float = 0.35, cf: Float = 0.1, cl: Float = 0.3
+        var logk = [Float](repeating: 0, count: n * n)
+        for y in 0..<n {
+            for x in 0..<n {
+                let p = SIMD2((Float(x) + 0.5) / Float(n), (Float(y) + 0.5) / Float(n))
+                var l: Float = 0
+                for f in blackFolds.folds {
+                    var d = p - f.c
+                    d.x -= d.x.rounded(); d.y -= d.y.rounded()
+                    let across = abs(simd_dot(d, f.n)), along = abs(simd_dot(d, f.t)) / f.halfLength
+                    let w = min(max(0.2 * f.width, 0.008), 0.02)
+                    let bw = 0.45 * f.width
+                    guard across < max(3 * w, 2.5 * bw), along < 1 else { continue }
+                    let win = along < 0.55 ? 1 : 1 - CrinkleField.smooth((along - 0.55) / 0.45)
+                    let line = exp(-(across / w) * (across / w)) * win
+                    let band = exp(-(across / bw) * (across / bw)) * win
+                    l += f.amp < 0 ? -cv * line - cb * band : cr * line + 0.5 * cb * band
+                }
+                l += cf * min(max(hp[y * n + x] / sigma, -3), 3)
+                l += cl * (Noise.tileableFBM(p.x * 4, p.y * 4, period: 4, octaves: 3, seed: 53) - 0.5) * 2
+                logk[y * n + x] = l
+            }
+        }
+        return (n, logk)
+    }()
+
+    /// `blackTone` as a texture: exp(tone) scaled so the brightest texel is 1; the material's base
+    /// colour is divided by `blackAlbedoMean`, so the film's mean albedo stays as set.
+    static func blackAlbedo(size: Int = 512) -> TextureAsset {
+        let t = blackTone, n = t.n
+        let top = t.logk.max() ?? 0
+        return TextureGen.color(name: "lander.black.albedo", width: size) { u, v in
+            let x = min(n - 1, Int(u * Float(n))), y = min(n - 1, Int(v * Float(n)))
+            return SIMD4(SIMD3(repeating: exp(t.logk[y * n + x] - top)), 1)
+        }
+    }
+
+    /// Mean of `blackAlbedo` (linear).
+    static let blackAlbedoMean: Float = {
+        let t = blackTone
+        let top = t.logk.max() ?? 0
+        return t.logk.reduce(0) { $0 + exp($1 - top) } / Float(t.logk.count)
+    }()
 
     /// Roughness multiplier, 0.8–1 (on the material's 0.95: 0.76–0.95). Matte film, rougher where dust and
     /// handling scuffed it.

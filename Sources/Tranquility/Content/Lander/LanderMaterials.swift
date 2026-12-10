@@ -75,16 +75,23 @@ struct LanderMaterials {
         // diffuse part, and a broad lobe (0.76-0.95 from the texture) spreads that sheen into soft
         // dim highlights: the panels stay black, the buckles show as gentle sheens.
         //
-        // The buckles' relief is kept shallow (normal scale 0.4). At night the north-east work light
-        // rakes the stage's east panels; with the full relief every buckle tilted towards it lit up
+        // The folds are in the tone, the relief stays shallow. At night the north-east work light
+        // rakes the stage's east panels; with a full relief every buckle tilted towards it lit up
         // against the ones tilted away (the light sits near their horizon, where a small tilt
-        // changes everything), and the panels showed soft grey blotches. That is the normal map,
-        // not the light's shadow or its size: without the map the blotches go, with the shadow off
-        // or a panel four times as large they stay. The shallower relief and the broader lobe keep
-        // the day look (soft folds, black beside the soil) and halve the blotches' contrast.
-        var m = Material(name: "lander.blanket.black", baseColor: SIMD3(repeating: 0.022), metallic: 0.85, roughness: 0.95)
+        // changes everything), and the panels showed soft grey blotches. By day, with the sun low
+        // behind the camera, the same tilts hardly change the shading, so a relief shallow enough
+        // for the night left smooth grey sheets. The two ratios are fixed by the geometry of the
+        // lights; what the light does not change is the albedo. So the folds are drawn into it
+        // (`LanderTextures.blackAlbedo`: dark valleys, paler ridges, from the same folds as the
+        // normal map) and the normal map, mostly tilting up and down (along the lamp's horizon),
+        // is kept at 0.25. lander.hero's panel: linear std/mean 0.27 -> 0.46 by day; the night
+        // hero view's 0.58 is 0.60, as folds, not blotches. The base is a touch warm: the film's
+        // sheen mirrors the bluish sky light, and a neutral base read slate blue beside the soil.
+        var m = Material(name: "lander.blanket.black",
+                         baseColor: SIMD3(0.029, 0.022, 0.016) / LanderTextures.blackAlbedoMean, metallic: 0.85, roughness: 0.95)
+        m.baseColorTexture = scene.add(LanderTextures.blackAlbedo())
         m.normalTexture = scene.add(LanderTextures.blackNormal())
-        m.normalScale = 0.4
+        m.normalScale = 0.25
         m.ormTexture = scene.add(LanderTextures.blackORM())
         black = scene.add(m)
 
