@@ -285,6 +285,35 @@ final class TerrainTests: XCTestCase {
 
     // MARK: Rocks
 
+    /// Mesh generation stays seeded and within the existing icosphere budget, including the
+    /// coarse meshes used for thousands of merged fragments. No extra tessellation for chips.
+    func testRockGeometryBudgetAndDeterminism() {
+        var triangles = 0
+        for index in 0..<RockScatter.shapeCount {
+            let s = RockMeshes.shape(index)
+            let again = RockMeshes.shape(index)
+            XCTAssertEqual(s.planes, again.planes)
+            XCTAssertEqual(s.scoops, again.scoops)
+            for sub in 0...3 {
+                let a = RockMeshes.geometry(s, subdivisions: sub, kind: .basalt, colorScale: 0.25)
+                let b = RockMeshes.geometry(again, subdivisions: sub, kind: .basalt, colorScale: 0.25)
+                XCTAssertEqual(a.indices, b.indices)
+                XCTAssertEqual(a.vertices.map(\.position), b.vertices.map(\.position))
+                XCTAssertEqual(a.vertices.map(\.normal), b.vertices.map(\.normal))
+                XCTAssertEqual(a.vertices.map(\.color), b.vertices.map(\.color))
+                XCTAssertLessThanOrEqual(a.indices.count / 3, 20 * (1 << (2 * sub)))
+                XCTAssertGreaterThan(a.indices.count, 0)
+                for v in a.vertices {
+                    XCTAssertTrue(v.normal.x.isFinite && v.normal.y.isFinite && v.normal.z.isFinite)
+                    XCTAssertLessThanOrEqual(v.position.max(), 0.50001)
+                    XCTAssertGreaterThanOrEqual(v.position.min(), -0.50001)
+                }
+                triangles += a.indices.count / 3
+            }
+        }
+        print("Rock shape library, subdivisions 0...3: \(triangles) triangles")
+    }
+
     /// The mapped rocks are present, resting on the ground and partly buried.
     func testMappedRocksResting() {
         let mapped = layout.mappedRocks
@@ -307,8 +336,8 @@ final class TerrainTests: XCTestCase {
         XCTAssertGreaterThan(layout.rocks.filter { $0.kind == .glass }.count, 0, "glass blebs")
     }
 
-    /// The far LODs and the small rocks are soil-toned: their mean albedo is near the soil's, below the
-    /// clean stone of the close-up mesh, and the low-resolution meshes swell into irregular outlines.
+    /// Dusty dark stone at every LOD: no pale close-up or brightness jump when switching meshes.
+    /// The low-resolution meshes retain irregular outlines.
     func testRockLooksAtADistance() {
         func meanAlbedo(_ g: MeshGeometry) -> SIMD3<Float> {
             var sum = SIMD3<Float>.zero
@@ -324,14 +353,16 @@ final class TerrainTests: XCTestCase {
         for index in [0, 3, 4, 11] {
             let s = RockMeshes.shape(index)
             let near = meanAlbedo(RockMeshes.geometry(s, subdivisions: 4, kind: .basalt, colorScale: TerrainBuilder.Materials.rockColorScale,
-                                                      tone: look.blockTone, dust: look.blockDust, lumps: look.blockLumps))
+                                                      tone: look.blockTone, dust: look.blockDust, lumps: look.blockLumps, topDust: look.blockTopDust))
             let far = meanAlbedo(RockMeshes.geometry(s, subdivisions: 2, kind: .basalt, colorScale: TerrainBuilder.Materials.rockColorScale,
                                                      tone: look.lodTone[2], erosion: look.lodErosion[2], dust: look.lodDust[2],
-                                                     lumps: look.blockLumps))
+                                                     lumps: look.blockLumps, topDust: look.blockTopDust))
             let small = meanAlbedo(RockMeshes.geometry(s, subdivisions: 2, kind: .basalt, colorScale: TerrainBuilder.Materials.rockColorScale,
                                                        tone: look.smallTone, erosion: look.smallErosion[index % 3], dust: look.smallDust,
-                                                       lumps: look.smallLumps))
-            XCTAssertLessThan(far.x, 0.8 * near.x, "shape \(index): the far LOD is darker than the close-up")
+                                                       lumps: look.smallLumps, topDust: look.blockTopDust))
+            XCTAssertLessThan(near.x, soil.x, "shape \(index): dark close-up")
+            XCTAssertEqual(far.x, near.x, accuracy: 0.018, "shape \(index): stable LOD albedo")
+            print("Rock \(index), mean red albedo / soil: near \(near.x / soil.x), far \(far.x / soil.x), small \(small.x / soil.x)")
             XCTAssertLessThan(small.x, 1.0 * soil.x, "shape \(index): small rocks are about the soil's tone")
             XCTAssertGreaterThan(small.x, 0.5 * soil.x, "shape \(index): not black")
             // Warm like the soil, not a blue-grey chip.
@@ -349,7 +380,7 @@ final class TerrainTests: XCTestCase {
 
     /// gt7 and gt8 by the stage are old boulders: about half buried, their tops under dust of the
     /// soil's tone, their steep sides a stone darker than the soil (so the sides turned to the low
-    /// sun are not pale blocks), and worn round.
+    /// sun are not pale blocks), with worn fracture edges.
     func testBouldersByTheStage() {
         let boulders = layout.mappedRocks.filter { $0.boulder }
         XCTAssertEqual(Set(boulders.compactMap { $0.name?.split(separator: " ").first.map(String.init) }), ["gt7", "gt8"])
@@ -371,7 +402,49 @@ final class TerrainTests: XCTestCase {
             XCTAssertLessThan(side.x, 0.75 * RockMeshes.cleanAlbedo(r.kind).x, "\(r.name!): darker stone on the sides")
             XCTAssertGreaterThan(side.x, 0.3 * RockMeshes.cleanAlbedo(r.kind).x, "\(r.name!): not black")
         }
-        XCTAssertEqual(RockMeshes.boulder(RockMeshes.shape(0)).rounding, 0.1, accuracy: 1e-6, "worn round")
+        XCTAssertLessThan(RockMeshes.boulder(RockMeshes.shape(0)).rounding, 0.05, "light wear preserves fracture shoulders")
+    }
+
+    /// Upward faces carry settled soil; steep fractures expose darker stone. Both the mapped
+    /// fragments and the boulders keep sharp changes of normal along some exposed shoulders.
+    func testRockDustAndFractures() {
+        let look = TerrainBuilder.RockLook.self
+        for index in [0, 1, 2, 3, 4, 11] {
+            for kind: RockKind in [.basalt, .vesicular, .speckled, .breccia] {
+                for boulder in [false, true] {
+                    let shape = RockMeshes.shape(index)
+                    let g = RockMeshes.geometry(boulder ? RockMeshes.boulder(shape) : shape,
+                        subdivisions: 3, kind: kind, colorScale: 0.25,
+                        tone: boulder ? look.boulderTone : look.blockTone,
+                        dust: boulder ? 0 : look.blockDust,
+                        lumps: boulder ? look.boulderLumps : look.blockLumps,
+                        topDust: boulder ? look.boulderTopDust : look.blockTopDust,
+                        knobs: boulder ? look.boulderKnobs : 0)
+                    var tops: [Float] = [], sides: [Float] = []
+                    var normals: [SIMD3<Float>: [SIMD3<Float>]] = [:]
+                    for v in g.vertices where v.position.y > -0.1 {
+                        let red = Float(v.color & 0xFF) / 255 * 0.25
+                        if v.normal.y > 0.9 { tops.append(red) }
+                        if abs(v.normal.y) < 0.4 { sides.append(red) }
+                        normals[v.position, default: []].append(v.normal)
+                    }
+                    XCTAssertFalse(tops.isEmpty)
+                    XCTAssertFalse(sides.isEmpty)
+                    let top = tops.reduce(0, +) / Float(max(1, tops.count))
+                    let side = sides.reduce(0, +) / Float(max(1, sides.count))
+                    XCTAssertGreaterThan(top, side * 1.15, "settled dust on upward faces")
+                    XCTAssertLessThan(side, 0.065, "steep fractures stay dark")
+                    let creases = normals.values.filter { ns in
+                        ns.contains { a in ns.contains { simd_dot(a, $0) < 0.8 } }
+                    }.count
+                    XCTAssertGreaterThan(creases, 3, "exposed rocky shoulders: shape \(index), \(kind), boulder \(boulder)")
+                }
+            }
+        }
+        for r in layout.mappedRocks where r.name == "gt9" || r.name == "gt10" {
+            XCTAssertGreaterThanOrEqual(r.burial, 0.35)
+        }
+        XCTAssertTrue(layout.rocks.filter { $0.name == nil && $0.kind != .glass }.allSatisfy { $0.burial >= 0.24 })
     }
 
     /// Each rock of 8 cm or more near the site gets a soil fillet ring: its inner edge up against the
@@ -403,6 +476,36 @@ final class TerrainTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(checked, 30)
+    }
+
+    /// Broad facets can cross the soil with no vertices anywhere near it. The skirt must follow
+    /// their intersection, rather than a guessed footprint that protrudes beside the rock.
+    func testFilletContactBetweenVertices() throws {
+        let r = try XCTUnwrap(layout.mappedRocks.first { $0.name == "gt7" })
+        let bed = terrain.bedHeight(x: r.position.x, z: r.position.y, footprint: max(0.01, r.radius * 0.3))
+        var m = simd_float4x4(diagonal: SIMD4(r.size.x, r.size.y, r.size.z, 1))
+        m.columns.3 = SIMD4(r.position.x, bed + (0.5 - r.burial) * r.size.y, r.position.y, 1)
+        var rock = MeshGeometry()
+        for y: Float in [-0.5, 0.5] {
+            for z: Float in [-0.1, 0.1] {
+                for x: Float in [-0.2, 0.2] {
+                    rock.vertices.append(Vertex(position: SIMD3(x, y, z), normal: SIMD3(0, 1, 0),
+                                                tangent: SIMD4(1, 0, 0, 1), uv0: .zero))
+                }
+            }
+        }
+        rock.indices = [0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5,
+                        0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6,
+                        0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3]
+        let ring = try XCTUnwrap(RockFillet.ring(r, rock: rock, transform: m, terrain: terrain))
+        let n = RockFillet.segments(r)
+        for k in 0..<n {
+            let a = Float(k) / Float(n) * 2 * .pi
+            let reach = min(0.2 * r.size.x / max(abs(cos(a)), 1e-6),
+                            0.1 * r.size.z / max(abs(sin(a)), 1e-6))
+            let p = ring.vertices[k].position
+            XCTAssertEqual(simd_distance(SIMD2(p.x, p.z), r.position), 0.86 * reach, accuracy: 1e-5)
+        }
     }
 
     // MARK: Mesh
