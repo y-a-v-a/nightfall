@@ -506,6 +506,13 @@ final class TerrainTests: XCTestCase {
             let p = ring.vertices[k].position
             XCTAssertEqual(simd_distance(SIMD2(p.x, p.z), r.position), 0.86 * reach, accuracy: 1e-5)
         }
+        // With the same broad facets entirely off the contact plane, there is no skirt.
+        // In particular a buried rock must not leave a little artificial soil cone behind.
+        for offset: Float in [-2, 2] {
+            var away = m
+            away.columns.3.y += offset
+            XCTAssertNil(RockFillet.ring(r, rock: rock, transform: away, terrain: terrain))
+        }
     }
 
     // MARK: Mesh

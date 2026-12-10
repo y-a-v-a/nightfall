@@ -558,6 +558,10 @@ enum RockFillet {
             return SIMD3(p.x - c.x, p.y, p.z - c.y)
         }
         var reach = [Float](repeating: 0, count: n)
+        let directions = (0..<n).map { k -> SIMD2<Float> in
+            let a = Float(k) / Float(n) * 2 * .pi
+            return SIMD2(cos(a), sin(a))
+        }
         func cross(_ a: SIMD2<Float>, _ b: SIMD2<Float>) -> Float { a.x * b.y - a.y * b.x }
         for t in stride(from: 0, to: rock.indices.count, by: 3) {
             let tri = (0..<3).map { points[Int(rock.indices[t + $0])] }
@@ -571,14 +575,16 @@ enum RockFillet {
             guard hits.count == 2 else { continue }
             let a = hits[0], edge = hits[1] - a
             for k in 0..<n {
-                let th = Float(k) / Float(n) * 2 * .pi
-                let dir = SIMD2(cos(th), sin(th))
+                let dir = directions[k]
                 let det = cross(dir, edge)
                 guard abs(det) > 1e-8 else { continue }
                 let rad = cross(a, edge) / det, u = cross(a, dir) / det
                 if rad > 0 && u >= -1e-4 && u <= 1.0001 { reach[k] = max(reach[k], rad) }
             }
         }
+        // A rock fully below the soil (or above this contact plane on uneven terrain)
+        // has no outline here. Do not invent a small mound at its centre.
+        guard reach.contains(where: { $0 > 0 }) else { return nil }
         // A heavily tilted rock can have no contact in one direction. Keep that sector tucked
         // inside its neighbours instead of inventing a full-size footprint ellipse.
         let measured = reach
@@ -597,8 +603,7 @@ enum RockFillet {
         g.vertices.reserveCapacity(3 * n)
         for ringIndex in 0..<3 {
             for k in 0..<n {
-                let th = Float(k) / Float(n) * 2 * .pi
-                let dir = SIMD2(cos(th), sin(th))
+                let dir = directions[k]
                 let rad = reach[k] * radii[ringIndex].0 + w * radii[ringIndex].1
                 let p = c + dir * rad
                 let y = (ringIndex == 0 ? bed : ground(p)) + lift[ringIndex]
