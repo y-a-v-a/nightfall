@@ -191,7 +191,7 @@ struct ItemMaterials {
             rubber: R(base: SIMD3(repeating: 0.92), dust: d),
             chromel: R(base: SIMD3(repeating: 0.6 * 0.86), dust: d, strength: 0.8),
             black: R(base: SIMD3(0.1, 0.097, 0.094), dust: d, clean: 0.35, strength: 0.8),
-            aluminium: R(base: SIMD3(repeating: 0.8 * 0.92), dust: dullMetal, strength: 0.85, film: true, refine: false),
+            aluminium: R(base: SIMD3(repeating: 0.8 * 0.92), dust: dullMetal, clean: 0.7, strength: 0.85, film: true, refine: false),
             brightMetal: R(base: SIMD3(0.88, 0.88, 0.89), dust: dullMetal, strength: 0.4),
             lrrrFace: R(base: SIMD3(0.62, 0.62, 0.61) * 0.92, dust: d * 2, strength: 0.45),
             goldAnodised: R(base: SIMD3(0.72, 0.58, 0.36), dust: dullMetal, strength: 0.5),
