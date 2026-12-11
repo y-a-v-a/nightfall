@@ -281,7 +281,10 @@ enum RockMeshes {
         for i in dirs.indices {
             var ids = [plane[i]]
             for j in nbrs[i] where !ids.contains(plane[j]) { ids.append(plane[j]) }
-            guard ids.count > 1 else { continue }
+            // Coarse samples cannot support snapping several neighbours onto a
+            // common apex: that collapses the fragment into a little pyramid.
+            // Preserve its sampled shoulders until there are enough vertices.
+            guard sub >= 2, ids.count > 1 else { continue }
             var x = snap(pts[i], planes: s.planes, ids: ids)
             guard simd_distance(x, pts[i]) < 2.5 * step * simd_length(pts[i]) else { continue }
             // Never outside the polytope (a corner of more than three planes is a compromise).

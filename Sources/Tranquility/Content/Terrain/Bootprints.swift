@@ -39,7 +39,7 @@ struct Bootprint: Sendable {
     /// Sole margin width (m).
     static let margin: Float = 0.014
 
-    /// Influence radius round the centre (print, raised rim, crust slabs, scuff).
+    /// Influence radius round the centre (print, crumbled rim, scuff).
     var influence: Float { 0.17 + 0.14 + scuff }
 
     @inline(__always)
@@ -127,13 +127,16 @@ struct Bootprint: Sendable {
     /// round it (≥ 0), and how far inside the print the point is (0-1).
     @inline(__always)
     func evaluate(_ p: SIMD2<Float>, footprint: Float) -> (cut: Float, raised: Float, inside: Float) {
-        let q = local(p)
-        let s = outline(q)
+        var q = local(p)
+        q.x *= 1 + 0.035 * sin(random * 31)
+        q.y *= 1 + 0.055 * cos(random * 47)
+        let edgeWear = 0.0012 * sin(q.x * 173 + random * 83) * sin(q.y * 219 + random * 41)
+        let s = outline(q) + edgeWear
         let soft = softening
         // Walls hold ~70° (reference 3.3): a horizontal run of 0.36 × depth.
         let wall = max(0.36 * depth * (1 + 3 * soft), 0.7 * footprint, 0.002)
         let along = TMath.clamp01(q.x / 0.165 * 0.5 + 0.5)       // 0 heel … 1 toe
-        let floorDepth = depth * (1 + tilt * (along * 2 - 1)) * (1 - 0.35 * soft)
+        let floorDepth = depth * (1 + tilt * (along * 2 - 1) + 0.12 * sin(random * 73) * q.y / 0.075) * (1 - 0.35 * soft)
         var cut: Float = 0, raised: Float = 0, inside: Float = 0
         if s < wall {
             inside = TMath.smoothstep(wall, -wall * 0.15, s)
@@ -143,34 +146,22 @@ struct Bootprint: Sendable {
             let relief = tread(q, s, footprint: footprint) * ribHeight
             cut = -(floorDepth - relief) * inside
         }
-        // Raised, cracked edge: soil pushed up in a 2-3 cm band, then crust slabs
-        // broken 12-15 cm out (fading out of the mesh's reach at coarse footprints).
-        if s > -wall && s < 0.14 {
-            let band = max(0.025, footprint)
-            let lip = 0.22 * floorDepth * max(0, 1 - max(s, 0) / band) * TMath.smoothstep(-wall, 0, s)
-            var slabs: Float = 0
-            if footprint < 0.03 && s > 0.01 {
-                // Crust slabs: irregular polygons of ~4 cm (cells round jittered points), each tilted
-                // up by a millimetre or two, cracked apart along the cell borders. (Square cells lined
-                // up with the print drew a ruled grid of streaks round it.)
-                let cell = SIMD2<Float>(q.x, q.y) / 0.04
-                let ci = SIMD2<Float>(floor(cell.x), floor(cell.y))
-                let seed = UInt32(random * 65535)
-                var d1: Float = 9, d2: Float = 9, lift: Float = 0
-                for oy in -1...1 {
-                    for ox in -1...1 {
-                        let c = ci + SIMD2(Float(ox), Float(oy))
-                        var st = TMath.hash(Int32(c.x), Int32(c.y), seed)
-                        let site = c + SIMD2(TMath.next(&st), TMath.next(&st))
-                        let dd = simd_distance_squared(cell, site)
-                        if dd < d1 { d2 = d1; d1 = dd; lift = TMath.next(&st) } else if dd < d2 { d2 = dd }
-                    }
-                }
-                let edge = sqrt(d2) - sqrt(d1)           // 0 on a crack
-                let fade = (1 - TMath.smoothstep(0.08, 0.14, s)) * (1 - TMath.smoothstep(0.012, 0.03, footprint))
-                slabs = floorDepth * 0.12 * lift * TMath.smoothstep(0, 0.25, edge) * fade
-            }
-            raised = (lip + slabs) * (1 - soft)
+        // A narrow bank of displaced powder. Break it into crumbs, never a
+        // tessellated crust: the loose mare fines do not fracture into paving slabs.
+        if s > -wall && s < 0.045 {
+            let band = max(0.018, footprint)
+            let edge = TMath.smoothstep(-wall, 0, s)
+            let crumb = 0.65 + 0.35 * sin(q.x * 241 + random * 97) * sin(q.y * 317 - random * 53)
+            let lip = 0.24 * floorDepth * max(0, 1 - max(s, 0) / band) * edge
+            raised = lip * crumb * (1 - soft)
+        }
+        // A small fan of kicked soil at the toe; sparse irregular ridges rather
+        // than a second complete outline. Each print has its own fan direction.
+        if scuff > 0 && q.x > 0.13 && q.x < 0.27 {
+            let u = (q.x - 0.13) / 0.14
+            let v = q.y - (random - 0.5) * 0.09 * u
+            let fan = max(0, 1 - abs(v) / (0.04 + u * 0.05))
+            raised += depth * 0.12 * fan * sin(Float.pi * u) * (0.5 + 0.5 * sin(v * 290 + random * 61)) * (1 - soft)
         }
         // Heel-drag scuff: a shallow trough behind the heel with soil pushed onto the heel.
         if scuff > 0 && q.x < -0.1 && q.x > -0.165 - scuff - 0.03 {

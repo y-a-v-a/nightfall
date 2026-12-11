@@ -144,7 +144,7 @@ struct TerrainMeshGenerator {
 
     static func footprint(cell: Float) -> Float { 2 * cell }
 
-    func build(_ t: TerrainTile, skirts: Bool = true) -> TileGeometry {
+    func build(_ t: TerrainTile, skirts: Bool = true, treadPrints: [Bootprint] = []) -> TileGeometry {
         let q = tree.quads
         let n = q + 1
         let step = 1 << t.level
@@ -242,6 +242,120 @@ struct TerrainMeshGenerator {
                 }
             }
         }
+        // The large mesh filters sub-cell tread away. Carry that relief on small
+        // strips fitted to its actual triangles, so ribs survive in mid-distance
+        // prints without refining square metres of untouched ground around each one.
+        if near && !treadPrints.isEmpty {
+            // A print can straddle a tile edge. Evaluate the neighbouring
+            // triangle (including its stitched edge) rather than dropping its ribs.
+            var heightCache: [SIMD2<Int>: Float] = [:]
+            func neighbouringBed(_ p: SIMD2<Float>) -> Float? {
+                let lattice = p / tree.baseCell + Float(tree.half)
+                guard let tile = tree.leaf(atLattice: Int(floor(lattice.x)), Int(floor(lattice.y))) else { return nil }
+                let stride = 1 << tile.level, span = tree.span(tile.level)
+                let origin = SIMD2(tile.i * span, tile.j * span)
+                let uv = (lattice - SIMD2(Float(origin.x), Float(origin.y))) / Float(stride)
+                let x = min(q - 1, Int(uv.x)), z = min(q - 1, Int(uv.y))
+                let sides = tree.coarseSides(tile)
+                func raw(_ key: SIMD2<Int>) -> Float {
+                    if let h = heightCache[key] { return h }
+                    let p = SIMD2<Float>(tree.world(key.x), tree.world(key.y))
+                    let h = terrain.sample(p, footprint: Self.footprint(cell: cellAt(p))).height
+                    heightCache[key] = h
+                    return h
+                }
+                func vertex(_ x: Int, _ z: Int) -> SIMD3<Float> {
+                    let key = origin &+ SIMD2(x * stride, z * stride)
+                    let h: Float
+                    if ((x == 0 && sides[0]) || (x == q && sides[1])) && z % 2 == 1 {
+                        h = (raw(key &- SIMD2(0, stride)) + raw(key &+ SIMD2(0, stride))) * 0.5
+                    } else if ((z == 0 && sides[2]) || (z == q && sides[3])) && x % 2 == 1 {
+                        h = (raw(key &- SIMD2(stride, 0)) + raw(key &+ SIMD2(stride, 0))) * 0.5
+                    } else { h = raw(key) }
+                    return SIMD3(tree.world(key.x), h, tree.world(key.y))
+                }
+                let a = vertex(x, z), b = vertex(x + 1, z), d = vertex(x, z + 1), e = vertex(x + 1, z + 1)
+                let u = uv.x - Float(x), v = uv.y - Float(z)
+                if simd_distance_squared(a, e) <= simd_distance_squared(b, d) {
+                    return u > v ? a.y * (1 - u) + b.y * (u - v) + e.y * v
+                        : a.y * (1 - v) + d.y * (v - u) + e.y * u
+                }
+                return u + v < 1 ? a.y * (1 - u - v) + b.y * u + d.y * v
+                    : b.y * (1 - v) + d.y * (1 - u) + e.y * (u + v - 1)
+            }
+            func bed(_ p: SIMD2<Float>) -> Float? {
+                let uv = (p - SIMD2(pos[0].x, pos[0].z)) / c
+                if uv.x < 0 || uv.y < 0 || uv.x >= Float(q) || uv.y >= Float(q) {
+                    return neighbouringBed(p)
+                }
+                let x = Int(uv.x), z = Int(uv.y), i = z * n + x
+                let u = uv.x - Float(x), v = uv.y - Float(z)
+                let a = pos[i], b = pos[i + 1], d = pos[i + n], e = pos[i + n + 1]
+                if simd_distance_squared(a, e) <= simd_distance_squared(b, d) {
+                    return u > v ? a.y * (1 - u) + b.y * (u - v) + e.y * v
+                        : a.y * (1 - v) + d.y * (v - u) + e.y * u
+                }
+                return u + v < 1 ? a.y * (1 - u - v) + b.y * u + d.y * v
+                    : b.y * (1 - v) + d.y * (1 - u) + e.y * (u + v - 1)
+            }
+            for pr in treadPrints where pr.softening < 0.65 {
+                let bounds = tree.bounds(t)
+                guard pr.centre.x >= bounds.0.x, pr.centre.x < bounds.1.x,
+                      pr.centre.y >= bounds.0.y, pr.centre.y < bounds.1.y else { continue }
+                let fp = Self.footprint(cell: cellAt(pr.centre))
+                guard fp >= 0.02, fp < 0.09 else { continue }
+                let fwd = SIMD2<Float>(cos(pr.heading), sin(pr.heading))
+                let side = SIMD2<Float>(sin(pr.heading), -cos(pr.heading))
+                for rib in -5...5 {
+                    let u = Float(rib) * Bootprint.ribPitch + pr.phase
+                    // Taper at the heel and toe, and vary the pressure across the sole.
+                    var half: Float = 0.052
+                    while half > 0.008 && max(pr.outline(SIMD2(u, half)), pr.outline(SIMD2(u, -half))) > -0.015 { half -= 0.004 }
+                    guard half > 0.008 else { continue }
+                    let centre = pr.centre + fwd * u
+                    let own = pr.evaluate(centre, footprint: fp)
+                    let combined = terrain.printField.evaluate(centre, footprint: fp)
+                    guard own.inside > 0.9, own.cut <= combined.height + 0.002 else { continue }
+                    let pressure = max(0.2, 0.65 + 0.25 * sin(pr.random * 93 + Float(rib) * 1.7) + pr.tilt * u / 0.165)
+                    let rise = min(0.0035, pr.depth * 0.22) * pressure * (1 - pr.softening)
+                    let width: Float = 0.0045 + 0.002 * (0.5 + 0.5 * sin(pr.random * 47 + Float(rib) * 2.3))
+                    let rows: [Float] = [-half, 0, half]
+                    for segment in 0..<2 {
+                        let mid = centre + side * ((rows[segment] + rows[segment + 1]) * 0.5)
+                        let pressed = pr.evaluate(mid, footprint: fp)
+                        let field = terrain.printField.evaluate(mid, footprint: fp)
+                        guard pressed.inside > 0.95, pressed.cut <= field.height + 0.00015 else { continue }
+                        // A lightly loaded toe/heel sometimes leaves only a partial rib.
+                        if pressure < 0.55 && sin(Float(rib) * 17 + pr.random * 731 + Float(segment) * 3) > 0.3 { continue }
+                        var vv: [SIMD3<Float>] = []
+                        for across in [rows[segment], rows[segment + 1]] {
+                            for k in -1...1 {
+                                let chevron: Float = pr.sole == .modern && u > -0.02 ? 0.6 * abs(across) : 0
+                                let p = centre + fwd * (Float(k) * width + chevron + 0.001 * sin(across * 97 + pr.random * 31 + Float(rib))) + side * across
+                                guard let y = bed(p) else { continue }
+                                vv.append(SIMD3(p.x, y + 0.0003 + (k == 0 ? rise : 0), p.y))
+                            }
+                        }
+                        guard vv.count == 6 else { continue }
+                        let faces = [[0, 3, 4], [0, 4, 1], [1, 4, 5], [1, 5, 2]]
+                        for ids in faces {
+                            let a = vv[ids[0]], b = vv[ids[1]], cc = vv[ids[2]]
+                            var nn = simd_normalize(simd_cross(b - a, cc - a))
+                            if nn.y < 0 { nn = -nn }
+                            let start = UInt32(g.vertices.count)
+                            for v in [a, b, cc] {
+                                let color = terrain.albedo(SIMD2(v.x, v.z), fresh: 0, printInside: 1) / Self.albedoScale
+                                let tangent = simd_normalize(SIMD3<Float>(1, 0, 0) - nn * nn.x)
+                                g.vertices.append(Vertex(position: v, normal: nn, tangent: SIMD4(tangent, -1),
+                                    uv0: SIMD2(v.x, v.z) * uvScale, color: ColorMath.packRGBA8(SIMD4(color, 1))))
+                            }
+                            g.indices += nn.y >= 0 && simd_cross(b - a, cc - a).y >= 0
+                                ? [start, start + 1, start + 2] : [start, start + 2, start + 1]
+                        }
+                    }
+                }
+            }
+        }
         if skirts {
             // A short curtain under every edge hides any pinhole where tiles of different
             // levels meet.
@@ -271,13 +385,19 @@ struct TerrainMeshGenerator {
 
     /// Builds every leaf in parallel and groups them into meshes of up to ~16 tiles
     /// (the renderer culls large meshes in chunks).
-    func buildMeshes(skirts: Bool = true) -> [(name: String, near: MeshGeometry, mid: MeshGeometry)] {
+    func buildMeshes(skirts: Bool = true, treads: Bool = false) -> [(name: String, near: MeshGeometry, mid: MeshGeometry)] {
         let leaves = tree.leaves
         var tiles = [TileGeometry?](repeating: nil, count: leaves.count)
         tiles.withUnsafeMutableBufferPointer { buf in
             let base = buf.baseAddress!
             DispatchQueue.concurrentPerform(iterations: leaves.count) { k in
-                base[k] = build(leaves[k], skirts: skirts)
+                let bounds = tree.bounds(leaves[k])
+                let prints = treads && leaves[k].level <= nearMaxLevel
+                    ? terrain.layout.prints.filter { p in
+                        p.centre.x > bounds.0.x - 0.25 && p.centre.x < bounds.1.x + 0.25 &&
+                        p.centre.y > bounds.0.y - 0.25 && p.centre.y < bounds.1.y + 0.25
+                    } : []
+                base[k] = build(leaves[k], skirts: skirts, treadPrints: prints)
             }
         }
         var groups: [TerrainTile: (MeshGeometry, MeshGeometry)] = [:]
