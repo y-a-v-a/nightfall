@@ -31,8 +31,8 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 
 | Picture | What it shows | Camera |
 |---|---|---|
-| ![hero](hero.png) | Where we stopped: the descent stage from the south-east, our companion in front | `hero` |
-| ![overview](overview.png) | The site from 30 m up: the stage, the tracks, the experiments to the south | `overview` |
+| ![hero](hero.png) | Where we stopped: the descent stage from the south-east, our companion in front (the photographer, whose view this is, stands just behind the lens) | `hero` |
+| ![overview](overview.png) | The site from 30 m up: the stage, the tracks, the experiments to the south, the two of us and our long shadows | `overview` |
 | ![lander.hero](lander.hero.png) | The descent stage | `lander.hero` |
 | ![lander.ladder](lander.ladder.png) | The ladder leg, with the plaque between the rungs | `lander.ladder` |
 | ![lander.plaque](lander.plaque.png) | The plaque | `lander.plaque` |
@@ -40,12 +40,12 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 | ![easep](easep.png) | The seismometer, the retroreflector beyond it, and Eagle | `easep` |
 | ![lrrr](lrrr.png) | The laser retroreflector, still in use | `lrrr` |
 | ![flag](flag.png) | The flag, blown over at lift-off and bleached by the sun | `flag` |
-| ![flag.close](flag.close.png) | The cloth close up: bleached evenly, the stripes and the fifty stars faded but still plain | `flag.close` |
+| ![flag.close](flag.close.png) | The cloth close up: bleached evenly, the stripes and the fifty stars faded but still plain, its low folds sunk in the soil and grey dust in the valleys and along the edges | `flag.close` |
 | ![tv](tv.png) | The TV camera on its stand, at the end of the cable | `tv` |
-| ![jettison](jettison.png) | What was thrown out of the hatch before lift-off: the backpacks, the overshoes, the armrests | `jettison` |
-| ![jettison.sun](jettison.sun.png) | The same pile from its sunlit side | `jettison.sun` |
+| ![jettison](jettison.png) | What was thrown out of the hatch before lift-off: the backpacks, the overshoes, the LiOH canisters and trash bags, each settled into the soil | `jettison` |
+| ![jettison.sun](jettison.sun.png) | The sunlit edge of the pile, looking south out of the stage's shadow: a LiOH canister and the conveyor strap, a trash bag, a backpack on its side | `jettison.sun` |
 | ![overshoes](overshoes.png) | The lunar overshoes in the stage’s shadow, one with the sole up: the blue silicone tread that made the prints, the woven Chromel-R metal-cloth upper, the straps | `overshoes` |
-| ![tools.close](tools.close.png) | The tongs and the gnomon left by the equipment bay, looking down on them in the sunlit band between the strut shadows | `tools.close` |
+| ![tools.close](tools.close.png) | The tongs and the gnomon left by the equipment bay, looking down on them in the sunlit band between the strut shadows: the tongs flat on the soil, the gnomon on two legs with its rod fallen on its gimbal | `tools.close` |
 | ![ground.bootprint](ground.bootprint.png) | One bootprint (after AS11-40-5878) | `ground.bootprint` |
 | ![ground.upsun](ground.upsun.png) | The ground looking into the sun | `ground.upsun` |
 | ![ground.littlewest](ground.littlewest.png) | From Little West's rim, 60 m east, back to the stage through a 100 mm lens | `ground.littlewest` |
@@ -58,8 +58,8 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 | Picture | What it shows | Camera |
 |---|---|---|
 | ![visitor-companion](visitor-companion.png) | Our companion by the marker stake | `visitor-companion` |
-| ![visitor-visor](visitor-visor.png) | The site in the visor | `visitor-visor` |
-| ![visitor-shadow](visitor-shadow.png) | Our own shadow, looking down-sun, the ground brightest round its head (the soil's opposition surge, a broad glow rather than a sharp halo) | `visitor-shadow` |
+| ![visitor-visor](visitor-visor.png) | The site in the visor: the stage, our stake and his own long shadow, curved by the gold | `visitor-visor` |
+| ![visitor-shadow](visitor-shadow.png) | Our own shadow, looking down-sun from just in front of the photographer's visor, the ground brightest round its head (the soil's opposition surge, a broad glow rather than a sharp halo) | `visitor-shadow` |
 
 ## Night
 
