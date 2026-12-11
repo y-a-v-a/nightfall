@@ -159,10 +159,12 @@ struct ItemMaterials {
             f.normalScale = 0.3
             return scene.add(f)
         }
-        foilGold = foil("items.foil.gold", SIMD3(0.78, 0.50, 0.17), 0.38)
-        foilAged = foil("items.foil.aged", SIMD3(0.45, 0.24, 0.09), 0.45)
-        foilSilver = foil("items.foil.silver", SIMD3(0.84, 0.84, 0.85), 0.36)
-        foilInconel = foil("items.foil.inconel", SIMD3(0.42, 0.40, 0.37), 0.5)
+        // Rough enough, and the silver dulled enough, that a face turned square to an up-sun
+        // camera reads as a bright sheen on a crumpled piece rather than a clipped white card.
+        foilGold = foil("items.foil.gold", SIMD3(0.70, 0.45, 0.16), 0.62, metallic: 0.9)
+        foilAged = foil("items.foil.aged", SIMD3(0.42, 0.23, 0.09), 0.66, metallic: 0.9)
+        foilSilver = foil("items.foil.silver", SIMD3(0.62, 0.62, 0.62), 0.6, metallic: 0.9)
+        foilInconel = foil("items.foil.inconel", SIMD3(0.40, 0.38, 0.35), 0.66)
 
         // Chromel-R: cloth woven from fine nickel-chromium wire. Silvery grey with a metal sheen off
         // the threads, so a fold catching the light brightens like brushed steel rather than chalk,
@@ -204,10 +206,10 @@ struct ItemMaterials {
             goldAnodised: R(base: SIMD3(0.72, 0.58, 0.36), dust: dullMetal, strength: 0.5),
             kapton: R(base: SIMD3(0.62, 0.30, 0.10), dust: SIMD3(0.36, 0.26, 0.16), strength: 0.35),
             mylar: R(base: SIMD3(0.80, 0.80, 0.81), dust: dullMetal, strength: 0.4),
-            foilGold: R(base: SIMD3(0.78, 0.50, 0.17), dust: SIMD3(0.42, 0.3, 0.16), strength: 0.3),
-            foilAged: R(base: SIMD3(0.45, 0.24, 0.09), dust: SIMD3(0.3, 0.2, 0.12), strength: 0.3),
-            foilSilver: R(base: SIMD3(0.84, 0.84, 0.85), dust: dullMetal, strength: 0.3),
-            foilInconel: R(base: SIMD3(0.42, 0.40, 0.37), dust: SIMD3(0.3, 0.28, 0.25), strength: 0.3),
+            foilGold: R(base: SIMD3(0.70, 0.45, 0.16), dust: SIMD3(0.42, 0.3, 0.16), strength: 0.3),
+            foilAged: R(base: SIMD3(0.42, 0.23, 0.09), dust: SIMD3(0.3, 0.2, 0.12), strength: 0.3),
+            foilSilver: R(base: SIMD3(0.62, 0.62, 0.62), dust: dullMetal, strength: 0.3),
+            foilInconel: R(base: SIMD3(0.40, 0.38, 0.35), dust: SIMD3(0.3, 0.28, 0.25), strength: 0.3),
         ]
     }
 }

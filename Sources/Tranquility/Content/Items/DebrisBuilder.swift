@@ -6,7 +6,7 @@ import simd
 /// Insulation the ascent engine blew off the descent stage at lift-off (reference 7, 4.7):
 /// crumpled scraps of aluminised Kapton (amber on the film side, silver on the metal side),
 /// browned Kapton, aluminised Mylar and a few pieces of the nickel/Inconel base-heat-shield
-/// foil, 5–50 cm, lying draped on the soil. Placement is `ItemLayout.foilScraps(seed:)`.
+/// foil, 5–32 cm, crumpled and lying draped on the soil. Placement is `ItemLayout.foilScraps(seed:)`.
 enum DebrisBuilder {
     static func build(into cluster: inout ItemCluster, _ m: ItemMaterials, seed: UInt64, terrain: LunarTerrain) {
         for (k, s) in ItemLayout.foilScraps(seed: seed).enumerated() {
@@ -17,13 +17,15 @@ enum DebrisBuilder {
     static func scrap(_ s: ItemLayout.Scrap, _ m: ItemMaterials, terrain: LunarTerrain) -> MeshBatch {
         var rng = ContentRNG(seed: s.seed)
         var b = MeshBatch()
-        // Bigger pieces fold more and stand a little prouder; thin films hug the ground.
+        // Bigger pieces fold more. The relief is a fair share of the piece (crumpled film pressed
+        // half flat, sharp folds, the torn edges curling up): nearly flat sheets were one mirror
+        // that sent the whole sun to an up-sun camera, a white rectangle on the soil.
         let folds = 4 + Int(s.size / 0.05) + rng.int(3)
-        let relief = min(0.015, s.size * rng.range(0.035, 0.06))
-        let res = s.size > 0.25 ? 26 : s.size > 0.12 ? 18 : 12
+        let relief = min(0.035, s.size * rng.range(0.13, 0.19))
+        let res = s.size > 0.25 ? 30 : s.size > 0.12 ? 22 : 14
         let top = IG.crumpledSheet(size: s.size, aspect: rng.range(0.45, 0.9), folds: folds, relief: relief, seed: rng.next(), res: res,
-                                  faceted: false, edgeSink: min(0.004, s.size * 0.03))
-        let under = IG.underside(top, thickness: 0.0005)
+                                  faceted: false, edgeSink: min(0.004, s.size * 0.03), tear: 1.7, creaseWidth: 0.6)
+        let under = IG.underside(top, thickness: 0.001)
         let frame = IG.translation(terrain.point(x: s.centre.x, z: s.centre.y)) * IG.basis(heading: s.heading)
         // Each scrap's own tone: films vary in age and in how much dust settled on them.
         let tone = SIMD3<Float>(repeating: rng.range(0.82, 1.0)) * SIMD3(1, rng.range(0.94, 1.02), rng.range(0.9, 1.0))

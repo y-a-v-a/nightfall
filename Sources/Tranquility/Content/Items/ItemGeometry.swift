@@ -373,8 +373,10 @@ enum IG {
     /// edges. Built by folding a flat grid along random lines, wrinkling it and squashing it
     /// flat as it would land. Returns the top surface; `underside` makes the matching back face.
     /// `edgeSink` presses the torn outline that far into the soil (foil that has lain for decades).
+    /// `tear` scales how ragged the outline is (1: a lightly torn rectangle); `creaseWidth`
+    /// scales the creases' width (below 1: sharper, steeper folds for the same relief).
     static func crumpledSheet(size: Float, aspect: Float, folds: Int, relief: Float, seed: UInt64, res: Int = 14, faceted: Bool = true,
-                              edgeSink: Float = 0) -> MeshGeometry {
+                              edgeSink: Float = 0, tear tearScale: Float = 1, creaseWidth: Float = 1) -> MeshGeometry {
         var rng = ContentRNG(seed: seed)
         let w = size, d = size * aspect
         var g = MeshGeometry()
@@ -385,8 +387,8 @@ enum IG {
                 var p = SIMD3<Float>(u * w, 0, v * d)
                 let ang = atan2(v, u)
                 let edge = max(abs(u), abs(v)) * 2   // 0 centre → 1 edge
-                let tear = 0.22 * Noise.perlin(cos(ang) * 2.3 + Float(seed % 97), sin(ang) * 2.3, seed: UInt32(truncatingIfNeeded: seed))
-                    + 0.1 * Noise.perlin(ang * 5, Float(seed % 31), seed: UInt32(truncatingIfNeeded: seed >> 8))
+                let tear = tearScale * (0.22 * Noise.perlin(cos(ang) * 2.3 + Float(seed % 97), sin(ang) * 2.3, seed: UInt32(truncatingIfNeeded: seed))
+                    + 0.1 * Noise.perlin(ang * 5, Float(seed % 31), seed: UInt32(truncatingIfNeeded: seed >> 8)))
                 p.x *= 1 + tear * edge * edge
                 p.z *= 1 + tear * edge * edge
                 // Jitter interior vertices so the facets do not read as a regular grid.
@@ -414,7 +416,7 @@ enum IG {
             let along = SIMD2<Float>(cos(ang), sin(ang))
             creases.append(Crease(c: SIMD2(rng.range(-0.45, 0.45) * w, rng.range(-0.45, 0.45) * d), n: SIMD2(-along.y, along.x),
                                   a: relief * (big ? rng.range(0.25, 0.5) : rng.range(0.06, 0.2)) * (rng.chance(0.6) ? 1 : -1),
-                                  w: size * (big ? rng.range(0.12, 0.3) : rng.range(0.03, 0.09)),
+                                  w: size * creaseWidth * (big ? rng.range(0.12, 0.3) : rng.range(0.03, 0.09)),
                                   len: size * (big ? rng.range(0.6, 1.2) : rng.range(0.2, 0.5)), along: along))
         }
         let s1 = UInt32(truncatingIfNeeded: seed &* 31)
