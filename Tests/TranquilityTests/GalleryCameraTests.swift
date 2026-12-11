@@ -73,9 +73,8 @@ final class GalleryCameraTests: XCTestCase {
 
     // MARK: Framings
 
-    /// Little West, looking back at the site: the photographer at the hero stop is not drawn, only his
-    /// shadow is; from out here that shadow would lie on the ground with nobody casting it, so it must
-    /// stay out of the frame. The stage and the companion stay in.
+    /// Little West, looking back at the site: the photographer's long shadow (and so him) stays out of
+    /// the frame, which is about the stage and the companion; both of those stay in.
     func testLittleWestKeepsThePhotographersShadowOutOfFrame() throws {
         let c = try camera("ground.littlewest")
         let sun = TranquilityConfig().sunDirection
@@ -118,6 +117,21 @@ final class GalleryCameraTests: XCTestCase {
         let topRay: SIMD3<Float> = c.forward + c.up * halfHeight
         let topRayPitch: Float = atan2(topRay.y, simd_length(SIMD2<Float>(topRay.x, topRay.z)))
         XCTAssertLessThan(topRayPitch, -atan2(1.2, 4.0), "the top of the frame looks out to \(topRayPitch * 180 / .pi)°")
+    }
+
+    /// The sunlit edge of the pile is seen from the stage's side, looking south and down out of the
+    /// stage's shadow: the frame is sunlit soil with the canister, a trash bag and a backpack in it,
+    /// not the black under the stage (looking north from the south, its top half was that shadow).
+    func testJettisonSunLooksOutOfTheStagesShadow() throws {
+        let c = try camera("jettison.sun")
+        XCTAssertGreaterThan(c.forward.z, 0.5, "jettison.sun does not look south, away from the stage")
+        XCTAssertLessThan(c.forward.y, -0.3, "jettison.sun does not look down onto the soil")
+        // The top of the frame meets the ground, south of the stage's shadow edge (z ≈ 2.3 m here).
+        let top = simd_normalize(c.forward + c.up * (10.125 / c.focalLength))
+        XCTAssertLessThan(top.y, 0, "the top of the frame looks over the horizon")
+        for (name, p) in [("lioh.2", SIMD2<Float>(-5.2, 2.55)), ("bag.trash.1", SIMD2<Float>(-6.9, 3.2))] {
+            assertInFrame("jettison.sun", c, ground(p, 0.1), margin: 0.95, name)
+        }
     }
 
     /// The jettison pile lies in the stage's shadow: the camera is exposed for that shadow, four stops
