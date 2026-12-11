@@ -33,15 +33,19 @@ enum LanderGear {
         return simd_float4x4(columns: (SIMD4(x, 0), SIMD4(up, 0), SIMD4(z, 0), SIMD4(fit.padBottom, 1)))
     }
 
-    /// Shallow honeycomb dish with an upturned rim: dark grey foil round the outside, a pillow of
-    /// crinkled gold foil on top, the white ball-joint socket in the middle, dust on top.
+    /// Shallow honeycomb dish, 0.94 m across: its underside a bowl curving up from the ~0.3 m
+    /// it bears on to a rounded, rolled rim, wrapped in dark grey foil; over it a cover of
+    /// crinkled gold film that dips just inside the rim (the dish) and rises as a low cone to the
+    /// white ball-joint socket in the middle. Pressed `LanderLayout.padPenetration` into the soil,
+    /// so the soil line runs round the bowl's curve, not under a wall. (A flat top on a steep side
+    /// 17 cm high read as a drum standing on the ground.)
     static func footpad(_ kit: inout LanderKit, _ fit: LanderLayout.LegFit) {
         let m = padFrame(fit)
         let R = LanderLayout.padDiameter / 2
-        let rim = LanderLayout.padRimHeight
-        // Outer profile (r, y), bottom to rim top.
-        let profile: [SIMD2<Float>] = [SIMD2(0.2, 0), SIMD2(0.32, 0.0), SIMD2(0.39, 0.02), SIMD2(0.435, 0.06),
-                                       SIMD2(R - 0.005, 0.12), SIMD2(R, rim)]
+        // Outer profile (r, y), from the bottom round the bowl, over the rolled lip and down its inside.
+        let profile: [SIMD2<Float>] = [SIMD2(0.16, 0), SIMD2(0.26, 0.006), SIMD2(0.34, 0.02), SIMD2(0.395, 0.038),
+                                       SIMD2(0.435, 0.058), SIMD2(0.458, 0.078), SIMD2(R - 0.002, 0.095), SIMD2(R + 0.001, 0.104),
+                                       SIMD2(R - 0.003, 0.111), SIMD2(R - 0.01, 0.113), SIMD2(R - 0.016, 0.108)]
         var arc: [Float] = [0]
         for i in 1..<profile.count { arc.append(arc[i - 1] + simd_distance(profile[i], profile[i - 1])) }
         let total = arc.last!
@@ -63,32 +67,40 @@ enum LanderGear {
         }
         var s = Blanket.Style.foil
         s.billow = 0.006
-        s.cell = 0.022
+        s.cell = 0.016
         s.density = 120
         s.slope = 0.1...0.3
         s.lumps = 0.003
-        // Soil splashed on the lower rim: greyer near the ground.
+        // Soil pressed against the bowl and splashed up it: greyer near and just above the soil line.
         let bottomY = fit.padBottom.y
+        let soilLine = LanderLayout.padPenetration
         let soil: (SIMD3<Float>) -> SIMD3<Float> = { p in
-            let h = p.y - bottomY
-            let k = CrinkleField.smooth(h / 0.08)
-            return SIMD3(repeating: 0.55 + 0.45 * k)
+            let k = CrinkleField.smooth((p.y - bottomY - soilLine + 0.01) / 0.06)
+            return SIMD3(repeating: 0.5 + 0.5 * k)
         }
         kit.sheet(.darkSilver, size: SIMD2(circ, total), style: s, pinned: [.v0], wrapU: true, base: rimBase, tintAt: soil)
-        // Bottom (mostly buried).
-        var bottom = Shapes.lathe([SIMD2(0.21, 0.001), SIMD2(0, 0.001)], segments: 24)
+        // Bottom (buried).
+        var bottom = Shapes.lathe([SIMD2(0.17, 0.001), SIMD2(0, 0.001)], segments: 24)
         bottom = bottom.transformed(by: m)
         kit.add(bottom, kit.m.darkMetal)
 
-        // Gold pillow from the rim to the socket, in two rings of film, the inner one lapping over
-        // the outer. (One sheet, its u measured round the rim, squeezed the crinkle fivefold round
-        // the socket into radial streaks: a cymbal rather than film.)
-        let rOut = R + 0.012, rIn: Float = 0.1
+        // The gold cover from under the lip to the socket, in two rings of film, the inner one
+        // lapping over the outer. (One sheet, its u measured round the rim, squeezed the crinkle
+        // fivefold round the socket into radial streaks: a cymbal rather than film.)
+        let rOut = R - 0.012, rIn: Float = 0.1
+        let socketY: Float = 0.18
+        // The cover's height at radius r: just under the lip at its edge, dipping 1.5 cm into the
+        // dish inside the rim, then a low cone up to the socket.
+        func coverY(_ r: Float) -> Float {
+            let dip: Float = 0.395
+            if r >= dip { return 0.09 + 0.012 * CrinkleField.smooth((r - dip) / (rOut - dip)) }
+            return 0.09 + (socketY - 0.09) * pow((dip - r) / (dip - rIn), 1.15)
+        }
         var ps = Blanket.Style.glossy
-        ps.billow = 0.015
+        ps.billow = 0.008
         ps.slope = 0.08...0.26
         ps.lumps = 0.004
-        ps.cell = 0.022
+        ps.cell = 0.02
         ps.width = 0.025...0.07
         ps.density = 160
         ps.pin = 0.04
@@ -98,10 +110,10 @@ enum LanderGear {
             let topBase: Blanket.Base = { u, v in
                 let th = u / ringCirc * 2 * .pi
                 let r = r0 - v
-                let t = (rOut - r) / (rOut - rIn)
-                let y = rim - 0.008 + 0.05 * t + lift
+                let y = coverY(r) + lift
+                let dydr = (coverY(r + 0.005) - coverY(r - 0.005)) / 0.01
                 let local = SIMD3(r * cos(th), y, r * sin(th))
-                let ln = simd_normalize(SIMD3(0.12 * cos(th), 1, 0.12 * sin(th)))
+                let ln = simd_normalize(SIMD3(-dydr * cos(th), 1, -dydr * sin(th)))
                 return (m.transformPoint(local), simd_normalize(m.upperLeft3x3 * ln))
             }
             kit.sheet(.gold, size: SIMD2(ringCirc, r0 - r1), style: ps, pinned: [.v0, .v1], wrapU: true, base: topBase,
@@ -109,11 +121,12 @@ enum LanderGear {
         }
 
         // Socket and ball joint.
-        let socket = Shapes.lathe([SIMD2(0, rim + 0.03), SIMD2(0.105, rim + 0.03), SIMD2(0.105, rim + 0.05), SIMD2(0.085, rim + 0.07),
-                                   SIMD2(0.085, LanderLayout.ballJointHeight - 0.02), SIMD2(0.06, LanderLayout.ballJointHeight)],
+        let joint = LanderLayout.ballJointHeight
+        let socket = Shapes.lathe([SIMD2(0, socketY), SIMD2(0.105, socketY), SIMD2(0.105, socketY + 0.015), SIMD2(0.085, socketY + 0.03),
+                                   SIMD2(0.08, joint - 0.02), SIMD2(0.06, joint)],
                                   segments: 28)
         kit.add(socket.transformed(by: m), kit.m.aluminium)
-        let ball = MeshBuilder.sphere(radius: 0.06, segments: 20, rings: 10, center: SIMD3(0, LanderLayout.ballJointHeight, 0))
+        let ball = MeshBuilder.sphere(radius: 0.06, segments: 20, rings: 10, center: SIMD3(0, joint, 0))
         kit.add(ball.transformed(by: m), kit.m.darkMetal)
     }
 
@@ -223,7 +236,7 @@ enum LanderGear {
         // Root on the pad's rim on the side the probe trails to, a little above the bottom.
         let localDir = simd_normalize(SIMD3(simd_dot(north, SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z)), 0,
                                             simd_dot(north, SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z))))
-        let root = m.transformPoint(localDir * 0.36 + SIMD3(0, 0.05, 0))
+        let root = m.transformPoint(localDir * 0.44 + SIMD3(0, 0.07, 0))
         let r: Float = 0.0125
         var pts: [SIMD3<Float>] = [root]
         // Down the kink to the ground, then flat along it with a gentle wander.

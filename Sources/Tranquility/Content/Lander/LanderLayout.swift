@@ -92,12 +92,14 @@ enum LanderLayout {
     /// Footpad centres lie on a circle of this radius (31 ft across the pads' outer edges).
     static let padCircle: Float = 4.25
     static let padDiameter: Float = 37 * 0.0254
-    /// Height of the rim of the dish above its bottom.
-    static let padRimHeight: Float = 0.17
+    /// Height of the top of the dish's rolled rim above its bottom.
+    static let padRimHeight: Float = 0.113
     /// Ball joint above the pad bottom.
     static let ballJointHeight: Float = 0.25
-    /// Penetration of the pad bottom into the soil (25–75 mm in the reference).
-    static let padPenetration: Float = 0.04
+    /// Penetration of the pad bottom into the soil (25–75 mm in the reference): the soil line runs
+    /// round the curve of the dish's bowl. (At 4 cm, under a pad with a steep side, it stood on
+    /// the ground.)
+    static let padPenetration: Float = 0.06
 
     /// Top of the primary strut (the outrigger's outboard end): radius and height.
     static let strutTopRadius: Float = 2.40
