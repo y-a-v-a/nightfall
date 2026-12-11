@@ -471,23 +471,54 @@ enum EASEPBuilder {
     }
 
     /// The "hockey stick": the LRRR's carrying fitting, a bent square tube about 0.5 m long,
-    /// lying where it was dropped beside the array.
+    /// lying where it was dropped beside the array. It lies across the morning sun (NNW–SSE),
+    /// a third of its depth pressed into the loose soil, so it casts its own shadow on the
+    /// west side: lying along the light, as it did, it hid its shadow under itself and seemed
+    /// to float.
+    static let hockeyStickBearing: Float = 160
+
     static func hockeyStick(_ m: ItemMaterials, terrain: LunarTerrain) -> MeshBatch {
         var b = MeshBatch()
         let p = ItemLayout.lrrrFittingCentre
-        let dir = ItemLayout.bearingVector(78)
+        let heading = hockeyStickBearing
+        let dir = ItemLayout.bearingVector(heading)
         let a = p - dir * 0.17, e = p + dir * 0.15
-        let (a3, e3) = IG.restRod(a, e, radius: 0.011, sink: 0.004, terrain)
+        let (a3, e3) = IG.restRod(a, e, radius: 0.011, sink: 0.008, terrain)
         let axis = simd_normalize(e3 - a3)
-        b.add(Shapes.extrude(profile: Shapes.rectProfile(width: 0.022, height: 0.022, chamfer: 0.002), from: a3, to: e3), m.aluminium)
+        b.add(Shapes.extrude(profile: Shapes.rectProfile(width: 0.022, height: 0.022, chamfer: 0.003), from: a3, to: e3), m.aluminium)
         // The blade: bent 120° at the end, lying on the soil.
-        let bladeDir2 = ItemLayout.bearingVector(78 + 60)
+        let bladeDir2 = ItemLayout.bearingVector(heading + 60)
         let bEnd2 = SIMD2(e3.x, e3.z) + bladeDir2 * 0.1
-        let bEnd = SIMD3(bEnd2.x, terrain.height(x: bEnd2.x, z: bEnd2.y) + 0.007, bEnd2.y)
+        let bEnd = SIMD3(bEnd2.x, terrain.height(x: bEnd2.x, z: bEnd2.y) + 0.003, bEnd2.y)
         b.add(Shapes.extrude(profile: Shapes.rectProfile(width: 0.04, height: 0.012, chamfer: 0.002), from: e3 - axis * 0.01, to: bEnd), m.aluminium)
-        // The socket end: a clamp block.
-        b.add(Shapes.chamferedBox(size: SIMD3(0.04, 0.03, 0.04), chamfer: 0.004, center: .zero)
-              .transformed(by: IG.translation(a3 + SIMD3(0, 0.004, 0)) * IG.basis(heading: 78)), m.aluminium)
+        // The soil it was dropped into: pushed up a few millimetres along both sides of the tube and
+        // filling under it wherever the ground dips (it rests on the high points), so it meets the
+        // soil along its length. The disturbed patch is wider on the west, where the tube's shadow falls:
+        // the terrain's own shadow lookup is too coarse for a shadow a few centimetres long, but this
+        // thin skin of soil a few millimetres up does receive it.
+        var side = SIMD3(-axis.z, 0, axis.x) / max(1e-6, simd_length(SIMD2(axis.x, axis.z)))
+        if side.x > 0 { side = -side }   // towards the west
+        let half: Float = 0.011, east: Float = 0.035, west: Float = 0.09
+        let berm = IG.gridSurface(nu: 48, nv: 18, uvScale: SIMD2(1, 0.2), outward: { _ in SIMD3(0, 1, 0) }) { u, v in
+            let c = a3 + (e3 - a3) * (u * 1.08 - 0.04)
+            let o = -east + (east + west) * v
+            let p = c + side * o
+            let ground = terrain.height(x: p.x, z: p.z)
+            let reach = o < 0 ? east : west
+            let r = abs(o)
+            // A rim 4 mm above the tube's underside at its sides, a skin 3 mm over the soil beyond,
+            // tucked down into the soil at the patch's edges.
+            let rim = c.y - half + 0.004 + 0.0015 * Noise.perlin(p.x * 60, p.z * 60, seed: 517)
+            let f = 1 - ItemTextures.smooth01((r - half * 0.6) / 0.02)
+            let skin = 0.003 * (1 - ItemTextures.smooth01((r - reach * 0.7) / (reach * 0.3)))
+            let endFade = ItemTextures.smooth01(min(u, 1 - u) / 0.05)
+            let lift = max(skin, max(0, rim - ground) * f * f)
+            return SIMD3(p.x, ground + (lift + 0.0012) * endFade - 0.0012, p.z)
+        }
+        b.add(berm, m.dust)
+        // The socket end: a clamp block, bedded like the tube.
+        b.add(Shapes.chamferedBox(size: SIMD3(0.04, 0.03, 0.04), chamfer: 0.005, center: .zero)
+              .transformed(by: IG.translation(a3 + SIMD3(0, 0.001, 0)) * IG.basis(heading: heading)), m.aluminium)
         return b
     }
 }

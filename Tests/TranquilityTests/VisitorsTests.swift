@@ -231,6 +231,22 @@ final class VisitorsTests: XCTestCase {
         }
     }
 
+    /// Our shadow picture looks straight down-sun with the antisolar point (the peak of the soil's
+    /// opposition surge, which falls on the head's shadow from eye height) just above the middle,
+    /// and a wide enough lens to show the glow fade round it.
+    func testShadowCameraCentresTheAntisolarPoint() throws {
+        let c = try XCTUnwrap(TranquilityCameras.all["visitor-shadow"])
+        let antisolar = -TranquilityConfig().sunDirection
+        let x = simd_dot(antisolar, c.right) / simd_dot(antisolar, c.forward) / (18 / c.focalLength)
+        let y = simd_dot(antisolar, c.up) / simd_dot(antisolar, c.forward) / (10.125 / c.focalLength)
+        XCTAssertEqual(x, 0, accuracy: 0.05)
+        XCTAssertGreaterThan(y, 0)
+        XCTAssertLessThan(y, 0.4)
+        XCTAssertLessThanOrEqual(c.focalLength, 30)
+        let ground = LunarTerrain.shared.height(x: c.position.x, z: c.position.z)
+        XCTAssertEqual(c.position.y - ground, 1.57, accuracy: 0.1, "the camera is at eye height")
+    }
+
     func testDeterministic() {
         let a = visitorsScene(.night), b = visitorsScene(.night)
         XCTAssertEqual(a.meshes.count, b.meshes.count)

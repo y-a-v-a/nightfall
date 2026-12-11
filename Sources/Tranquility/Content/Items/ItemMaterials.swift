@@ -163,10 +163,12 @@ struct ItemMaterials {
         foilSilver = foil("items.foil.silver", SIMD3(0.84, 0.84, 0.85), 0.15)
         foilInconel = foil("items.foil.inconel", SIMD3(0.42, 0.40, 0.37), 0.4)
 
-        m = Material(name: "items.chromel", baseColor: SIMD3(0.6, 0.6, 0.59), metallic: 0.35, roughness: 0.6)
+        // Stainless-steel cloth: a dull metal sheen off the threads, so a fold catching the light
+        // brightens like brushed steel rather than chalk.
+        m = Material(name: "items.chromel", baseColor: SIMD3(0.6, 0.6, 0.59), metallic: 0.55, roughness: 0.48)
         m.baseColorTexture = weaveA
         m.normalTexture = weaveN
-        m.normalScale = 1.4
+        m.normalScale = 1.1
         chromel = scene.add(m)
 
         m = Material(name: "items.dust", baseColor: ItemWeather.depositAlbedo / 0.92, roughness: 1)
@@ -382,34 +384,47 @@ enum ItemTextures {
 
     // MARK: Flag
 
-    /// The flag's surface in its uv (one texture over the 1.52 × 0.91 m cloth, ~1.5 mm per
-    /// texel): the creases of the folds it was packed in for 4 days (a grid: halved twice
-    /// along its length, accordion-folded across), soft wrinkles between them, and the grain
-    /// of the nylon weave.
+    /// Texels across the flag texture (the cloth is 1.52 × 0.91 m: ~0.75 mm a texel, so the
+    /// close-up, at ~0.45 mm a pixel, does not magnify the cloth into a blur).
+    static let flagTextureWidth = 2048
+
+    /// The flag's surface in its uv (one texture over the 1.52 × 0.91 m cloth): the creases of
+    /// the folds it was packed in for 4 days (a grid: halved twice along its length,
+    /// accordion-folded across), soft wrinkles between them, and the grain of the nylon.
+    /// Everything is isotropic in the cloth (noise in metres, not in the 1.67:1 uv), so no
+    /// wrinkle is drawn out into a streak along the stripes.
     static func flagNormal() -> TextureAsset {
-        TextureGen.normalMap(name: "items.flag.normal", width: 1024, height: 512, texelSize: 0.0016, strength: 1) { u, v in
-            var h: Float = 0
-            // Packing folds: valleys and ridges alternate; each crease wanders a little.
-            // Mostly relaxed after decades: shallow, soft, and fading out along their length.
-            for (k, at) in [Float(0.25), 0.5, 0.75].enumerated() {
-                let d = (v - at - 0.006 * Noise.tileable(u * 9, Float(k), period: 9, seed: 471)) * 0.91
-                let fade = 0.3 + 0.7 * Noise.tileable(u * 5 + 0.5, Float(k) + 3, period: 5, seed: 477)
-                h += (k == 1 ? -1 : 1) * 0.00045 * fade * exp(-(d * d) / (2 * 0.006 * 0.006))
-            }
-            for k in [2, 4, 6] {
-                let at = Float(k) / 8
-                let d = (u - at - 0.004 * Noise.tileable(v * 7, Float(k), period: 7, seed: 472)) * 1.52
-                let fade = 0.3 + 0.7 * Noise.tileable(v * 4 + 0.5, Float(k) + 7, period: 4, seed: 478)
-                h += (k == 4 ? -1 : 1) * 0.00035 * fade * exp(-(d * d) / (2 * 0.007 * 0.007))
-            }
-            // Soft wrinkles: stretched ridged noise in two directions.
-            let r1 = Noise.tileableFBM(u * 6, v * 16, period: 6, octaves: 4, seed: 473)
-            let r2 = Noise.tileableFBM(u * 14, v * 5, period: 14, octaves: 3, seed: 474)
-            h += pow(1 - abs(r1 - 0.5) * 2, 5) * 0.0006 + pow(1 - abs(r2 - 0.5) * 2, 7) * 0.0006
-            // Weave grain (threads are finer than a texel: a faint cross-hatch of noise).
-            h += 0.00004 * Noise.tileable(u * 600, v * 40, period: 600, seed: 475) + 0.00004 * Noise.tileable(u * 60, v * 360, period: 60, seed: 476)
-            return h
+        let w = flagTextureWidth
+        return TextureGen.normalMap(name: "items.flag.normal", width: w, height: w / 2, texelSize: 1.52 / Float(w), strength: 1,
+                                    flagHeight)
+    }
+
+    /// The cloth's relief (m) at flag uv (u, v), for `flagNormal`.
+    static func flagHeight(_ u: Float, _ v: Float) -> Float {
+        var h: Float = 0
+        // Packing folds: valleys and ridges alternate; each crease wanders a little.
+        // Mostly relaxed after decades: shallow, soft, and fading out along their length.
+        for (k, at) in [Float(0.25), 0.5, 0.75].enumerated() {
+            let d = (v - at - 0.006 * Noise.tileable(u * 9, Float(k), period: 9, seed: 471)) * 0.91
+            let fade = 0.3 + 0.7 * Noise.tileable(u * 5 + 0.5, Float(k) + 3, period: 5, seed: 477)
+            h += (k == 1 ? -1 : 1) * 0.00045 * fade * exp(-(d * d) / (2 * 0.006 * 0.006))
         }
+        for k in [2, 4, 6] {
+            let at = Float(k) / 8
+            let d = (u - at - 0.004 * Noise.tileable(v * 7, Float(k), period: 7, seed: 472)) * 1.52
+            let fade = 0.3 + 0.7 * Noise.tileable(v * 4 + 0.5, Float(k) + 7, period: 4, seed: 478)
+            h += (k == 4 ? -1 : 1) * 0.00035 * fade * exp(-(d * d) / (2 * 0.007 * 0.007))
+        }
+        // Soft wrinkles in the cloth's own metres: slow undulations, and a network of shallow,
+        // rounded creases (a ridged noise softened by a low power) a few centimetres apart.
+        let x = u * 1.52, y = v * 0.91
+        h += 0.0006 * Noise.fbm(x * 7, y * 7, octaves: 3, seed: 473)
+        let warp = 0.35 * Noise.perlin(x * 6 + 3.1, y * 6, seed: 479)
+        let r = 1 - abs(Noise.fbm(x * 13 + warp, y * 13 - warp, octaves: 2, seed: 474))
+        h += 0.00045 * r * r * r
+        // Nylon grain: isotropic, a few texels across (the threads themselves are finer).
+        h += 0.000012 * Noise.perlin(x * 420, y * 420, seed: 475)
+        return h
     }
 
     /// The flag cloth in its own uv (u 0 at the hoist → 1 at the fly, v 0 at the top hem →
@@ -420,7 +435,7 @@ enum ItemTextures {
     /// red dye ran into them along the stitched seams. Dust in the weave; alpha cuts a frayed,
     /// torn fly edge and a few splits (the film is brittle after 57 years of UV).
     static func flagAlbedo() -> TextureAsset {
-        TextureGen.color(name: "items.flag.albedo", width: 1024, height: 512) { u, v in
+        TextureGen.color(name: "items.flag.albedo", width: flagTextureWidth, height: flagTextureWidth / 2) { u, v in
             let sv = v * 13
             let stripe = Int(floor(sv))
             let red = stripe % 2 == 0

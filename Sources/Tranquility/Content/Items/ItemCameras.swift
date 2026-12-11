@@ -25,8 +25,9 @@ enum ItemCameras {
     static var all: [String: Camera] {
         var cams: [String: Camera] = [:]
         let L = ItemLayout.self
-        // AS11-40-5949: the PSEP from the south with the LRRR, the lander, the flag and TV beyond.
-        cams["easep"] = C.aimed(x: -1.4, z: 35.3, height: 1.3, bearing: 348, pitch: -4, focal: 30, focus: 7)
+        // AS11-40-5949: the PSEP from the south with the LRRR, the lander and our companion beyond, the
+        // four spread across the frame (a 30 mm aimed further west left half of it empty soil).
+        cams["easep"] = C.aimed(x: 0.5, z: 36, height: 1.3, bearing: 356, pitch: -5, focal: 38, focus: 7)
         // The PSEP close up from the south-east, the sun from the right.
         cams["psep"] = look(from: SIMD2(1.5, 30.9), height: 1.25, at: L.psep, targetHeight: 0.2, focal: 35)
         // AS11-40-5952: the LRRR 3 m away, looking north-north-east.
@@ -55,12 +56,18 @@ enum ItemCameras {
         // The sunlit edge of the pile from the south: a trash bag, the PLSS on its side, a
         // LiOH canister, the LEC's loops.
         cams["jettison.sun"] = look(from: SIMD2(-6.25, 4.75), height: 0.85, at: SIMD2(-6.15, 2.85), targetHeight: 0.05, focal: 32)
-        // Two overshoes at the foot of the ladder, in the lander's shadow, exposed for it (f/5.6, 1/15 s: under 0.1 s, so the night set still re-exposes it).
-        cams["overshoes"] = look(from: SIMD2(-6.95, -1.25), height: 0.7, at: SIMD2(-6.3, -0.38), targetHeight: 0.04, focal: 40, aperture: 5.6, shutter: 1.0 / 15)
+        // Two overshoes at the foot of the ladder, low and close. They lie deep in the stage's shadow, lit only
+        // by the sunlit ground beyond it, so the exposure is for that shadow: f/2.8 at 1/15 s, seven stops over
+        // the sunlit f/8 at 1/250 s (under 0.1 s, so the night set still re-exposes it).
+        cams["overshoes"] = look(from: SIMD2(-6.95, -1.25), height: 0.6, at: SIMD2(-6.3, -0.37), targetHeight: 0.1, focal: 40, aperture: 2.8, shutter: 1.0 / 15)
         // The cameras and tools by the MESA.
         cams["mesa-tools"] = look(from: SIMD2(-6.0, -4.9), height: 1.45, at: SIMD2(-3.7, -2.3), focal: 30)
-        // The scoop, tongs and gnomon close up, from the sunward side.
-        cams["tools.close"] = look(from: SIMD2(-3.7, -4.2), height: 0.75, at: SIMD2(-4.7, -2.9), targetHeight: 0.02, focal: 35)
+        // The tongs and the gnomon close up, from the sunward side, in the band of sun between the
+        // strut shadows. The scoop lies just short of them in the shadow, where its dull metal is all but
+        // invisible on the dark soil; cut by the frame's lower edge it read as ghost geometry, so it is
+        // left out.
+        cams["tools.close"] = look(from: SIMD2(-4.15, -3.95), height: 0.8, at: SIMD2(-4.85, -2.55), targetHeight: 0.02, focal: 38,
+                                   aperture: 11)
         // A foil scrap close up.
         cams["foil"] = foilCamera()
         return cams

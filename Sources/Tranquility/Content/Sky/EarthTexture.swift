@@ -173,24 +173,109 @@ enum EarthTexture {
         return color
     }
 
+    /// A low-pressure system: centre (unit vector in the `sphere` frame), angular radius
+    /// (radians), how far its core is wound (radians), and whether it has an eye.
+    private struct Vortex {
+        var centre: SIMD3<Float>
+        var radius: Float
+        var twist: Float
+        var eye: Bool
+    }
+
+    /// The weather of a July night: depressions along both storm tracks (the southern one in
+    /// winter, deeper and more of them) and two tropical cyclones, placed from the seed.
+    /// `sphere` maps east to +z with north +y, a mirror of the view from outside, so a
+    /// northern cyclone (anticlockwise seen from above) winds with a negative angle here.
+    private static func vortices(seed: UInt32) -> [Vortex] {
+        // (latitude, longitude, radius °, twist, eye)
+        let table: [(Float, Float, Float, Float, Bool)] = [
+            // Mature lows wind their cloud a turn or less (more and they read as whirlpools), each its own size.
+            (55, -160, 10, 1.3, false), (61, -35, 8, 1.1, false), (50, 158, 6, 0.9, false), (46, -130, 5, 0.8, false),
+            (-51, -148, 11, 1.4, false), (-57, -80, 7, 1.0, false), (-46, 28, 9, 1.2, false), (-55, 112, 12, 1.3, false),
+            (-43, 168, 5, 0.8, false),
+            (17, 133, 3.2, 3.6, true), (14, -112, 2.6, 3.2, true),
+        ]
+        return table.enumerated().map { k, e in
+            let j = SIMD2(noise(SIMD3(Float(k) * 3.7, 0.5, 1.5), seed: seed &+ 801), noise(SIMD3(1.5, Float(k) * 3.7, 0.5), seed: seed &+ 802))
+            let lat = e.0 + j.x * (e.4 ? 2 : 5), lon = e.1 + j.y * (e.4 ? 4 : 14)
+            let sign: Float = lat > 0 ? -1 : 1
+            return Vortex(centre: sphere(latitude: lat, longitude: lon), radius: e.2 * .pi / 180, twist: sign * e.3, eye: e.4)
+        }
+    }
+
+    private static let vortexCache = VortexCache()
+    private final class VortexCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [UInt32: [Vortex]] = [:]
+        func vortices(_ seed: UInt32) -> [Vortex] {
+            lock.lock(); defer { lock.unlock() }
+            if let v = stored[seed] { return v }
+            let v = EarthTexture.vortices(seed: seed)
+            stored[seed] = v
+            return v
+        }
+    }
+
+    /// Rotates `p` about the axis `c` by `angle` (Rodrigues).
+    @inline(__always)
+    private static func rotate(_ p: SIMD3<Float>, about c: SIMD3<Float>, by angle: Float) -> SIMD3<Float> {
+        let s = sin(angle), k = cos(angle)
+        return p * k + simd_cross(c, p) * s + c * simd_dot(c, p) * (1 - k)
+    }
+
+    /// Cloud cover in [0, 1]. Built as the weather is: the latitude belts of July (the ITCZ a
+    /// narrow line of convective clusters a few degrees north of the equator, the subtropical
+    /// highs mostly clear but for stratocumulus decks off the western coasts, the storm tracks
+    /// broad and streaky), the westerlies drawing mid-latitude cloud out east-west, the
+    /// depressions winding it into spiral bands round their centres, and the tropical cyclones
+    /// tight bright discs with spiral arms and an eye. A fine field of cells and streets gives
+    /// every deck a ragged edge.
     private static func cloudOpacity(latitude: Float, point: SIMD3<Float>, seed: UInt32) -> Float {
-        let q = point * 2.6
-        let warp = SIMD3(noise(q, seed: seed &+ 101), noise(q + SIMD3(7, 3, 11), seed: seed &+ 102),
-                         noise(q + SIMD3(13, 9, 2), seed: seed &+ 103))
-        // Tangential displacement curls weather systems a little, without a longitude seam or
-        // polar pinch. Large systems set where cloud is; a finer field breaks it into cells
-        // and streets, so the decks have ragged, translucent edges instead of painted swirls.
-        let curled = point * 5.5 + simd_cross(point, warp) * 1.0 + warp * 0.4
-        let systems = fractal(curled, seed: seed &+ 211, octaves: 4)
-        let cells = fractal(point * 31 + warp * 1.6, seed: seed &+ 307, octaves: 5)
-        let weather = systems * 0.8 + cells * 0.5
+        var p = point
+        var core: Float = 0, eye: Float = 0
+        for v in vortexCache.vortices(seed) {
+            let d = simd_length(point - v.centre)   // chord ≈ angle at these sizes
+            guard d < v.radius * 4.5 else { continue }   // the turn there is < 0.1 % of the core's
+            let x = d / v.radius
+            // Wound hardest at the centre, less outwards: the differential turn draws the
+            // field into a band or two of spiral cloud, not a whirlpool.
+            p = rotate(p, about: v.centre, by: v.twist * (0.7 * exp(-x * x) + 0.3 * exp(-x * x / 4)))
+            if v.eye { core = max(core, exp(-x * x * 1.6)) }
+            if v.eye { eye = max(eye, exp(-pow(d / (v.radius * 0.09), 2))) }
+        }
         let lat = abs(latitude)
-        let itcz = 1 - smooth(3, 15, lat)
-        let subtropics = smooth(12, 23, lat) * (1 - smooth(28, 38, lat))
-        let stormBelt = smooth(30, 45, lat) * (1 - smooth(60, 75, lat))
-        let threshold: Float = 0.005 - itcz * 0.13 + subtropics * 0.14 - stormBelt * 0.06
-        let density = weather - threshold + 0.095
-        return smooth(-0.04, 0.34, density) * (0.6 + 0.4 * smooth(0.1, 0.5, density))
+        // Zonal stretch: features ~3× longer east-west in the westerlies, ~1.5× in the trades.
+        let zonal: Float = 1.5 + 1.6 * smooth(28, 45, lat) * (1 - smooth(68, 80, lat))
+        let q = SIMD3(p.x, p.y * zonal, p.z)
+        let w0 = q * 2.4
+        let warp = SIMD3(noise(w0, seed: seed &+ 101), noise(w0 + SIMD3(7, 3, 11), seed: seed &+ 102),
+                         noise(w0 + SIMD3(13, 9, 2), seed: seed &+ 103))
+        let systems = fractal(q * 4.2 + warp * 0.55, seed: seed &+ 211, octaves: 5)
+        let cells = fractal(SIMD3(p.x, p.y * zonal * 0.8, p.z) * 34 + warp * 1.4, seed: seed &+ 307, octaves: 4)
+        // Streets and fibres: a high-frequency, strongly stretched field for cirrus and cloud streets.
+        let fibres = fractal(SIMD3(p.x, p.y * 4, p.z) * 18 + warp * 0.8, seed: seed &+ 401, octaves: 3)
+        // In the tropics cloud comes in clusters of small convective cells, not broad decks; the cells
+        // gather where the larger systems are (strewn evenly they read as popcorn from afar).
+        let tropic = 1 - smooth(16, 30, lat)
+        let gathered = 0.4 + 0.6 * smooth(-0.15, 0.25, systems)
+        var weather = systems * (0.85 - 0.3 * tropic) + cells * (0.3 + 0.08 * tropic) * gathered + fibres * 0.2 * (1 - tropic)
+        // Belts (July): the ITCZ near 8° N, the subtropical highs, the storm tracks (the southern
+        // winter one stronger), the polar caps.
+        let itcz = exp(-pow((latitude - 8) / 5.5, 2))
+        let subtropics = smooth(13, 21, lat) * (1 - smooth(31, 39, lat))
+        let storm = smooth(35, 47, lat) * (1 - smooth(66, 76, lat)) * (latitude < 0 ? 1.15 : 0.9)
+        // Marine stratocumulus over the cold currents off California, Peru and Namibia.
+        let lon = atan2(point.z, point.x) * 180 / .pi
+        func box(_ la0: Float, _ la1: Float, _ lo0: Float, _ lo1: Float) -> Float {
+            smooth(la0 - 4, la0 + 2, latitude) * (1 - smooth(la1 - 2, la1 + 4, latitude))
+                * smooth(lo0 - 6, lo0 + 3, lon) * (1 - smooth(lo1 - 3, lo1 + 6, lon))
+        }
+        let deck = max(box(18, 34, -138, -118), max(box(-26, -6, -92, -74), box(-28, -10, -6, 12)))
+        weather += itcz * (0.16 + 0.12 * cells) - subtropics * 0.22 + storm * 0.1 + core * 0.3 + deck * (0.16 + 0.2 * cells)
+        let density = weather + 0.1
+        var cover = smooth(-0.05, 0.34, density) * (0.55 + 0.45 * smooth(0.08, 0.45, density))
+        cover *= 1 - eye
+        return cover
     }
 
     private static func foldedSeed(_ seed: UInt64) -> UInt32 {
