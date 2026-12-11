@@ -279,16 +279,27 @@ enum ItemLayout {
     /// Loops the cable kept from its storage reel: guide arc length where each starts,
     /// radius, the guide distance covered while it turns, its side and how far it stands up.
     private struct Loop { var s: Float; var radius: Float; var advance: Float; var side: Float; var tilt: Float }
-    /// The storage set left the loops lying mostly flat; a few stand a few centimetres
-    /// (lift ≈ 2 · radius · sin tilt: 2–7 cm).
+    /// The storage set left the loops lying on the soil, sagged flat in the low gravity over
+    /// the years, the far side raised at most a centimetre or two (lift ≈ 2 · radius · sin tilt).
+    /// Standing up 2–7 cm as clean circles they read as rings drawn on the ground.
     private static let loops: [Loop] = [
-        Loop(s: 2.1, radius: 0.13, advance: 0.20, side: 1, tilt: 14),
-        Loop(s: 5.4, radius: 0.16, advance: 0.26, side: -1, tilt: 6),
-        Loop(s: 9.2, radius: 0.12, advance: 0.17, side: 1, tilt: 17),
-        Loop(s: 12.9, radius: 0.15, advance: 0.24, side: -1, tilt: 8),
-        Loop(s: 16.6, radius: 0.11, advance: 0.16, side: 1, tilt: 12),
-        Loop(s: 19.8, radius: 0.15, advance: 0.22, side: 1, tilt: 5),
+        Loop(s: 2.1, radius: 0.13, advance: 0.20, side: 1, tilt: 4),
+        Loop(s: 5.4, radius: 0.16, advance: 0.26, side: -1, tilt: 2),
+        Loop(s: 9.2, radius: 0.12, advance: 0.17, side: 1, tilt: 5),
+        Loop(s: 12.9, radius: 0.15, advance: 0.24, side: -1, tilt: 2.5),
+        Loop(s: 16.6, radius: 0.11, advance: 0.16, side: 1, tilt: 3.5),
+        Loop(s: 19.8, radius: 0.15, advance: 0.22, side: 1, tilt: 1.5),
     ]
+
+    /// A loop's shape round its turn (th 0 → 2π): an uneven oval, not a circle. The radius along
+    /// the route and across it differ (the loop was pulled out one way), and wanders round the
+    /// turn where the cable kinked; the perimeter stays close to the circle's, so the cable's
+    /// solved length is unchanged. Returns the offsets along and across the route.
+    static func loopOffset(_ th: Float, radius r: Float, key: Float) -> (along: Float, across: Float) {
+        let squash = 0.22 * Noise.perlin(key * 1.7, 0.3, seed: 916)
+        let wob = 1 + 0.16 * Noise.perlin(th * 0.9 + key * 3.1, 1.1, seed: 917) + 0.07 * Noise.perlin(th * 2.3 + key, 2.7, seed: 918)
+        return (r * (1 + squash) * wob * sin(th), r * (1 - squash) * wob * (1 - cos(th)))
+    }
 
     /// The route for a meander amplitude (m): the same guide wander, loops and coil at any
     /// amplitude, so the length can be solved for (see `TVCable`).
@@ -331,9 +342,9 @@ enum ItemLayout {
                 let u = (s - loop.s) / loop.advance
                 let th = 2 * Float.pi * u
                 let tilt = loop.tilt * .pi / 180
-                let side = (1 - cos(th)) * loop.radius
-                p += tg * (loop.radius * sin(th)) + ng * (loop.side * side * cos(tilt))
-                h += side * sin(tilt)
+                let o = loopOffset(th, radius: loop.radius, key: loop.s)
+                p += tg * o.along + ng * (loop.side * o.across * cos(tilt))
+                h += o.across * sin(tilt)
                 step = 0.012 * loop.advance / (2 * .pi * loop.radius)
             } else {
                 coil += step * 2 * .pi / (0.34 * (1 + 0.3 * Noise.perlin(s * 0.9, 2.9, seed: 915)))

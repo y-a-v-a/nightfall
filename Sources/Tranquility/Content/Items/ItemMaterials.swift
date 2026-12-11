@@ -135,8 +135,6 @@ struct ItemMaterials {
         m = Material(name: "items.flag", baseColor: SIMD3(1, 1, 1), roughness: 0.8)
         m.baseColorTexture = scene.add(ItemTextures.flagAlbedo())
         m.normalTexture = scene.add(ItemTextures.flagNormal())
-        m.alphaMode = .mask
-        m.alphaCutoff = 0.5
         m.doubleSided = true
         flagCloth = scene.add(m)
 
@@ -152,23 +150,28 @@ struct ItemMaterials {
         rubber = scene.add(m)
         lens = scene.add(Material(name: "items.lens", baseColor: SIMD3(0.02, 0.022, 0.03), roughness: 0.04))
 
+        // The blown-off scraps: films scuffed by the blast and 57 years of micrometeorites and
+        // dust, so their glint is a soft sheen over a crumpled piece, not a mirror's sparkle
+        // (`DebrisBuilder` gives them smooth normals too).
         func foil(_ name: String, _ c: SIMD3<Float>, _ r: Float, metallic: Float = 1) -> MaterialID {
             var f = Material(name: name, baseColor: c, metallic: metallic, roughness: r)
             f.normalTexture = crinkle
-            f.normalScale = 0.6
+            f.normalScale = 0.3
             return scene.add(f)
         }
-        foilGold = foil("items.foil.gold", SIMD3(0.78, 0.50, 0.17), 0.2)
-        foilAged = foil("items.foil.aged", SIMD3(0.45, 0.24, 0.09), 0.34)
-        foilSilver = foil("items.foil.silver", SIMD3(0.84, 0.84, 0.85), 0.15)
-        foilInconel = foil("items.foil.inconel", SIMD3(0.42, 0.40, 0.37), 0.4)
+        foilGold = foil("items.foil.gold", SIMD3(0.78, 0.50, 0.17), 0.38)
+        foilAged = foil("items.foil.aged", SIMD3(0.45, 0.24, 0.09), 0.45)
+        foilSilver = foil("items.foil.silver", SIMD3(0.84, 0.84, 0.85), 0.36)
+        foilInconel = foil("items.foil.inconel", SIMD3(0.42, 0.40, 0.37), 0.5)
 
-        // Stainless-steel cloth: a dull metal sheen off the threads, so a fold catching the light
-        // brightens like brushed steel rather than chalk.
-        m = Material(name: "items.chromel", baseColor: SIMD3(0.6, 0.6, 0.59), metallic: 0.55, roughness: 0.48)
-        m.baseColorTexture = weaveA
-        m.normalTexture = weaveN
-        m.normalScale = 1.1
+        // Chromel-R: cloth woven from fine nickel-chromium wire. Silvery grey with a metal sheen off
+        // the threads, so a fold catching the light brightens like brushed steel rather than chalk,
+        // its own basket weave in the albedo, roughness and normals (not the Beta cloth's mottled
+        // glass-fibre weave, whose smudges read as plaster).
+        m = Material(name: "items.chromel", baseColor: SIMD3(1, 1, 1), metallic: 1, roughness: 1)
+        m.baseColorTexture = scene.add(ItemTextures.chromelAlbedo())
+        m.ormTexture = scene.add(ItemTextures.chromelORM())
+        m.normalTexture = scene.add(ItemTextures.chromelNormal())
         chromel = scene.add(m)
 
         m = Material(name: "items.dust", baseColor: ItemWeather.depositAlbedo / 0.92, roughness: 1)
@@ -191,7 +194,9 @@ struct ItemMaterials {
             panelBack: R(base: SIMD3(0.46, 0.45, 0.43) * 0.92, dust: d, film: true),
             cable: R(base: SIMD3(0.6, 0.59, 0.57) * 0.9, dust: d),
             rubber: R(base: SIMD3(repeating: 0.92), dust: d),
-            chromel: R(base: SIMD3(repeating: 0.6 * 0.86), dust: d, strength: 0.8),
+            // The metal cloth held less dust than the Beta cloth (it was kicked clean walking), and
+            // what it held lies in the weave: a lighter film, so the sheen survives.
+            chromel: R(base: SIMD3(repeating: ItemTextures.chromelMean), dust: d, strength: 0.45),
             black: R(base: SIMD3(0.1, 0.097, 0.094), dust: d, clean: 0.35, strength: 0.8),
             aluminium: R(base: SIMD3(repeating: 0.8 * 0.92), dust: dullMetal, clean: 0.7, strength: 0.85, film: true, refine: false),
             brightMetal: R(base: SIMD3(0.88, 0.88, 0.89), dust: dullMetal, strength: 0.4),
@@ -279,6 +284,58 @@ enum ItemTextures {
             var k: Float = 0.92 + 0.16 * (n - 0.5)
             if s > 0.88 { k *= 0.85 }
             return SIMD4(SIMD3(repeating: k), 1)
+        }
+    }
+
+    // MARK: Chromel-R
+
+    /// One chromel texture repeat covers `chromelUVScale` m of cloth: 24 basket-weave cells of
+    /// two yarns over two under, so a yarn is ~2 mm wide (a flat bundle of fine wires; a finer
+    /// weave fell under a pixel in the gallery's close-up and shimmered into moiré).
+    static let chromelUVScale: Float = 0.1
+    static let chromelCells: Float = 24
+
+    /// Height of the basket weave in [0, 1] at chromel uv (one repeat per unit).
+    static func chromelWeave(_ u: Float, _ v: Float) -> Float {
+        let fu = u * chromelCells, fv = v * chromelCells
+        let iu = Int(floor(fu)), iv = Int(floor(fv))
+        let over = (iu + iv) & 1 == 0
+        // Two parallel yarns per cell, each a rounded ridge; the warp runs along v in "over" cells,
+        // the weft along u in the others, dipping at the cell's ends where it goes under.
+        let a = fu - floor(fu), b = fv - floor(fv)
+        let across = over ? a : b, along = over ? b : a
+        let yarn = sin(fmodf(across * 2, 1) * .pi)
+        let dip = 0.75 + 0.25 * sin(along * .pi)
+        return yarn * dip
+    }
+
+    /// Mean albedo of `chromelAlbedo` (for `ItemWeather`).
+    static let chromelMean: Float = 0.62
+
+    static func chromelAlbedo() -> TextureAsset {
+        TextureGen.color(name: "items.chromel.albedo", width: 1024) { u, v in
+            let w = chromelWeave(u, v)
+            // Bright wire on the crowns, darker in the interstices where dust sits; a slow sheen
+            // variation between the yarn bundles.
+            let bundle = Noise.tileable(u * 24, v * 24, period: 24, seed: 521)
+            let k: Float = 0.54 + 0.14 * w + 0.06 * (bundle - 0.5)
+            return SIMD4(SIMD3(k, k, k * 0.985), 1)
+        }
+    }
+
+    static func chromelORM() -> TextureAsset {
+        TextureGen.orm(name: "items.chromel.orm", width: 512) { u, v in
+            let w = chromelWeave(u, v)
+            // Satin on the crowns of the wires, rough in the dusty gaps; metal throughout but where dust fills the gaps.
+            // Dust-dulled: at 0.34 on the crowns the folds mirrored the black sky in wavy streaks
+            // that read as moiré.
+            return SIMD3(1, 0.72 - 0.2 * w, 0.55 + 0.4 * w)
+        }
+    }
+
+    static func chromelNormal() -> TextureAsset {
+        TextureGen.normalMap(name: "items.chromel.normal", width: 1024, texelSize: chromelUVScale / 1024, strength: 1) { u, v in
+            chromelWeave(u, v) * 0.00015
         }
     }
 
@@ -415,65 +472,116 @@ enum ItemTextures {
             let fade = 0.3 + 0.7 * Noise.tileable(v * 4 + 0.5, Float(k) + 7, period: 4, seed: 478)
             h += (k == 4 ? -1 : 1) * 0.00035 * fade * exp(-(d * d) / (2 * 0.007 * 0.007))
         }
-        // Soft wrinkles in the cloth's own metres: slow undulations, and a network of shallow,
-        // rounded creases (a ridged noise softened by a low power) a few centimetres apart.
+        // Soft wrinkles in the cloth's own metres: slow undulations only. (A network of ridged
+        // creases on top shaded as terraced blotches under the low sun, like a contour map.)
         let x = u * 1.52, y = v * 0.91
         h += 0.0006 * Noise.fbm(x * 7, y * 7, octaves: 3, seed: 473)
-        let warp = 0.35 * Noise.perlin(x * 6 + 3.1, y * 6, seed: 479)
-        let r = 1 - abs(Noise.fbm(x * 13 + warp, y * 13 - warp, octaves: 2, seed: 474))
-        h += 0.00045 * r * r * r
+        // The hems: the fly edge turned under and double-stitched 1.5 cm in, the bottom edge 1 cm in;
+        // the doubled cloth stands a fraction of a millimetre proud and the stitch lines sink.
+        let fly = (1 - u) * 1.52, bottom = (1 - v) * 0.91
+        func hem(_ d: Float, _ w: Float) -> Float {
+            let band = 0.00012 * (1 - ItemTextures.smooth01((d - w) / 0.002))
+            let stitch = 0.00008 * exp(-pow((d - w + 0.003) / 0.0007, 2))
+            return band - stitch
+        }
+        h += hem(fly, 0.015) + hem(bottom, 0.01)
         // Nylon grain: isotropic, a few texels across (the threads themselves are finer).
         h += 0.000012 * Noise.perlin(x * 420, y * 420, seed: 475)
         return h
     }
 
-    /// The flag cloth in its own uv (u 0 at the hoist → 1 at the fly, v 0 at the top hem →
-    /// 1 at the bottom). Bleached nylon (reference 7: "probably ... bleached white"): the dyes
-    /// have faded to a ghost, but not to nothing — the stripes are a pale dusty pink, ~12 %
-    /// darker than the white ones, and the canton a pale slate blue ~25 % darker, so the
-    /// pattern still reads at a few metres. The white stripes are a little greyer where the
-    /// red dye ran into them along the stitched seams. Dust in the weave; alpha cuts a frayed,
-    /// torn fly edge and a few splits (the film is brittle after 57 years of UV).
-    static func flagAlbedo() -> TextureAsset {
-        TextureGen.color(name: "items.flag.albedo", width: flagTextureWidth, height: flagTextureWidth / 2) { u, v in
-            let sv = v * 13
-            let stripe = Int(floor(sv))
-            let red = stripe % 2 == 0
-            let canton = u < 0.4 && v < 7.0 / 13.0
-            var c = SIMD3<Float>(0.54, 0.53, 0.505)
-            if canton {
-                c = SIMD3(0.36, 0.40, 0.49)
-                // Star ghosts: 50 stars in offset rows, faintly whiter.
-                let su = u / 0.4 * 12, sv = v / (7.0 / 13.0) * 10
-                let iu = Int(floor(su)), iv = Int(floor(sv))
-                if (iu + iv) & 1 == 1 && iu >= 1 && iu <= 11 && iv >= 1 && iv <= 9 {
-                    let d = simd_length(SIMD2(su - floor(su) - 0.5, (sv - floor(sv) - 0.5) * 0.9))
-                    if d < 0.3 { c = SIMD3(0.50, 0.505, 0.50) }
+    /// The flag's colours after 57 years of unfiltered sunlight (linear): the nylon bleached to a
+    /// cream white, the red and blue dyes faded a long way towards it but not to nothing, so the
+    /// stripes and the canton still read at any distance the gallery looks from (stripes ~2.3×
+    /// darker than the white, the canton ~2.5×).
+    static let flagWhite = SIMD3<Float>(0.60, 0.585, 0.545)
+    static let flagRed = SIMD3<Float>(0.47, 0.215, 0.195)
+    static let flagBlue = SIMD3<Float>(0.19, 0.225, 0.335)
+
+    /// The flag's design at a point of the cloth (metres from the hoist-top corner; x along the
+    /// fly, y down the hoist): 13 stripes, red at top and bottom, and the canton over seven of them,
+    /// 2/5 of the fly wide, with the 50 stars of 1960 in nine offset rows (6, 5, 6, …), each 0.0616
+    /// of the hoist across, pointing up. Returns (red, blue, star) coverages over a texel `texel` m
+    /// wide (antialiased). Used by `flagAlbedo` and the tests.
+    static func flagDesign(x: Float, y: Float, texel: Float) -> (red: Float, blue: Float, star: Float) {
+        let W: Float = 1.52, H: Float = 0.91
+        let cantonW = 0.4 * W, cantonH = H * 7 / 13
+        // Box-filtered coverage of a step at distance d (positive inside).
+        func cover(_ d: Float) -> Float { min(max(0.5 + d / texel, 0), 1) }
+        // Stripes: distance to the nearest stripe edge, signed positive inside a red stripe.
+        let sy = y / H * 13
+        let k = floor(sy)
+        let inRed = Int(k) % 2 == 0
+        let edge = min(sy - k, k + 1 - sy) * H / 13
+        let red = cover(inRed ? edge : -edge)
+        let inCanton = min(cantonW - x, cantonH - y)
+        let blue = cover(inCanton)
+        var star: Float = 0
+        if inCanton > -texel {
+            let dx = cantonW / 12, dy = cantonH / 10
+            let col = (x / dx).rounded(), row = (y / dy).rounded()
+            // Rows 1, 3, … 9 carry six stars (columns 1, 3, … 11), rows 2, 4, 6, 8 five (2 … 10);
+            // check the nearest few lattice points.
+            var best: Float = .infinity
+            for r in [row - 1, row, row + 1] where r >= 1 && r <= 9 {
+                for c in [col - 1, col, col + 1] where c >= 1 && c <= 11 && (Int(c) + Int(r)) % 2 == 0 {
+                    // Star centred on the lattice point, one point upwards (−y).
+                    let p = SIMD2(x - c * dx, -(y - r * dy))
+                    best = min(best, starDistance(p, radius: 0.0616 * H / 2))
                 }
-            } else if red {
-                // Sun-faded unevenly: the dye survives a little better in patches.
-                let fade = Noise.tileableFBM(u * 4 + 0.4, v * 3, period: 4, octaves: 3, seed: 466)
-                c = SIMD3(0.53, 0.40, 0.375) + SIMD3(0.0, 0.04, 0.045) * (fade - 0.5) * 2
-            } else {
-                // Seam lines between stripes, a hair darker.
-                let e = min(sv - floor(sv), 1 - (sv - floor(sv)))
-                if e < 0.04 { c *= 0.95 }
             }
-            let n = Noise.tileableFBM(u * 9, v * 5, period: 9, octaves: 4, seed: 461)
-            c *= 0.92 + 0.16 * (n - 0.5)
-            // Grime near the hoist (the staff sleeve) and along the bottom.
-            let hoist: Float = max(0, 1 - u / 0.06)
-            let hem: Float = max(0, (v - 0.85) / 0.15)
-            c *= 1 - 0.12 * hoist - 0.08 * hem
-            // Fray: the fly edge is ragged; splits run in from it along the threads.
-            let ragged = 0.94 - 0.07 * Noise.tileableFBM(v * 14, 0.5, period: 14, octaves: 4, seed: 462)
-            var alpha: Float = u < ragged ? 1 : 0
-            let splitRow = Noise.tileable(v * 40, 0.5, period: 40, seed: 463)
-            if splitRow > 0.9 && u > 0.7 + 0.25 * Noise.tileable(v * 7, 0.2, period: 7, seed: 464) { alpha = 0 }
-            // A small torn hole low in the fly half.
-            let hole = simd_length(SIMD2((u - 0.74) * 1.6, v - 0.78)) + 0.03 * Noise.tileableFBM(u * 30, v * 30, period: 30, octaves: 2, seed: 465)
-            if hole < 0.045 { alpha = 0 }
-            return SIMD4(c, alpha)
+            star = cover(-best)
+        }
+        return (red * (1 - blue), blue, star * blue)
+    }
+
+    /// Signed distance (m, negative inside) to a regular five-pointed star of outer `radius`
+    /// centred at the origin, one point along +y (Quilez's exact star).
+    static func starDistance(_ q: SIMD2<Float>, radius r: Float) -> Float {
+        let k1 = SIMD2<Float>(0.809016994, -0.587785252)
+        let k2 = SIMD2<Float>(-k1.x, k1.y)
+        var p = SIMD2(abs(q.x), q.y)
+        p -= 2 * max(simd_dot(k1, p), 0) * k1
+        p -= 2 * max(simd_dot(k2, p), 0) * k2
+        p.x = abs(p.x)
+        p.y -= r
+        // Inner radius ratio of a regular pentagram: 0.381966.
+        let rf: Float = 0.381966
+        let ba = rf * SIMD2(-k1.y, k1.x) - SIMD2(0, 1)
+        let h = min(max(simd_dot(p, ba) / simd_dot(ba, ba), 0), r)
+        let s: Float = p.y * ba.x - p.x * ba.y > 0 ? 1 : -1
+        return simd_length(p - ba * h) * s
+    }
+
+    /// The flag cloth in its own uv (u 0 at the hoist → 1 at the fly, v 0 at the top hem →
+    /// 1 at the bottom). Bleached nylon (reference 7: "probably ... bleached white"): evenly
+    /// faded, the whole cloth lay in the same sun, so the dyes paled together; a faint grain
+    /// of the nylon, the seams between the stripes, grime in the hoist sleeve and along the
+    /// bottom where it lies on the soil, and the hems' doubled cloth a shade darker. The
+    /// edges are whole (the fly edge's hem holds the threads), so no alpha cut-outs.
+    static func flagAlbedo() -> TextureAsset {
+        let w = flagTextureWidth, texel = 1.52 / Float(w)
+        return TextureGen.color(name: "items.flag.albedo", width: w, height: w / 2) { u, v in
+            let x = u * 1.52, y = v * 0.91
+            let d = flagDesign(x: x, y: y, texel: texel)
+            var c = flagWhite
+            c = simd_mix(c, flagRed, SIMD3(repeating: d.red))
+            c = simd_mix(c, flagBlue, SIMD3(repeating: d.blue))
+            c = simd_mix(c, flagWhite * 0.97, SIMD3(repeating: d.star))
+            // Seam lines between the stripes, a hair darker (the stitching held a little dust).
+            let sv = v * 13
+            let e = min(sv - floor(sv), 1 - (sv - floor(sv))) * 0.91 / 13
+            if u > 0.4 || v > 7.0 / 13.0 { c *= 1 - 0.05 * exp(-pow(e / 0.0012, 2)) }
+            // Even bleaching: only a slow, faint variation (±3 %) and the nylon's grain (±2 %).
+            let slow = Noise.tileableFBM(u * 3, v * 2, period: 3, octaves: 2, seed: 461)
+            let grain = Noise.tileable(u * 700, v * 420, period: 700, seed: 467)
+            c *= 1 + 0.06 * (slow - 0.5) + 0.04 * (grain - 0.5)
+            // Grime near the hoist (the staff sleeve) and along the bottom; the hems a shade darker.
+            let hoist: Float = max(0, 1 - u / 0.05)
+            let bottom: Float = max(0, (v - 0.9) / 0.1)
+            let hems: Float = ((1 - u) * 1.52 < 0.015 || (1 - v) * 0.91 < 0.01) ? 1 : 0
+            c *= 1 - 0.12 * hoist - 0.07 * bottom - 0.04 * hems
+            return SIMD4(c, 1)
         }
     }
 }

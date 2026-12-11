@@ -273,7 +273,13 @@ enum EarthTexture {
         let deck = max(box(18, 34, -138, -118), max(box(-26, -6, -92, -74), box(-28, -10, -6, 12)))
         weather += itcz * (0.16 + 0.12 * cells) - subtropics * 0.22 + storm * 0.1 + core * 0.3 + deck * (0.16 + 0.2 * cells)
         let density = weather + 0.1
-        var cover = smooth(-0.05, 0.34, density) * (0.55 + 0.45 * smooth(0.08, 0.45, density))
+        // Cloud has edges: from far off a deck ends within a few tens of kilometres, its margin
+        // broken into tufts and streets, and inside it the tops are bright with only thin gaps.
+        // The fine field (cells some tens of km across) roughens the margin before a narrow threshold cuts it,
+        // so the decks read as crisp white shapes rather than a soft fog of noise.
+        let tufts = fractal(SIMD3(p.x, p.y * zonal * 0.8, p.z) * 90 + warp * 2.2, seed: seed &+ 503, octaves: 3)
+        let edged = density + 0.07 * tufts + 0.03 * cells
+        var cover = smooth(0.05, 0.14, edged) * (0.72 + 0.28 * smooth(0.12, 0.42, density))
         cover *= 1 - eye
         return cover
     }

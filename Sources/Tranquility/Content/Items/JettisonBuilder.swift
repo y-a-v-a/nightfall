@@ -343,7 +343,8 @@ enum JettisonBuilder {
             let nn = SIMD2(t.y, -t.x)
             return simd_dot(nn, outline[i]) >= 0 ? nn : -nn
         }
-        let blue = SIMD3<Float>(0.13, 0.165, 0.235)
+        // Light blue silicone (it was moulded blue), greyed by the dust worked into it.
+        let blue = SIMD3<Float>(0.11, 0.17, 0.30)
         let soleLo: Float = 0.008, soleHi: Float = 0.034
 
         // Dust worked into the silicone: thickest at the tread, mottled.
@@ -418,27 +419,37 @@ enum JettisonBuilder {
             p.z *= 1 - 0.18 * shaft * pow(s, 4)
             // The unfilled toe cap dents a little.
             p.y -= 0.007 * smooth(0.6, 0.9, u) * s * s * (0.6 + 0.4 * Noise.perlin(x * 30, th, seed: seed &+ 2))
-            // Broad folds across the instep where the foot flexed; slanting folds on the shaft.
+            // Cloth folds, not lumps: a few broad, rounded folds across the instep where the foot
+            // flexed, slanting folds down the slumped shaft, and long soft folds along the sides
+            // where the empty upper sagged outwards; each fold a smooth ridge-and-valley wave (a
+            // sharpened sine), fading out at its ends.
+            func crease(_ t: Float) -> Float {
+                let sn = sin(t)
+                return sn * (1.25 - 0.25 * sn * sn)
+            }
             let instep = smooth(0.32, 0.45, u) * (1 - smooth(0.66, 0.8, u))
-            let wob = Noise.perlin(x * 18, th * 0.8, seed: seed &+ 3)
-            let fold = 0.0042 * instep * sin(2 * .pi * x / 0.034 + foldPhase + 1.8 * wob) * pow(s, 1.5)
-                + 0.0038 * shaft * sin(2 * .pi * (x * 0.8 + p.y * 0.9) / 0.045 + foldPhase * 1.7) * s
+            let wob = Noise.perlin(x * 12, th * 0.6, seed: seed &+ 3)
+            var fold = 0.0045 * instep * crease(2 * .pi * x / 0.038 + foldPhase + 1.2 * wob) * pow(s, 1.5)
+            fold += 0.004 * shaft * crease(2 * .pi * (x * 0.8 + p.y * 0.9) / 0.05 + foldPhase * 1.7) * s
+            let side = (1 - pow(s, 2)) * smooth(0.1, 0.3, u) * (1 - smooth(0.75, 0.95, u))
+            fold += 0.003 * side * crease(2 * .pi * (p.y - y0) / 0.045 + 1.3 * Noise.perlin(x * 6, c, seed: seed &+ 8))
             let normal = simd_normalize(SIMD3<Float>(0, s, -c))
-            return p + normal * (fold + 0.0022 * Noise.perlin(x * 9 + 4, th * 1.3, seed: seed &+ 4))
+            return p + normal * (fold + 0.0012 * Noise.perlin(x * 6 + 4, th * 0.9, seed: seed &+ 4))
         }
         let keepUpper: (Int, Int) -> Bool = { iu, iv in !(iu >= cutU0 && iu < cutU1 && iv >= cutV0 && iv < cutV1) }
-        // uvs in metres × the fabric scale, a little finer for the Chromel-R weave.
-        let upper = IG.gridSurface(nu: nu, nv: nv, uvScale: SIMD2(len, 0.3) * ItemTextures.fabricUVScale * 1.6,
+        // uvs in metres over the Chromel-R weave's repeat.
+        let upper = IG.gridSurface(nu: nu, nv: nv, uvScale: SIMD2(len, 0.3) / ItemTextures.chromelUVScale,
                                    keep: keepUpper, outward: { SIMD3(0, $0.y - y0 * 0.5, $0.z) }, upperPoint)
         var tinted = upper
         for i in tinted.vertices.indices {
             let p = tinted.vertices[i].position
             // The weave in metres over the surface (up the sides, then across the top), so the steep
             // sides do not stretch it into streaks.
-            tinted.vertices[i].uv0 = SIMD2(p.x, p.y - y0 + abs(p.z)) * ItemTextures.fabricUVScale * 1.6
-            let low = 1 - ItemTextures.smooth01((p.y - y0) / 0.07)
-            let mottle = Noise.perlin(p.x * 25 + 1, p.z * 25 + p.y * 20, seed: seed &+ 5)
-            tinted.vertices[i].color = ColorMath.packRGBA8(SIMD4(SIMD3(0.9, 0.89, 0.86) * (1 - 0.16 * low + 0.06 * mottle), 1))
+            tinted.vertices[i].uv0 = SIMD2(p.x, p.y - y0 + abs(p.z)) / ItemTextures.chromelUVScale
+            // Dust kicked up onto the lower few centimetres, fading upwards; no blotches.
+            let low = 1 - ItemTextures.smooth01((p.y - y0) / 0.06)
+            let mottle = Noise.perlin(p.x * 14 + 1, p.z * 14 + p.y * 10, seed: seed &+ 5)
+            tinted.vertices[i].color = ColorMath.packRGBA8(SIMD4(SIMD3(1, 0.99, 0.97) * (1 - 0.22 * low + 0.03 * mottle), 1))
         }
         b.add(tinted, m.chromel)
         // Inside: the back of the cloth and the insole, in their own shade.
@@ -705,9 +716,10 @@ enum JettisonBuilder {
             let s = Float(k) * step
             let toCentre = it.position - p
             let wantA = atan2(toCentre.x, -toCentre.y)
-            // Thrown down, it fell in big lazy loops, a tighter curl or two, a kink where it
-            // doubled back.
-            var turn = 2.4 * Noise.perlin(s * 0.45, 3.1, seed: seed) + 0.7 * Noise.perlin(s * 1.7, 7.7, seed: seed) + 0.9
+            // Thrown down, it fell in loose S-bends that swing both ways, a tighter curl or two, a
+            // kink where it doubled back (a steady turn one way laid it in round loops that
+            // read as rings drawn on the soil).
+            var turn = 3.2 * Noise.perlin(s * 0.55, 3.1, seed: seed) + 1.1 * Noise.perlin(s * 2.1, 7.7, seed: seed) + 0.25
             if simd_length(toCentre) > it.radius * 0.72 {
                 var da = wantA - a
                 while da > .pi { da -= 2 * .pi }
@@ -721,7 +733,7 @@ enum JettisonBuilder {
         // The strap rolls a little about its length (a curled edge), now and then more.
         let roll = plan.indices.map { i -> Float in
             let s = Float(i) * step
-            return 0.22 * Noise.perlin(s * 1.3, 11.3, seed: seed &+ 1) + 0.3 * max(0, Noise.perlin(s * 0.6, 4.4, seed: seed &+ 2) - 0.25)
+            return 0.12 * Noise.perlin(s * 1.3, 11.3, seed: seed &+ 1) + 0.2 * max(0, Noise.perlin(s * 0.6, 4.4, seed: seed &+ 2) - 0.25)
         }
         // Heights: lying flat, the low edge on the soil; where it crosses an earlier pass it
         // rides over it.

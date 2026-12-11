@@ -34,7 +34,7 @@ final class GalleryCameraTests: XCTestCase {
     func testEarthCamerasFrameTheEarthLargeEnough() throws {
         let earth = TranquilityConfig().earthDirection
         let radius = SkyBuilder.earthAngularRadius
-        for (name, minimumShare) in [("earth", Float(0.4)), ("earthrise", 0.12)] {
+        for (name, minimumShare) in [("earth", Float(0.4)), ("earthrise", 0.15)] {
             let c = try camera(name)
             let far = c.position + earth * 1000
             let f = try XCTUnwrap(frame(c, far), name)
@@ -45,6 +45,21 @@ final class GalleryCameraTests: XCTestCase {
             let share = radius / halfHeight   // the disc's diameter over the frame's height
             XCTAssertGreaterThan(share, minimumShare, "\(name): the Earth fills only \(share) of the frame height")
         }
+    }
+
+    /// The earthrise has the descent stage under the Earth: the Earth stands 59° up, so the camera is
+    /// low and within ~3 m of the stage's east face, looking along the Earth's azimuth, with the Earth
+    /// centred across the frame and in its upper part (the stage's deck and quads fill the lower third;
+    /// three quarters black sky was the complaint before).
+    func testEarthriseHasTheStageUnderTheEarth() throws {
+        let c = try camera("earthrise")
+        let earth = try XCTUnwrap(frame(c, c.position + TranquilityConfig().earthDirection * 1000))
+        XCTAssertLessThan(abs(earth.x), 0.25, "the Earth is off centre: \(earth)")
+        XCTAssertGreaterThan(earth.y, 0.3, "the Earth is not above the stage: \(earth)")
+        XCTAssertLessThan(earth.y, 0.8, "the Earth is at the frame's edge: \(earth)")
+        XCTAssertGreaterThan(c.position.x, LanderLayout.beamEnd, "the camera is under the stage")
+        XCTAssertLessThan(c.position.x - LanderLayout.beamEnd, 3, "the stage is too far off to be under the Earth")
+        XCTAssertLessThan(c.position.y - LunarTerrain.shared.height(x: c.position.x, z: c.position.z), 1, "the camera is not low")
     }
 
     // MARK: Framings
@@ -88,5 +103,21 @@ final class GalleryCameraTests: XCTestCase {
         }
         let scoop = ground(ItemLayout.item("tool.scoop").position, 0.03)
         if let f = frame(c, scoop) { XCTAssertGreaterThan(max(abs(f.x), abs(f.y)), 1.15, "the scoop is at the frame edge: \(f)") }
+        // It looks down onto the sunlit soil round them: the frame's top edge meets the ground within
+        // ~4 m (looking out over the low ground, the stage's long shadow filled half the frame with black).
+        let halfHeight: Float = 10.125 / c.focalLength
+        let topRay: SIMD3<Float> = c.forward + c.up * halfHeight
+        let topRayPitch: Float = atan2(topRay.y, simd_length(SIMD2<Float>(topRay.x, topRay.z)))
+        XCTAssertLessThan(topRayPitch, -atan2(1.2, 4.0), "the top of the frame looks out to \(topRayPitch * 180 / .pi)°")
+    }
+
+    /// The jettison pile lies in the stage's shadow: the camera is exposed for that shadow, four stops
+    /// over the sunlit f/8 at 1/250 s with the shadow side's compensation.
+    func testJettisonIsExposedForTheShadow() throws {
+        let c = try camera("jettison")
+        let look = TranquilityCameras.look(for: "jettison")
+        let light: Float = 64 / (c.aperture * c.aperture) * c.shutter * 250
+        let stops: Float = log2(light) + (look.exposureCompensation ?? 0)
+        XCTAssertEqual(stops, 4, accuracy: 0.2)
     }
 }

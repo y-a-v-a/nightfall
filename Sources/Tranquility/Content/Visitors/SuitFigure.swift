@@ -725,12 +725,17 @@ enum SuitFigure {
             let base = c + n * (r + 0.012)
             let fwd = SIMD3<Float>(0, -0.17, 1)
             let housing = simd_float4x4(translation: base) * simd_float4x4(simd_quatf(from: SIMD3(0, 0, 1), to: simd_normalize(fwd)))
-            h.batch.add(SuitShapes.painted(Soft.box(SIMD3(-0.016, -0.018, -0.045), SIMD3(0.016, 0.018, 0.03), radius: 0.011,
-                                                    arc: 3)) { _ in SIMD3(repeating: 0.55) }, m.hard, transform: frame * housing)
-            h.batch.add(Shapes.cylinder(from: SIMD3(0, 0, 0.026), to: SIMD3(0, 0, 0.0325), radius: 0.0135, segments: 18), m.lampLens,
+            // A round housing turned on a lathe, fine enough to stay round in the visor close-up (a
+            // rounded box with three-step corners showed as an octagon there).
+            let body = Shapes.lathe([SIMD2(0, -0.045), SIMD2(0.008, -0.0447), SIMD2(0.0125, -0.0425), SIMD2(0.0153, -0.039),
+                                     SIMD2(0.0168, -0.0345), SIMD2(0.017, -0.03), SIMD2(0.017, 0.024), SIMD2(0.0166, 0.0275),
+                                     SIMD2(0.0158, 0.03), SIMD2(0, 0.03)], segments: 48)
+                .transformed(by: simd_float4x4(simd_quatf(from: SIMD3(0, 1, 0), to: SIMD3(0, 0, 1))))
+            h.batch.add(SuitShapes.painted(body) { _ in SIMD3(repeating: 0.55) }, m.hard, transform: frame * housing)
+            h.batch.add(Shapes.cylinder(from: SIMD3(0, 0, 0.026), to: SIMD3(0, 0, 0.0325), radius: 0.0135, segments: 48), m.lampLens,
                         transform: frame * housing)
             h.batch.add(SuitShapes.ring(centre: SIMD3(0, 0, 0.031), axis: SIMD3(0, 0, 1), radius: 0.0145, tube: 0.0025,
-                                        segments: 18, sides: 5), m.metal, transform: frame * housing)
+                                        segments: 48, sides: 8), m.metal, transform: frame * housing)
             // Mount down to the shell.
             h.batch.add(Soft.box(SIMD3(-0.009, -0.006, -0.035), SIMD3(0.009, 0.006, 0.0), radius: 0.003, arc: 1), m.dark,
                         transform: frame * housing * simd_float4x4(translation: SIMD3(-s * 0.014, 0, 0)))

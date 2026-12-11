@@ -48,8 +48,13 @@ enum ItemCameras {
         cams["tv"] = look(from: L.tv + L.bearingVector(L.tvBearing + 35) * 1.7, height: 1.45, at: L.tv, targetHeight: 1.1, focal: 45)
         // Cable loops on the soil.
         cams["cable-loops"] = look(from: SIMD2(-4.4, -5.0), height: 0.95, at: SIMD2(-5.8, -6.3), focal: 30)
-        // The pile thrown out of the hatch, west of the ladder, looking east at the lander.
-        cams["jettison"] = look(from: SIMD2(-11.2, 2.8), height: 1.6, at: SIMD2(-5.8, 1.2), targetHeight: 0.1, focal: 30)
+        // The pile thrown out of the hatch, west of the ladder, looking east at the lander. It all lies in
+        // the stage's shadow, lit only by the sunlit ground: exposed four stops over the sunlit f/8 at
+        // 1/250 s (this f/5.6 at 1/125 s and the shadow side's two stops, `TranquilityCameras.look`), the
+        // pile reads and the sunlit soil beyond stays short of white (at two stops over, the shadow
+        // was black across half the frame).
+        cams["jettison"] = look(from: SIMD2(-11.2, 2.8), height: 1.6, at: SIMD2(-5.8, 1.2), targetHeight: 0.1, focal: 30,
+                                aperture: 5.6, shutter: 1.0 / 125)
         // One PLSS close up.
         let plss = L.item("plss.2").position
         cams["plss"] = look(from: plss + SIMD2(0.45, 1.3), height: 0.9, at: plss, targetHeight: 0.14, focal: 40)
@@ -62,12 +67,12 @@ enum ItemCameras {
         cams["overshoes"] = look(from: SIMD2(-6.95, -1.25), height: 0.6, at: SIMD2(-6.3, -0.37), targetHeight: 0.1, focal: 40, aperture: 2.8, shutter: 1.0 / 15)
         // The cameras and tools by the MESA.
         cams["mesa-tools"] = look(from: SIMD2(-6.0, -4.9), height: 1.45, at: SIMD2(-3.7, -2.3), focal: 30)
-        // The tongs and the gnomon close up, from the sunward side, in the band of sun between the
-        // strut shadows. The scoop lies just short of them in the shadow, where its dull metal is all but
-        // invisible on the dark soil; cut by the frame's lower edge it read as ghost geometry, so it is
-        // left out.
-        cams["tools.close"] = look(from: SIMD2(-4.15, -3.95), height: 0.8, at: SIMD2(-4.85, -2.55), targetHeight: 0.02, focal: 38,
-                                   aperture: 11)
+        // The tongs and the gnomon close up from the east, looking down into the band of sun between the
+        // strut shadows: the frame is mostly the sunlit soil they lie on (looking south-west at a lower
+        // angle, the far ground in the stage’s shadow made half the frame black). Exposed two stops over the
+        // sunlit f/8 at 1/250 s for the bright aluminium's darker sides and the shadows' fill.
+        cams["tools.close"] = look(from: SIMD2(-3.3, -2.0), height: 1.2, at: SIMD2(-4.85, -2.55), targetHeight: 0.0, focal: 38,
+                                   aperture: 5.6, shutter: 1.0 / 125)
         // A foil scrap close up.
         cams["foil"] = foilCamera()
         return cams

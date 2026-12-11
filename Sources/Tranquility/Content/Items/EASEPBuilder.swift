@@ -22,8 +22,8 @@ enum EASEPBuilder {
         // The LRRR was levelled with its bubble too.
         let lrrrFrame = IG.groundFrame(terrain, ItemLayout.lrrr, heading: 0, align: 0, footprint: 0.34)
         cluster.add("lrrr", IG.settle(lrrr(m), lrrrFrame, sink: 0.015, terrain))
-        cluster.add("lrrr.cover", IG.settle(lrrrCover(m), IG.groundFrame(terrain, ItemLayout.lrrrCover, heading: 17, footprint: 0.25),
-                                            sink: 0.006, terrain))
+        // Evenly dust-filmed (no drifts or deposits: see `lrrrCover`).
+        cluster.add("lrrr.cover", lrrrCover(m, terrain: terrain), weather: 0)
         cluster.add("lrrr.fitting", hockeyStick(m, terrain: terrain))
     }
 
@@ -449,26 +449,79 @@ enum EASEPBuilder {
     }
 
     /// The array's dust cover, discarded flat on the ground east of the LRRR: a shallow
-    /// white tray lying lip-down, its aluminised inside hidden, one corner propped on a clod.
-    static func lrrrCover(_ m: ItemMaterials) -> MeshBatch {
+    /// white-painted tray 0.5 m square lying lip-down, its aluminised inside hidden. It landed
+    /// on loose soil and bedded in: its rim sits a few millimetres into the ground with the soil
+    /// it pushed aside banked against its sides, so it meets the ground all round (set on its
+    /// lowest point as a rigid plate it stood clear of the dips and read as a panel floating
+    /// over the soil). The paint is evenly dulled by a film of fine dust (as the other white
+    /// things are, but no drifts: drawn as soil, those blotched the plain square like a cow's hide).
+    static func lrrrCover(_ m: ItemMaterials, terrain: LunarTerrain) -> MeshBatch {
         var b = MeshBatch()
-        let h: Float = 0.25
-        var top = Soft.box(SIMD3(-h, 0.004, -h), SIMD3(h, 0.022, h), radius: 0.006, arc: 2, middle: 4)
+        let h: Float = 0.25, sink: Float = 0.005
+        let centre = ItemLayout.lrrrCover
+        let frame = IG.translation(SIMD3(centre.x, 0, centre.y)) * IG.basis(heading: lrrrCoverHeading)
+        // A thin tray flexes: it rests on the ground smoothed over ~12 cm (it bridges prints and
+        // clods but follows the swell of the soil).
+        func rest(_ x: Float, _ z: Float) -> Float { terrain.height(x: x, z: z, footprint: 0.12) }
+        func place(_ g: MeshGeometry) -> MeshGeometry {
+            var out = g.transformed(by: frame)
+            for i in out.vertices.indices {
+                let p = out.vertices[i].position
+                out.vertices[i].position.y = rest(p.x, p.z) + p.y - sink
+            }
+            IG.recomputeNormals(&out)
+            return out
+        }
+        var top = Soft.box(SIMD3(-h, 0, -h), SIMD3(h, 0.02, h), radius: 0.006, arc: 2, middle: 6)
         // A slight dish where it was flexed off.
         for i in top.vertices.indices {
             let p = top.vertices[i].position
-            top.vertices[i].position.y += 0.006 * (1 - (p.x * p.x + p.z * p.z) / (2 * h * h)) + 0.012 * max(0, (p.x + p.z) / (2 * h))
+            top.vertices[i].position.y += 0.004 * (1 - (p.x * p.x + p.z * p.z) / (2 * h * h)) * (p.y > 0.01 ? 1 : 0.3)
         }
-        IG.recomputeNormals(&top)
-        b.add(IG.tint(top, M.dustyWhite), m.paint)
-        // The lip (a strip below the edge) in aluminised film.
-        b.add(Shapes.box(SIMD3(-h + 0.004, 0, -h + 0.004), SIMD3(h - 0.004, 0.006, h - 0.004)), m.mylar)
-        // Two latch tabs.
+        var tray = place(top)
+        let seed = UInt32(truncatingIfNeeded: 0x1A2C0)
+        for i in tray.vertices.indices {
+            let p = tray.vertices[i].position
+            let mottle = Noise.perlin(p.x * 9, p.z * 9, seed: seed)
+            tray.vertices[i].color = ColorMath.packRGBA8(SIMD4(lrrrCoverTone * (1 + 0.05 * mottle), 1))
+        }
+        b.add(tray, m.paint)
+        // Two latch tabs on opposite edges.
         for sx: Float in [-1, 1] {
-            b.add(Shapes.box(SIMD3(sx * h - 0.012, 0.004, -0.03), SIMD3(sx * h + 0.012, 0.012, 0.03)), m.aluminium)
+            b.add(IG.tint(place(Shapes.box(SIMD3(sx * h - 0.012, 0.004, -0.03), SIMD3(sx * h + 0.012, 0.014, 0.03))),
+                          SIMD3(repeating: 0.8)), m.aluminium)
         }
+        // The soil banked against its sides: from 6–9 mm up the rim out to the undisturbed ground
+        // 3–7 cm away, irregular round the edge.
+        let nu = 160, nv = 6
+        func perimeter(_ t: Float) -> (p: SIMD2<Float>, n: SIMD2<Float>) {
+            // A rounded square (superellipse), its outward normal from the gradient.
+            let a = t * 2 * .pi
+            let c = cos(a), s = sin(a), e: Float = 2.0 / 10
+            let q = SIMD2(copysign(pow(abs(c), e), c), copysign(pow(abs(s), e), s)) * (h + 0.001)
+            let gx = copysign(pow(abs(q.x / h), 9), q.x), gz = copysign(pow(abs(q.y / h), 9), q.y)
+            return (q, simd_normalize(SIMD2(gx, gz) + SIMD2(c, s) * 1e-3))
+        }
+        let skirt = IG.gridSurface(nu: nu, nv: nv, uvScale: SIMD2(2, 0.05), outward: { _ in SIMD3(0, 1, 0) }) { u, v in
+            let (q, n) = perimeter(u)
+            let wide = 0.05 + 0.02 * Noise.perlin(u * 23, 0.5, seed: seed &+ 1)
+            let local = q + n * (wide * v)
+            let w = frame * SIMD4(local.x, 0, local.y, 1)
+            let rim = rest(w.x, w.z) - sink + 0.0075 + 0.0015 * Noise.perlin(u * 41, 1.5, seed: seed &+ 2)
+            let ground = terrain.height(x: w.x, z: w.z)
+            // Concave fall from the rim to the ground, tucked 1.5 mm under it at the outer edge.
+            let fall = (1 - v) * (1 - v)
+            let y = max(ground, rim * fall + ground * (1 - fall)) - 0.0015 * v * v
+            return SIMD3(w.x, y, w.z)
+        }
+        b.add(IG.tint(skirt, SIMD3(repeating: 0.97)), m.dust)
         return b
     }
+
+    /// The cover's heading and the tone of its dust-filmed paint (vertex colour over `paint`,
+    /// before `ItemWeather`'s clean multiplier).
+    static let lrrrCoverHeading: Float = 17
+    static let lrrrCoverTone = SIMD3<Float>(0.47, 0.45, 0.415)
 
     /// The "hockey stick": the LRRR's carrying fitting, a bent square tube about 0.5 m long,
     /// lying where it was dropped beside the array. It lies across the morning sun (NNW–SSE),

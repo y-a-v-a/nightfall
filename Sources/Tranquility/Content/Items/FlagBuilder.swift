@@ -18,10 +18,11 @@ import simd
 ///     ESE, back towards the lander) swung up and flopped over to one side; it lies on the
 ///     soil at right angles to the staff, on its south-west side, still only partly extended
 ///     (1.18 m). The cloth lies between bar and staff, its top hem still on the bar.
-///   - The nylon is bleached nearly white after 57 years of unfiltered UV (expert opinion,
-///     nobody has looked), with only a ghost of the stripes and canton, brittle: the fly
-///     edge frayed, a few splits and a small hole. The 1.52 m cloth gathered on the short
-///     bar keeps its ripples near the hem; the bottom fly corner folded back on landing.
+///   - The nylon is bleached pale after 57 years of unfiltered UV (expert opinion, nobody has
+///     looked): the dyes faded a long way but evenly, the stripes and the starred canton still
+///     plain (`ItemTextures.flagAlbedo`). Its hems held: whatever fraying there is, is finer than
+///     anything a picture of the site resolves. The 1.52 m cloth gathered on the short bar keeps
+///     its ripples near the hem; the bottom fly corner folded back on landing.
 enum FlagBuilder {
     typealias M = ItemMaterials
 
@@ -95,6 +96,8 @@ enum FlagBuilder {
         let phase = rng.range(0, 6.28)
 
         var g = MeshGeometry()
+        // Vertices of the folded-back flap: their triangles are mirror images, wound the other way.
+        var flap: [Bool] = []
         for j in 0...nt {
             for i in 0...ns {
                 var s = Float(i) / Float(ns) * W
@@ -111,6 +114,10 @@ enum FlagBuilder {
                     side = 0
                     lifted = 0.0035   // the crease: half way up the turn of the fold
                 }
+                flap.append(side > 0)
+                // The texture follows the cloth point, the snapped one on the crease included (with
+                // the grid's uv there the stripes jogged a cell sideways all along the fold).
+                let uv = SIMD2(s / W, t / H)
                 if side > 0 {
                     let q = SIMD2(s, t) - fn * cornerSide * (2 * side)
                     s = q.x; t = q.y
@@ -139,7 +146,6 @@ enum FlagBuilder {
                 let hoistGap: Float = 0.016
                 let p2 = top2 + C * (along + hoistGap) - P * down
                 h += lifted
-                let uv = SIMD2(Float(i) / Float(ns), Float(j) / Float(nt))
                 g.vertices.append(Vertex(position: SIMD3(p2.x, h, p2.y), normal: SIMD3(0, 1, 0), uv0: uv))
             }
         }
@@ -147,7 +153,15 @@ enum FlagBuilder {
         for j in 0..<UInt32(nt) {
             for i in 0..<UInt32(ns) {
                 let a = j * row + i, bb = a + 1, c = a + row, d = c + 1
-                g.indices += [a, c, d, a, d, bb]
+                // The flap's cells (any corner mirrored; the others lie on the crease) are turned
+                // back so every face points up: with them wound downwards the vertices on the
+                // crease averaged up and down faces to a normal near zero and shaded black, a comb
+                // of dark teeth along the folded edge.
+                if flap[Int(a)] || flap[Int(bb)] || flap[Int(c)] || flap[Int(d)] {
+                    g.indices += [a, d, c, a, bb, d]
+                } else {
+                    g.indices += [a, c, d, a, d, bb]
+                }
             }
         }
         // Drape on the terrain (heights above are relative to the soil). The ground mesh is drawn
@@ -207,6 +221,9 @@ enum FlagBuilder {
     /// The bare SWC staff, re-planted upright by Aldrin: a thin telescoping aluminium pole
     /// 1.5 m above the soil with the empty foil-roller housing across its top (the foil itself
     /// went home).
+    static let swcLowerRadius: Float = 0.0127
+    static let swcUpperRadius: Float = 0.0111
+
     static func solarWindStaff(_ m: ItemMaterials, terrain: LunarTerrain) -> MeshBatch {
         var b = MeshBatch()
         let p = ItemLayout.swc
@@ -215,9 +232,13 @@ enum FlagBuilder {
         let up = simd_normalize(lean)
         let base = g - up * 0.08                    // ~15 cm went in; model what is near the surface
         func at(_ s: Float) -> SIMD3<Float> { g + up * s }
-        b.add(Shapes.cylinder(from: base, to: at(0.78), radius: 0.0095, segments: 12), m.aluminium)
-        b.add(Shapes.cylinder(from: at(0.76), to: at(0.80), radius: 0.0115, segments: 12), m.aluminium)
-        b.add(Shapes.cylinder(from: at(0.80), to: at(1.47), radius: 0.0078, segments: 12), m.aluminium)
+        // Tube radii: 1 in below the joint, 7/8 in above (the model had 15–19 mm). From the walk
+        // round the pole is still only a pixel or two wide, and its sunlit side, under a pixel,
+        // breaks into dashes in the temporal resolve; neither the true thickness nor a matte
+        // finish changed that, and a fatter pole would be wrong.
+        b.add(Shapes.cylinder(from: base, to: at(0.78), radius: swcLowerRadius, segments: 16), m.aluminium)
+        b.add(Shapes.cylinder(from: at(0.76), to: at(0.80), radius: swcLowerRadius + 0.002, segments: 16), m.aluminium)
+        b.add(Shapes.cylinder(from: at(0.80), to: at(1.47), radius: swcUpperRadius, segments: 16), m.aluminium)
         // Roller housing across the top, axis north–south, from the staff towards the north.
         let top = at(1.48)
         let dir = Site.direction(bearing: 0)
