@@ -786,6 +786,34 @@ final class TerrainTests: XCTestCase {
         XCTAssertGreaterThan(deviations[deviations.count / 20], -0.006 * TerrainDetail.meshScale, "rarely below the shadow map's bias")
     }
 
+    func testFarReliefBreaksHorizonWithoutChangingLandingArea() {
+        for x in stride(from: -100, through: 100, by: 10) {
+            for z in stride(from: -100, through: 100, by: 10) {
+                let p = SIMD2<Float>(Float(x), Float(z))
+                if simd_length(p) <= 120 { XCTAssertEqual(LunarTerrain.farRelief(p), 0) }
+            }
+        }
+        var elevations: [Float] = []
+        for k in 0..<72 {
+            let a = Float(k) * 2 * .pi / 72
+            let dir = SIMD2<Float>(cos(a), sin(a))
+            var elevation: Float = -.greatestFiniteMagnitude
+            for distance in stride(from: Float(140), through: 1200, by: 20) {
+                let p = dir * distance
+                let h = terrain.bedHeight(x: p.x, z: p.y, footprint: 2)
+                elevation = max(elevation, (h - 1.6) / distance)
+            }
+            elevations.append(elevation)
+        }
+        let mean = elevations.reduce(0, +) / Float(elevations.count)
+        let variance = elevations.reduce(Float(0)) { $0 + pow($1 - mean, 2) } / Float(elevations.count)
+        XCTAssertGreaterThan(variance, 0.000002, "visible, gently varying angular skyline")
+        XCTAssertLessThan(elevations.max()!, 0.06, "low mare relief, not mountains")
+        XCTAssertEqual(RockScatter.skylineBlocks().count, 7)
+        XCTAssertTrue(RockScatter.skylineBlocks().allSatisfy { simd_length($0.position) > 120 })
+        print("Horizon angular elevation range: \(elevations.min()!) ... \(elevations.max()!), variance \(variance)")
+    }
+
     /// Two terrains with the same seed agree exactly.
     func testDeterministic() {
         let other = LunarTerrain(seed: LunarTerrain.defaultSeed)

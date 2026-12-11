@@ -200,6 +200,40 @@ struct LunarTerrain: Sendable {
         (SIMD2(-6300, 350), 1000, 650, 72, 0.5 * Float.pi),
     ]
 
+    /// Broad, subdued relief beyond the mapped landing area. Unequal azimuths,
+    /// ranges and widths avoid a ring-shaped embankment around the observer.
+    static let farSwells: [(centre: SIMD2<Float>, width: Float, height: Float)] = {
+        var rng = SplitMix(seed: 0xA110_FA4)
+        return (0..<21).map { k in
+            let angle = (Float(k) + rng.range(-0.3, 0.3)) * 2 * .pi / 21
+            let distance = rng.range(240, 780)
+            return (SIMD2(cos(angle), sin(angle)) * distance, rng.range(65, 155), rng.range(2.5, 7))
+        }
+    }()
+
+    static func farRelief(_ p: SIMD2<Float>) -> Float {
+        let weight = TMath.smoothstep(120, 190, simd_length(p))
+        guard weight > 0 else { return 0 }
+        var h: Float = 0
+        for swell in farSwells {
+            let q = (p - swell.centre) / swell.width
+            let r2 = simd_length_squared(q)
+            if r2 < 1 { h += swell.height * pow(1 - r2, 2) }
+        }
+        // Low, eroded distant crater shoulders, broken in height around their rims.
+        for (c, radius) in [(SIMD2<Float>(420, -430), Float(130)), (SIMD2(-650, 540), Float(185)),
+                            (SIMD2(180, 960), Float(210))] {
+            let q = p - c
+            let r = simd_length(q) / radius
+            if r > 0.65 && r < 1.65 {
+                let a = atan2(q.y, q.x)
+                let rim = exp(-pow((r - 1.08) / 0.22, 2))
+                h += 3.5 * rim * (0.75 + 0.18 * sin(3 * a) + 0.12 * cos(5 * a))
+            }
+        }
+        return h * weight
+    }
+
     /// Distance (m) over which the local slope under the lander levels out. Far out the rise is a
     /// constant ±0.077 L that depends on the direction only, which tilts the ground sideways by
     /// 0.077 L / d: at L = 20 that was 2.8° E–W under the PSEP (28.5 m north), and its levelled
@@ -211,7 +245,7 @@ struct LunarTerrain: Sendable {
     /// local rise to the west.
     @inline(__always)
     static func largeScale(_ p: SIMD2<Float>, d: Float, regionalOffset: Float) -> Float {
-        var u = regional(p) - regionalOffset
+        var u = regional(p) - regionalOffset + farRelief(p)
         for r in ridges {
             let q = p - r.centre
             if abs(q.x) > r.length + r.width || abs(q.y) > r.length + r.width { continue }
@@ -260,6 +294,17 @@ struct LunarTerrain: Sendable {
         // West Crater's blocky ejecta and rays: slightly brighter.
         let dw = simd_distance(p, RockScatter.westCrater)
         m *= 1 + 0.08 * (1 - TMath.smoothstep(90, 380, dw))
+        // Broad mare patches and weathered ejecta remain visible between the
+        // site and the skyline; their smooth boundaries survive the far mesh.
+        let far = TMath.smoothstep(100, 220, simd_length(p))
+        let patches = Noise.fbm(p.x / 170, p.y / 170, octaves: 3, seed: 230)
+        var rays: Float = 0
+        for target in RockScatter.rayTargets {
+            let (distance, along) = TMath.segmentDistance(p, RockScatter.westCrater, target)
+            rays += exp(-pow(distance / (12 + 30 * along), 2))
+                * TMath.smoothstep(0, 0.1, along) * (1 - TMath.smoothstep(0.8, 1, along))
+        }
+        m *= 1 + far * (0.2 * patches + 0.055 * min(1, rays))
         m *= layout.siteMap(p)
         // Inside a fresh print: the dark-grey caked layer under the top dust.
         m *= 1 - 0.1 * printInside
@@ -387,7 +432,7 @@ struct TerrainLayout: Sendable {
             let base = TerrainDetail.rockMinimum(p)
             return base * (1 + 1.5 * dm.sample(p))
         }, keepOut: keepOut, craters: population, mappedCraters: mapped)
-        rocks = mappedRocks + population
+        rocks = mappedRocks + population + RockScatter.skylineBlocks()
     }
 
     /// The trampled-soil mask at (x, z): 0 untouched … 1 printed all over.
