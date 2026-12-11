@@ -139,10 +139,14 @@ struct LunarTerrain: Sendable {
             let q = (p - m.centre) / m.radii
             let reach = m.shape.reach
             if abs(q.x) > reach || abs(q.y) > reach { continue }
-            let r = simd_length(q)
+            let angle = atan2(q.y, q.x)
+            let phase = m.centre.x * 0.73 + m.centre.y * 0.37
+            let irregular = 1 + 0.035 * sin(3 * angle + phase) + 0.02 * sin(7 * angle - phase)
+            let r = simd_length(q) / irregular
             if r >= reach { continue }
             let radius = 0.5 * (m.radii.x + m.radii.y)
             let delta = m.shape.profile(r, crestWidening: fp / radius * 0.5)
+                + CraterPopulation.ejecta(q, r: r, radius: radius, freshness: m.freshness, footprint: fp)
             if m.replaces && r < 1 {
                 let w = 1 - TMath.smoothstep(0.78, 1.0, r)
                 h = TMath.lerp(h + delta, m.reference + delta, w)
@@ -324,6 +328,8 @@ struct LunarTerrain: Sendable {
     /// `minDiameter` may not reach.
     static func exclusionDiscs() -> [CraterExclusions.Disc] {
         var d: [CraterExclusions.Disc] = footpads.map { CraterExclusions.Disc(centre: $0, radius: 0.6, minDiameter: 0.6) }
+        // The soil-mechanics photograph isolates the boot on undisturbed fines.
+        d.append(.init(centre: Traverses.famousPrint, radius: 0.55, minDiameter: 0.075))
         d.append(.init(centre: .zero, radius: 3.0, minDiameter: 0.6))       // under the stage
         let objects: [(SIMD2<Float>, Float)] = [
             (SIMD2(-8.3, -6.8), 0.6), (SIMD2(-9.6, -8.4), 1.4),               // flag and where it fell

@@ -208,7 +208,26 @@ enum RockScatter {
                                            burial: 0.2, kind: .glass, name: nil))
             }
         }
-        return rocks
+        // A sparse apron of angular fragments around fresh impacts. Use a
+        // separate stream so changing ejecta never reshuffles the general field.
+        var ejectaRng = SplitMix(seed: seed ^ 0xE1EC_7A)
+        var aprons = craters.craters(in: SIMD2(-90, -90), SIMD2(90, 90), minOctave: 4)
+            .filter { $0.freshness > 0.7 && $0.radius > 1 && $0.radius < 8 }
+            .map { ($0.centre, SIMD2<Float>(repeating: $0.radius), $0.freshness) }
+        aprons += mappedCraters.filter { $0.freshness > 0.55 && $0.diameter < 40 }
+            .map { ($0.centre, $0.radii, $0.freshness) }
+        for (centre, radii, fresh) in aprons {
+            for _ in 0..<12 {
+                let a = ejectaRng.unit() * 2 * .pi
+                let p = centre + SIMD2(cos(a), sin(a)) * radii * (1.03 + 0.65 * pow(ejectaRng.unit(), 2))
+                let d = min(0.24, max(0.055, radii.x * (0.025 + 0.04 * ejectaRng.unit())))
+                guard !keepOut.contains(where: { simd_distance(p, $0.0) < $0.1 + d }) else { continue }
+                rocks.append(RockPlacement(position: p, size: SIMD3(d, d * (0.5 + 0.35 * ejectaRng.unit()), d * 0.8),
+                    yaw: ejectaRng.unit() * 2 * .pi, shape: Int(ejectaRng.unit() * Float(shapeCount)),
+                    burial: 0.25 + 0.15 * (1 - fresh), kind: .breccia, name: nil))
+            }
+        }
+        return removeOverlaps(rocks)
     }
 }
 

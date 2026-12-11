@@ -197,6 +197,76 @@ final class TerrainTests: XCTestCase {
         }
     }
 
+    func testPowderRimHasNoCrustRing() {
+        let pr = Bootprint(centre: .zero, heading: 0, foot: .right, sole: .apollo, depth: 0.017, random: 0.37)
+        var lip: Float = 0
+        for x in -18...18 {
+            for z in -16...16 {
+                let q = SIMD2<Float>(Float(x) * 0.01, Float(z) * 0.01)
+                let e = pr.evaluate(q, footprint: 0.001)
+                if pr.outline(pr.local(q)) > 0.05 {
+                    XCTAssertEqual(e.raised, 0, "no polygonal slabs outside the narrow rim")
+                }
+                lip = max(lip, e.raised)
+            }
+        }
+        let nearby = terrain.population.craters(in: Traverses.famousPrint - 1, Traverses.famousPrint + 1)
+        XCTAssertTrue(nearby.allSatisfy { simd_distance($0.centre, Traverses.famousPrint) >= 0.55 + $0.radius * 1.3 })
+        XCTAssertGreaterThan(lip, 0.001)
+        XCTAssertLessThan(lip, 0.006)
+    }
+
+    func testCraterInnerWallLightingAndEjecta() {
+        let c = CraterPopulation.makeCrater(centre: .zero, diameter: 8, kind: 0.02, a: 0.7, b: 0.6, c: 0.3, e: 0.8)
+        let shape = c.shape
+        XCTAssertLessThan(shape.profile(0), -0.5)
+        XCTAssertGreaterThan(shape.profile(1), 0.05, "raised rim")
+        let slope = (shape.profile(0.75) - shape.profile(0.65)) / (0.1 * c.radius)
+        let sun = SIMD3<Float>(cos(14 * .pi / 180), sin(14 * .pi / 180), 0)
+        let sunSide = simd_normalize(SIMD3<Float>(-slope, 1, 0))
+        let opposite = simd_normalize(SIMD3<Float>(slope, 1, 0))
+        XCTAssertLessThan(simd_dot(sunSide, sun), 0, "sun-side inner wall is shadowed")
+        XCTAssertGreaterThan(simd_dot(opposite, sun), 0.5, "opposite inner wall faces the sun")
+        var clump: Float = 0
+        for k in 0..<100 {
+            let a = Float(k) * 2 * .pi / 100
+            let q = SIMD2<Float>(cos(a), sin(a)) * 1.2
+            clump = max(clump, CraterPopulation.ejecta(q, r: 1.2, radius: c.radius, freshness: 1, footprint: 0.02))
+            XCTAssertEqual(CraterPopulation.ejecta(q, r: 1.2, radius: c.radius, freshness: 0.1, footprint: 0.02), 0)
+        }
+        XCTAssertGreaterThan(clump, 0.001)
+    }
+
+    func testCoarseFragmentsKeepShoulders() {
+        for index in 0..<RockScatter.shapeCount {
+            let g = RockMeshes.geometry(RockMeshes.shape(index), subdivisions: 0, kind: .basalt, colorScale: 0.25)
+            XCTAssertGreaterThanOrEqual(g.indices.count / 3, 18, "coarse samples must not collapse onto one apex")
+            XCTAssertTrue(g.vertices.allSatisfy { $0.position.x.isFinite && $0.normal.y.isFinite })
+        }
+    }
+
+    func testMidDistanceTreadFitsGround() throws {
+        let pr = try XCTUnwrap(layout.prints.first { simd_distance($0.centre, Traverses.famousPrint) < 0.01 })
+        let tree = TerrainQuadtree(rootLevel: 12, quads: 32, baseCell: TerrainDetail.baseCell) { lo, hi in
+            simd_distance(simd_clamp(pr.centre, lo, hi), pr.centre) < 0.5 ? 0.025 : 10
+        }
+        let ix = Int(floor(pr.centre.x / tree.baseCell)) + tree.half
+        let iz = Int(floor(pr.centre.y / tree.baseCell)) + tree.half
+        let tile = try XCTUnwrap(tree.leaf(atLattice: ix, iz))
+        let gen = TerrainMeshGenerator(terrain: terrain, tree: tree, cellAt: { _ in 0.025 })
+        let plain = gen.build(tile, skirts: false)
+        let detail = gen.build(tile, skirts: false, treadPrints: [pr])
+        XCTAssertGreaterThan(detail.geometry.indices.count, plain.geometry.indices.count, "transverse bars survive mesh filtering")
+        XCTAssertLessThanOrEqual(detail.geometry.indices.count - plain.geometry.indices.count, 11 * 8 * 3)
+        let bounds = tree.bounds(tile)
+        XCTAssertTrue(detail.geometry.vertices.dropFirst(plain.geometry.vertices.count).contains {
+            $0.position.x < bounds.0.x || $0.position.x > bounds.1.x || $0.position.z < bounds.0.y || $0.position.z > bounds.1.y
+        }, "a print straddling a tile boundary retains its bars on both sides")
+        for v in detail.geometry.vertices.dropFirst(plain.geometry.vertices.count) {
+            XCTAssertGreaterThan(v.normal.y, 0)
+        }
+    }
+
     /// Walking steps of 0.39 ± 0.08 m alternate feet; the lope's strides are about a metre.
     func testGait() throws {
         var steps: [Float] = []
@@ -347,7 +417,7 @@ final class TerrainTests: XCTestCase {
         TerrainBuilder.buildRocks(scene: scene, terrain: terrain, materials: materials, stats: &stats)
         let triangles = stats.rockMeshTriangles + stats.pebbleTriangles
         print("Rock scene LOD 0: \(triangles) triangles, delta \(triangles - 2_915_395)")
-        XCTAssertLessThan(triangles, 3_000_000, "less than 85 k extra triangles for rock relief and soil contacts")
+        XCTAssertLessThan(triangles, 3_050_000, "rock detail and ejecta use less than 135 k over the original rock allocation")
         XCTAssertGreaterThan(stats.rockInstances, 600)
     }
 
