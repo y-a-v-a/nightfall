@@ -3,10 +3,10 @@ import Foundation
 import Nightfall
 import simd
 
-/// Materials of the descent stage (reference 4.6). Foils are rough-ish metals:
-/// the base colour is the reflectance of the aluminium seen through the film,
-/// roughness 0.05–0.11 from a texture, so the facets and crinkles of the normal map throw
-/// broken glints of the sun and mirror the grey ground and the black sky. Per-sheet
+/// Materials of the descent stage (reference 4.6). Foils are satin metals: the
+/// base colour is the reflectance of the aluminium seen through the film, roughness
+/// ~0.3 from a texture, so the long wrinkles of the normal map draw elongated
+/// highlights of the sun and soft reflections of the grey ground and the black sky. Per-sheet
 /// colour variation rides on vertex colours (multiplied with the base colour), so each
 /// family stays one draw.
 struct LanderMaterials {
@@ -56,23 +56,22 @@ struct LanderMaterials {
         let foilORM = scene.add(foilMaps.orm)
         let foilAlbedo = scene.add(LanderTextures.foilAlbedo())
 
-        // The roughness is in the ORM texture (0.05-0.11 where the crinkle is resolved, wider in
-        // its distant mips: `LanderTextures.foilMaps`), so the material's is a scale.
+        // The roughness is in the ORM texture (0.22-0.28 where the wrinkles are resolved, a little
+        // wider in its distant mips: `LanderTextures.foilMaps`), so the material's is a scale.
         func foil(_ name: String, _ color: SIMD3<Float>, roughness: Float = 1) -> MaterialID {
-            // Kapton is a tinted film over the aluminium, not bare metal: a tenth of diffuse body
-            // keeps the facets that mirror the black sky from going fully black in shade.
-            // Half a century of ultraviolet has dulled the film: three times the texture's
-            // roughness (0.15-0.33) lets each facet average ground and sky instead of mirroring
-            // one or the other, which in shade read as black-and-orange camouflage.
-            var m = Material(name: name, baseColor: color, metallic: 0.9, roughness: roughness * 3)
+            // Kapton is a tinted film over the aluminium, not bare metal: a fifth of diffuse body
+            // gives a panel in shade a calm amber floor under its reflections of the ground and
+            // the black sky. (A tenth, over sharper facets, left facets mirroring the sky near
+            // black beside ones mirroring the ground: black-and-orange camouflage.)
+            var m = Material(name: name, baseColor: color, metallic: 0.8, roughness: roughness)
             m.baseColorTexture = foilAlbedo
             m.normalTexture = foilNormal
             m.ormTexture = foilORM
             m.normalScale = 1
             return scene.add(m)
         }
-        amber = foil("lander.foil.amber", SIMD3(0.62, 0.30, 0.10), roughness: 0.92)
-        gold = foil("lander.foil.gold", SIMD3(0.80, 0.58, 0.20), roughness: 0.92)
+        amber = foil("lander.foil.amber", SIMD3(0.62, 0.30, 0.10))
+        gold = foil("lander.foil.gold", SIMD3(0.80, 0.58, 0.20))
         silver = foil("lander.foil.silver", SIMD3(0.86, 0.86, 0.88))
 
         // Black film (black Kapton, Z306-type paint on Inconel): solar absorptance ~0.94. A

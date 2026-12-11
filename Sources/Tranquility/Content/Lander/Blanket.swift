@@ -424,6 +424,9 @@ enum Blanket {
         var facetTint: Float = 0.10
         /// uv units per metre (texture repeat = 1 / scale metres).
         var uvScale: Float = 2
+        /// Each sheet (not a tube's wrap) turns its uvs by up to this much (radians) either way, so
+        /// a texture with a grain (the films' wrinkles) runs a little differently on every panel.
+        var uvTwist: Float = 0
 
         /// Crease direction preference: creases run along this (u, v) direction with probability `creaseBias`.
         var creaseAlong: SIMD2<Float>? = nil
@@ -459,12 +462,13 @@ enum Blanket {
         /// Big glossy facets (the forward face, pad tops).
         static let glossy = Style(density: 26, width: 0.04...0.32, length: 0.12...0.9, slope: 0.3...0.75, billow: 0.04,
                                   lumps: 0.01, cell: 0.022, facetTint: 0.05, sizeSkew: 1.4)
-        /// Thick black blanket: quilted, pillowing 2-5 cm between standoffs ~30 cm apart and its
+        /// Thick black blanket: quilted, swelling 1-2 cm between standoffs ~30 cm apart and its
         /// stud rows, buckled in broad soft folds where it was pressed round the structure (the
-        /// normal map carries the smaller wrinkles), its loose hems wavy.
-        static let black = Style(density: 16, width: 0.1...0.3, length: 0.3...0.9, slope: 0.03...0.07, billow: 0.052,
+        /// normal map carries the smaller wrinkles), its loose hems wavy. (Cushions 3-5 cm deep,
+        /// darkened in every dimple, read with the old buttons as tufted upholstery.)
+        static let black = Style(density: 16, width: 0.1...0.3, length: 0.3...0.9, slope: 0.03...0.07, billow: 0.026,
                                  lumps: 0.006, lumpScale: 0.3, cell: 0.024, facetTint: 0.03, smooth: true,
-                                 standoff: 0.3, hem: 0.012, pillowShade: 1.15)
+                                 standoff: 0.3, hem: 0.012, pillowShade: 0.45)
         /// Tight wraps on struts and rods: creases mostly along the tube, segments bulging.
         static let wrap = Style(density: 60, width: 0.02...0.07, length: 0.08...0.3, slope: 0.08...0.25, billow: 0.008,
                                 lumps: 0.002, lumpScale: 0.2, pin: 0.03, borderLift: 0.002, cell: 0.016,
@@ -508,6 +512,9 @@ enum Blanket {
                                  sizeSkew: style.sizeSkew)
         let lumpSeed = UInt32(truncatingIfNeeded: rng.next())
         let uvOffset = SIMD2(rng.range(0, 7), rng.range(0, 7))
+        // (Hashed, not drawn: the stream, and so every later sheet, stays as it was.)
+        let twist = wrapU ? 0 : style.uvTwist * (2 * Hash.unit(0, 0, 5, seed: UInt64(lumpSeed)) - 1)
+        let uvTurn = simd_float2x2(SIMD2(cos(twist), sin(twist)), SIMD2(-sin(twist), cos(twist)))
         let nu = max(1, Int((size.x / style.cell).rounded(.up)))
         let nv = max(1, Int((size.y / style.cell).rounded(.up)))
         let du = size.x / Float(nu), dv = size.y / Float(nv)
@@ -605,7 +612,7 @@ enum Blanket {
                 grid[idx] = p + n * displacement(u, v)
                 // A quilt's texture (`LanderTextures.quiltMaps`) repeats every two pitches and two
                 // rows of its lattice, so its stitching meets the standoffs.
-                if let q = quilt, q.rowCount > 0 { uvs[idx] = q.lattice(u, v) * 0.5 } else { uvs[idx] = (SIMD2(u, v) + uvOffset) * style.uvScale }
+                if let q = quilt, q.rowCount > 0 { uvs[idx] = q.lattice(u, v) * 0.5 } else { uvs[idx] = (uvTurn * SIMD2(u, v) + uvOffset) * style.uvScale }
                 normals[idx] = n
                 if !shade.isEmpty, let q = quilt, q.amplitude > 0 {
                     shade[idx] = exp(-style.pillowShade * (1 - min(max(q.height(u, v) / (0.8 * q.amplitude), 0), 1)))

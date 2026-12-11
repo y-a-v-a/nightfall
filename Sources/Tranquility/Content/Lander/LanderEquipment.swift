@@ -128,6 +128,31 @@ enum LanderEquipment {
             kit.skin(.tape, P(a, 0.02, 0.02), P(a, sz.y - 0.02, 0.02), P(a, 0.02, sz.z - 0.02), P(a, sz.y - 0.02, sz.z - 0.02),
                      inside: P(0, sz.y / 2, sz.z / 2), style: st, tint: SIMD3(repeating: kit.rng.range(1.1, 1.25)))
         }
+        // The side blankets are sewn in panels over the bay dividers and held at the corners: grey
+        // seam tapes across them, a darker Velcro tab at each corner, a strip of tape along the
+        // working face's edge. (Plain white sides read as a bare box.)
+        let saved = kit.rng
+        for a in [-sz.x / 2 - 0.016, sz.x / 2 + 0.016] {
+            let s: Float = a > 0 ? 1 : -1
+            var ts = Blanket.Style.taut
+            ts.billow = 0.002
+            ts.cell = 0.02
+            func strip(_ l0: Float, _ l1: Float, _ d0: Float, _ d1: Float, tint: Float, lift: Float = 0) {
+                let x = a + s * lift
+                kit.skin(.tape, P(x, l0, d0), P(x, l1, d0), P(x, l0, d1), P(x, l1, d1), inside: P(0, (l0 + l1) / 2, sz.z / 2),
+                         style: ts, tint: SIMD3(repeating: tint))
+            }
+            for l in [sz.y * 0.36, sz.y * 0.68] {
+                strip(l - 0.012, l + 0.012, 0.03, sz.z - 0.03, tint: kit.rng.range(0.55, 0.65))
+            }
+            strip(0.04, sz.y - 0.04, sz.z - 0.045, sz.z - 0.02, tint: kit.rng.range(0.6, 0.7))
+            for l in [Float(0.06), sz.y - 0.06] {
+                for d in [Float(0.05), sz.z - 0.07] {
+                    strip(l - 0.025, l + 0.025, d - 0.018, d + 0.018, tint: 0.16, lift: 0.003)
+                }
+            }
+        }
+        kit.rng = saved
         // Hinge.
         kit.rod(P(-sz.x / 2 - 0.05, 0, 0), P(sz.x / 2 + 0.05, 0, 0), radius: 0.02, kit.m.darkMetal, sides: 12)
 
@@ -384,10 +409,10 @@ enum LanderEquipment {
     /// "UNITED STATES" placard on the black upper panel of quad I.
     static func placard(_ kit: inout LanderKit, _ f: FaceFrame) {
         let size = SIMD2<Float>(0.5, 0.25)
-        // On its mounting studs, clear of the quilted blanket's pillows: they dome up to ~6.5 cm
-        // off the face (`Blanket.Style.black`, billow 5.2 cm, laid 6 mm out), and at 5.5 cm two
-        // crowns came through the placard as black ovals over "UNITED STATES".
-        let out: Float = 0.085
+        // On its mounting studs, clear of the quilted blanket's pillows: they dome up to ~4 cm
+        // off the face (`Blanket.Style.black`, billow 2.6 cm, laid 6 mm out, the strips in steps;
+        // with 5.2 cm and the placard at 5.5 cm two crowns came through it as black ovals).
+        let out: Float = 0.065
         let c = f.point(f.width / 2, 2.73, out: out)
         let up = SIMD3<Float>(0, 1, 0)
         label(&kit, centre: c, right: f.eu, up: up, size: size, region: LanderTextures.Atlas.placard)

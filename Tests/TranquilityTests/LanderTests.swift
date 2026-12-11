@@ -156,7 +156,8 @@ final class LanderTests: XCTestCase {
     }
 
     /// The quilting of the black blanket: standoffs 15-40 cm apart, the sheet held at each and
-    /// along its pinned borders, pillowing 2-5 cm between them, long along the rows.
+    /// along its pinned borders, swelling 1-3 cm between them (a flat stitched blanket, not 3-5 cm
+    /// upholstery cushions), long along the rows.
     func testBlackBlanketPillows() {
         let size = SIMD2<Float>(0.6, 0.78)
         let q = Pillows(size: size, style: Blanket.Style.black, pinned: .all, seed: 3)
@@ -174,7 +175,7 @@ final class LanderTests: XCTestCase {
             for b in q.standoffs where b.x > a.x && b.x - a.x < 0.36 && abs(b.y - a.y) < 0.05 {
                 let m = (a + b) / 2
                 guard m.x > 0.15, m.x < size.x - 0.15 else { continue }
-                XCTAssertGreaterThan(q.height(m.x, m.y), 0.012, "a cushion between the standoffs at \(m)")
+                XCTAssertGreaterThan(q.height(m.x, m.y), 0.006, "a cushion between the standoffs at \(m)")
                 between += 1
             }
         }
@@ -192,9 +193,9 @@ final class LanderTests: XCTestCase {
         }
         hs.sort()
         let p95 = hs[hs.count * 95 / 100], p10 = hs[hs.count / 10]
-        XCTAssertGreaterThan(p95, 0.02, "pillows of a few centimetres")
-        XCTAssertLessThan(p95, 0.065)
-        XCTAssertGreaterThan(p95 - p10, 0.015, "relief, not a lifted flat sheet")
+        XCTAssertGreaterThan(p95, 0.01, "pillows of a centimetre or two")
+        XCTAssertLessThan(p95, 0.035, "not upholstery cushions")
+        XCTAssertGreaterThan(p95 - p10, 0.008, "relief, not a lifted flat sheet")
         XCTAssertGreaterThan(tiltV, 0.8 * tiltU, "cushions, but not tilting sideways much more than up and down (the night lamp rakes them from the side)")
         for u in stride(from: Float(0), through: size.x, by: 0.05) {
             XCTAssertLessThan(q.height(u, 0), 0.001, "pinned at the stud rows")
@@ -219,7 +220,7 @@ final class LanderTests: XCTestCase {
         XCTAssertLessThan(Float(tris) / area, 5000, "triangles per square metre")
         XCTAssertGreaterThan(Float(tris) / area, 2000, "fine enough for 15 cm dimples")
         let off = verts.map { simd_dot($0 - f.a, f.n) }
-        XCTAssertGreaterThan(off.max() ?? 0, 0.03, "pillows stand off the face")
+        XCTAssertGreaterThan(off.max() ?? 0, 0.02, "pillows stand off the face")
         XCTAssertLessThan(off.max() ?? 1, 0.09)
         // The outer ends: their offsets vary along the edge (loose, waving), by a centimetre or more.
         let end = zip(verts, off).filter { simd_dot($0.0 - f.a, f.eu) < u.lowerBound + 0.005 }.map(\.1)
@@ -278,8 +279,10 @@ final class LanderTests: XCTestCase {
         XCTAssertGreaterThan(count, 0, "the deck still carries some")
     }
 
-    /// The foil's roughness is Toksvig-filtered: sharp where the crinkle is resolved, wider in the
-    /// mips that average it away, so distant film shows broad sheens instead of sparkling.
+    /// The foil's roughness is Toksvig-filtered: a satin sheen where the wrinkles are resolved, a
+    /// little wider in the mips that average them away, so distant film shows the same sheen
+    /// instead of sparkling, and not much wider (the earlier crinkle went from a mirror close up
+    /// to flat paint a few metres off).
     func testFoilRoughnessFiltered() throws {
         XCTAssertEqual(LanderTextures.toksvig(meanNormalLength: 1, alpha2: pow(0.2, 4)), 0.2, accuracy: 1e-4)
         XCTAssertGreaterThan(LanderTextures.toksvig(meanNormalLength: 0.98, alpha2: pow(0.2, 4)), 0.35)
@@ -295,43 +298,83 @@ final class LanderTests: XCTestCase {
         }
         let r0 = meanRoughness(0), r3 = meanRoughness(3), r6 = meanRoughness(6)
         print("foil roughness mip 0/3/6: \(r0) \(r3) \(r6)")
-        XCTAssertGreaterThan(r0, 0.04)
-        XCTAssertLessThan(r0, 0.14, "a near mirror where the crinkle is resolved")
-        XCTAssertGreaterThan(r3, r0 + 0.02)
-        XCTAssertLessThan(r3, 0.34, "still a mirror a few metres off, not cork")
+        XCTAssertGreaterThan(r0, 0.18, "dulled film, not a mirror of the sky and the ground")
+        XCTAssertLessThan(r0, 0.32, "a sheen where the wrinkles are resolved")
+        XCTAssertGreaterThan(r3, r0)
         XCTAssertGreaterThan(r6, r3)
-        XCTAssertLessThan(r6, 0.6, "a sheen, not chalk")
+        XCTAssertLessThan(r6, r0 + 0.12, "the same sheen far off, not flat paint")
     }
 
-    /// The film in broad flat facets (4-10 cm, tilted 6-14°), the crinkle over them shallow: in
-    /// shade each facet mirrors the ground or the sky as one patch, not per-centimetre noise.
-    func testFoilBroadFacetsShallowCrinkle() {
+    /// The film in large soft wrinkles, roughly parallel (along v, up the panels) and gentle
+    /// (a few degrees), with a few sharp creases: no blob-like facets tilted every which way. In
+    /// shade a wrinkle tilting the film sideways keeps its reflection at the same height above or
+    /// below the horizon, so the tone stays calm; tilts up and down flip it between the black sky
+    /// and the bright ground (the camouflage of the old facets).
+    func testFoilLongGentleWrinkles() {
         let n = 256
         let slope = LanderTextures.foilSlopeField(n: n)
-        // Means over ~3 cm (16 texels of a 0.5 m repeat): the facets; the rest: the crinkle.
-        let r = 8
-        var broad: Float = 0, fine: Float = 0
-        for y in stride(from: 0, to: n, by: 4) {
-            for x in stride(from: 0, to: n, by: 4) {
-                var m = SIMD2<Float>.zero
-                for dy in -r..<r {
-                    let row: Int = ((y + dy + n) % n) * n
-                    for dx in -r..<r {
-                        let col: Int = (x + dx + n) % n
-                        m += slope[row + col]
-                    }
-                }
-                m /= Float(4 * r * r)
-                broad += simd_length_squared(m)
-                fine += simd_length_squared(slope[y * n + x] - m)
+        var sx: Float = 0, sy: Float = 0
+        var mags: [Float] = []
+        for g in slope { sx += g.x * g.x; sy += g.y * g.y; mags.append(simd_length(g)) }
+        let count = Float(slope.count)
+        let rmsX = sqrt(sx / count), rmsY = sqrt(sy / count)
+        mags.sort()
+        let p99 = mags[mags.count * 99 / 100]
+        print("foil slopes RMS across \(rmsX) along \(rmsY), 99th percentile \(p99)")
+        XCTAssertGreaterThan(rmsX, 0.025, "wrinkled, not a flat sheet")
+        XCTAssertLessThan(rmsX, 0.1, "gentle wrinkles")
+        XCTAssertLessThan(p99, 0.2, "no steep facets (99 % within ~11°)")
+        XCTAssertGreaterThan(rmsX, 1.5 * rmsY, "the wrinkles run along v: they tilt the film sideways")
+        // Long: the sideways tilt 5 cm further along v is still much like here; 5 cm across, not.
+        let lag = Int(0.05 / LanderTextures.foilRepeat * Float(n))
+        var alongV: Float = 0, acrossU: Float = 0
+        for y in 0..<n {
+            for x in 0..<n {
+                let g = slope[y * n + x].x
+                alongV += g * slope[((y + lag) % n) * n + x].x
+                acrossU += g * slope[y * n + (x + lag) % n].x
             }
         }
-        let count = Float((n / 4) * (n / 4))
-        let broadRMS = sqrt(broad / count), fineRMS = sqrt(fine / count)
-        print("foil slopes RMS broad \(broadRMS) fine \(fineRMS)")
-        XCTAssertGreaterThan(broadRMS, 0.08, "facets tilted several degrees")
-        XCTAssertLessThan(broadRMS, 0.3)
-        XCTAssertLessThan(fineRMS, 0.8 * broadRMS, "the crinkle does not scramble the facets")
+        alongV /= sx; acrossU /= sx
+        print("foil wrinkle correlation at 5 cm: along \(alongV) across \(acrossU)")
+        XCTAssertGreaterThan(alongV, 0.4, "long wrinkles")
+        XCTAssertLessThan(acrossU, 0.5 * alongV, "narrow across")
+        XCTAssertGreaterThan(LanderTextures.foilFolds.filter(\.sharp).count, 3, "a few sharp creases")
+    }
+
+    /// A footpad is a shallow dish pressed into the soil: its bowl curves up from the middle to a
+    /// rounded rim a hand's breadth high, the cover dips inside the rim and rises to the socket
+    /// (not a flat-topped drum on a 17 cm wall), and it sits 5-7 cm deep.
+    func testFootpadIsASunkenDish() throws {
+        XCTAssertEqual(LanderLayout.padPenetration, 0.06, accuracy: 0.01)
+        let (_, r) = build()
+        let fit = try XCTUnwrap(r.legs.first { $0.leg == .north })
+        var (_, k) = kit()
+        LanderGear.footpad(&k, fit)
+        let m = LanderGear.padFrame(fit).inverse
+        func local(_ g: MeshGeometry?) -> [SIMD3<Float>] {
+            (g?.vertices ?? []).map { m.transformPoint($0.position) }
+        }
+        let shell = local(k.batch.parts[k.m.silver]), cover = local(k.batch.parts[k.m.gold])
+        XCTAssertFalse(shell.isEmpty)
+        XCTAssertFalse(cover.isEmpty)
+        let R = LanderLayout.padDiameter / 2
+        func radius(_ p: SIMD3<Float>) -> Float { simd_length(SIMD2(p.x, p.z)) }
+        // The bowl rises steadily: lower at 0.3 m than at 0.42 m than at the rim.
+        func shellHeight(near r0: Float) -> Float {
+            let ys = shell.filter { abs(radius($0) - r0) < 0.01 }.map(\.y)
+            return ys.min() ?? .nan
+        }
+        XCTAssertLessThan(shellHeight(near: 0.3), shellHeight(near: 0.42) - 0.015, "a bowl, not a flat bottom")
+        XCTAssertLessThan(shellHeight(near: 0.42), shellHeight(near: R - 0.004) - 0.015)
+        XCTAssertLessThan(shell.map(\.y).max() ?? 1, 0.13, "a low rim")
+        XCTAssertLessThan(shell.map(radius).max() ?? 1, R + 0.012)
+        // The cover: lower just inside the rim than at the rim's top, rising to the socket.
+        let rim = shell.filter { radius($0) > R - 0.015 }.map(\.y).max() ?? 0
+        let dish = cover.filter { abs(radius($0) - 0.4) < 0.015 }.map(\.y)
+        let middle = cover.filter { radius($0) < 0.15 }.map(\.y)
+        XCTAssertLessThan(dish.max() ?? 1, rim - 0.005, "the cover dips inside the rim: a dish")
+        XCTAssertGreaterThan(middle.min() ?? 0, (dish.max() ?? 1) + 0.04, "a low cone up to the socket")
     }
 
     /// The blanket bundles over the corners and fittings are wrapped and taped, irregular and
@@ -408,8 +451,8 @@ final class LanderTests: XCTestCase {
         XCTAssertLessThan(valley.reduce(0, +) / Float(valley.count), 0.8 * crown.reduce(0, +) / Float(crown.count),
                           "stitched valleys between the diamonds")
 
-        // The texture: a light button at every tie-down, light thread along the stitch lines,
-        // black film between.
+        // The texture: light thread along the stitch lines, black film between, and no buttons at
+        // the tie-downs (they read as tufted upholstery).
         let maps = LanderTextures.quiltMaps(size: 256)
         guard case .pixels(let px) = maps.albedo.source else { throw XCTSkip("albedo not in memory") }
         func albedo(_ s: Float, _ t: Float) -> Float {
@@ -419,7 +462,7 @@ final class LanderTests: XCTestCase {
         for tie in [SIMD2<Float>(0, 0), SIMD2(0.5, 0), SIMD2(0.25, 0.5), SIMD2(0.75, 0.5)] {
             let g = LanderTextures.quiltGeometry(tie.x + 0.004, tie.y + 0.004)
             XCTAssertLessThan(g.tie, 0.003)
-            XCTAssertGreaterThan(albedo(tie.x + 0.006, tie.y + 0.006), 0.08, "a grey button at \(tie)")
+            XCTAssertLessThan(albedo(tie.x + 0.006, tie.y + 0.006), 0.06, "no button at \(tie)")
         }
         var film: [Float] = [], onLine = 0, light = 0
         for y in 0..<256 {

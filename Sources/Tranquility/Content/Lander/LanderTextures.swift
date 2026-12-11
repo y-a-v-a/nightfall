@@ -14,156 +14,169 @@ enum LanderTextures {
         SIMD3(ColorMath.srgbToLinear(Float(r) / 255), ColorMath.srgbToLinear(Float(g) / 255), ColorMath.srgbToLinear(Float(b) / 255))
     }
 
-    // MARK: Foil (aluminised Kapton and Mylar), one repeat = 0.5 m
+    // MARK: Foil (aluminised Kapton and Mylar), one repeat = `foilRepeat`
 
-    /// The foil's crinkle over one repeat (n × n texels, texture units, wrapping): the facets of
-    /// hand-crinkled film between sharp creases, 0.7-3.5 cm (log-distributed: many small, a few
-    /// large), over a denser scatter of 3-12 mm crinkles, a little calmer in slow patches. The
-    /// sheets' geometry keeps only their gentle buckles (`LanderKit.filmRelief`): this carries the
-    /// crinkle, filtered (`foilMaps`) where it gets smaller than a pixel. Even over the sheet: in
-    /// shadow a panel mirrors the black sky above and the bright ground below, and 6-8 cm facets
-    /// and smooth patches (the earlier map) averaged, a few metres off, into 10-20 cm tilted
-    /// patches that showed as dark and bright blotches, camouflage rather than film.
+    /// Metres of film per repeat of the foil maps (the films' sheets lay their uvs at 1 / this per
+    /// metre, `LanderKit.filmStyle`). A metre, so a 1-2 m panel shows its long wrinkles once or
+    /// twice, not a 0.5 m tile of them four times over.
+    static let foilRepeat: Float = 1
+
+    /// One long soft wrinkle or one sharp crease of the film (metres within a repeat).
+    struct FoilFold {
+        var c: SIMD2<Float>
+        var t: SIMD2<Float>, n: SIMD2<Float>
+        var halfLength: Float, width: Float, amp: Float
+        /// A crease: a sharp crest with soft flanks; otherwise a soft Gaussian swell.
+        var sharp: Bool
+    }
+
+    /// The film's relief over one repeat (`foilRepeat`, wrapping), as the descent stage's Kapton
+    /// was laid on: sheets taped down in rectangular panels, each pressed into LARGE soft wrinkles,
+    /// 12-55 cm long and 2-9 cm across, roughly parallel (running along v, the panels' height, within
+    /// ~15°, the direction wandering slowly over the repeat), a few sharp crease lines running
+    /// across them in any direction, and a faint crinkle. Gentle: wrinkles tilt the film by 2-6°,
+    /// creases by up to ~6°, the crinkle by ~1°.
     ///
-    /// The film lies in broad flat facets (`foilFacets`, 4-10 cm, tilted 6-14° between soft
-    /// creases), swells gently over them (`foilBuckle`) and the crinkle over it all is shallow:
-    /// a film in shade mirrors the sunlit ground and the black sky, and with the crinkle tilting
-    /// every centimetre-sized facet by up to 15° each facet flipped between the two;
-    /// Toksvig-filtered a few metres off, that was a dark, matte, lumpy brown (cork, bark). Now
-    /// each broad facet mirrors the ground or the sky (or the horizon across it) as one smooth
-    /// patch with straight edges, the crinkle breaking it up without scrambling it; smooth swells
-    /// alone made round blobs (hammered copper).
-    ///
-    /// Returns the slope of the film (d height / du, d height / dv, texture units) per texel.
+    /// (History: hand-crinkled facets of 1-12 cm tilted 6-14° (a Voronoi tiling, blob-like cells)
+    /// showed in shade as camouflage: each facet mirrored the black sky or the bright ground, and
+    /// as cork and bark where the crinkle was strong; a few metres off the mips averaged them into
+    /// flat orange paint. Long wrinkles along the panel tilt the film mostly sideways, which in
+    /// shade keeps each reflection at the same height above or below the horizon: a calm tone,
+    /// with elongated highlights along the wrinkles in sun; and they are large enough to show the
+    /// same way from 2 m and from 25 m.)
+    static let foilFolds: [FoilFold] = {
+        var rng = ContentRNG(seed: 0xF011D)
+        var folds: [FoilFold] = []
+        let L = foilRepeat
+        // Soft wrinkles: mostly ridges (the film puckers out), log-distributed lengths.
+        for _ in 0..<120 {
+            let c = SIMD2(rng.unit(), rng.unit()) * L
+            let drift = 0.22 * sin(2 * .pi * (c.x / L + 0.3)) + 0.12 * sin(2 * .pi * (c.y / L) * 2 + 1.1)
+            let a: Float = rng.chance(0.85) ? .pi / 2 + drift + 0.2 * rng.gauss() : rng.range(0, .pi)
+            let len = 0.12 * pow(0.55 / 0.12, pow(rng.unit(), 1.4)) * L
+            let width = min(max(len * rng.range(0.07, 0.12), 0.01), 0.045)
+            let slope = rng.range(0.035, 0.09)
+            let sign: Float = rng.chance(0.65) ? 1 : -1
+            let t = SIMD2(cos(a), sin(a))
+            folds.append(FoilFold(c: c, t: t, n: SIMD2(-t.y, t.x), halfLength: len / 2, width: width,
+                                  amp: sign * slope * width / 0.86, sharp: false))
+        }
+        // A few sharp creases, long, in any direction.
+        for _ in 0..<9 {
+            let c = SIMD2(rng.unit(), rng.unit()) * L
+            let a = rng.range(0, .pi)
+            let len = rng.range(0.25, 0.75) * L
+            let width = rng.range(0.02, 0.05)
+            let slope = rng.range(0.06, 0.11)
+            let t = SIMD2(cos(a), sin(a))
+            folds.append(FoilFold(c: c, t: t, n: SIMD2(-t.y, t.x), halfLength: len / 2, width: width,
+                                  amp: (rng.chance(0.5) ? 1 : -1) * slope * width / 2, sharp: true))
+        }
+        return folds
+    }()
+
+    /// Height (m) of one fold at offset `d` (m, wrapped) from its centre.
+    @inline(__always) static func foldHeight(_ f: FoilFold, _ d: SIMD2<Float>) -> Float {
+        let along = abs(simd_dot(d, f.t)) / f.halfLength
+        guard along < 1 else { return 0 }
+        let x = simd_dot(d, f.n)
+        let taper = 1 - CrinkleField.smooth((along - 0.3) / 0.7)
+        if f.sharp {
+            // Crest rounded over ~1.5 mm, flanks easing out to nothing at `width`.
+            let r: Float = 0.0015
+            let s = sqrt(x * x + r * r) - r, sw = sqrt(f.width * f.width + r * r) - r
+            guard s < sw else { return 0 }
+            let k = 1 - s / sw
+            return f.amp * k * k * taper
+        }
+        let q = x / f.width
+        guard q * q < 9 else { return 0 }
+        return f.amp * exp(-q * q) * taper
+    }
+
+    /// The film's height (m) over one repeat, n × n texels: `foilFolds`, slow swells and a faint
+    /// crinkle.
+    static func foilHeight(n: Int) -> [Float] {
+        let L = foilRepeat
+        let folds = foilFolds
+        // Bucket the folds (and their wrapped copies) on a coarse grid.
+        let cells = 10
+        let cell = L / Float(cells)
+        var buckets = [[Int]](repeating: [], count: cells * cells)
+        for (i, f) in folds.enumerated() {
+            let reach = f.halfLength + (f.sharp ? f.width : 3 * f.width) + cell * 0.75
+            for cy in 0..<cells {
+                for cx in 0..<cells {
+                    var d = SIMD2((Float(cx) + 0.5) * cell, (Float(cy) + 0.5) * cell) - f.c
+                    d -= L * SIMD2((d.x / L).rounded(), (d.y / L).rounded())
+                    if simd_length(d) < reach { buckets[cy * cells + cx].append(i) }
+                }
+            }
+        }
+        var rng = ContentRNG(seed: 0xC41C)
+        let crinkle = CrinkleField(size: SIMD2(L, L), density: 700, width: 0.004...0.014, length: 0.012...0.045,
+                                   slope: 0.008...0.02, rng: &rng, period: SIMD2(L, L))
+        // Swells 20-50 cm across: waves with whole wave numbers per repeat (2-5), so it tiles.
+        var waves: [(k: SIMD2<Float>, phase: Float, amp: Float)] = []
+        while waves.count < 12 {
+            let k = SIMD2(Float(rng.int(11) - 5), Float(rng.int(11) - 5))
+            let len = simd_length(k)
+            guard len >= 2, len <= 5.5 else { continue }
+            waves.append((k, rng.range(0, 2 * .pi), 1 / len))
+        }
+        // RMS slope of the swells ~0.012.
+        let norm = 1 / sqrt(waves.reduce(0) { $0 + $1.amp * $1.amp * 0.5 })
+        let swell: Float = 0.012 * L / (2 * .pi) * 0.35
+        var h = [Float](repeating: 0, count: n * n)
+        h.withUnsafeMutableBufferPointer { buf in
+            let base = buf.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: n) { y in
+                let v = (Float(y) + 0.5) / Float(n) * L
+                for x in 0..<n {
+                    let u = (Float(x) + 0.5) / Float(n) * L
+                    let p = SIMD2(u, v)
+                    var s: Float = 0
+                    let bucket = buckets[min(cells - 1, Int(v / cell)) * cells + min(cells - 1, Int(u / cell))]
+                    for i in bucket {
+                        let f = folds[i]
+                        var d = p - f.c
+                        d -= L * SIMD2((d.x / L).rounded(), (d.y / L).rounded())
+                        s += foldHeight(f, d)
+                    }
+                    var w: Float = 0
+                    for wv in waves { w += wv.amp * sin(2 * .pi * (wv.k.x * u + wv.k.y * v) / L + wv.phase) }
+                    base[y * n + x] = s + swell * norm * w + crinkle.height(p)
+                }
+            }
+        }
+        return h
+    }
+
+    /// The slope of the film (d height / d u, d height / d v: metres per metre) per texel over one
+    /// repeat (n × n, wrapping), from `foilHeight`.
     static func foilSlopeField(n: Int) -> [SIMD2<Float>] {
-        let (buckle, crinkle) = foilLayers(n: n)
-        let facets = foilFacets(n: n)
-        let texel = 1 / Float(n)
+        let h = foilHeight(n: n)
+        let texel = foilRepeat / Float(n)
         var s = [SIMD2<Float>](repeating: .zero, count: n * n)
         for y in 0..<n {
             for x in 0..<n {
-                let i = y * n + x
                 let l = y * n + (x + n - 1) % n, r = y * n + (x + 1) % n
                 let d = ((y + n - 1) % n) * n + x, u = ((y + 1) % n) * n + x
-                let gx = (buckle[r] + crinkle[r] - buckle[l] - crinkle[l]) / (2 * texel)
-                let gy = (buckle[u] + crinkle[u] - buckle[d] - crinkle[d]) / (2 * texel)
-                s[i] = SIMD2(gx, gy) + facets[i]
+                s[y * n + x] = SIMD2(h[r] - h[l], h[u] - h[d]) / (2 * texel)
             }
         }
         return s
     }
 
-    /// The film's broad facets over one repeat (n × n texels, wrapping): an additively weighted
-    /// Voronoi tiling of ~70 sites scattered at random (not on a jittered grid), each with its
-    /// own head start, so the facets run from ~2 to ~12 cm with slightly bent borders (weights
-    /// that scale the distance instead drew round cells: bubble wrap); each facet a
-    /// plane tilted `foilFacetTilt` in its own direction, the tilts blended over ~3 mm at the
-    /// creases between them. Returns each texel's slope. (A jittered 9 × 9 grid of equal
-    /// cells, its creases blended over 2 mm, read on a sunlit panel as a regular honeycomb of
-    /// bright-edged cells.)
-    static func foilFacets(n: Int) -> [SIMD2<Float>] {
-        var rng = ContentRNG(seed: 0xFACE7)
-        var sites: [(p: SIMD2<Float>, w: Float, slope: SIMD2<Float>)] = []
-        var tries = 0
-        while sites.count < 72 && tries < 5000 {
-            tries += 1
-            let p = SIMD2(rng.unit(), rng.unit())
-            // Keep sites apart (no slivers); the head start sets each facet's size.
-            let w = 0.035 * pow(rng.unit(), 1.6)
-            let crowded = sites.contains { q in
-                var d = p - q.p
-                d -= SIMD2(d.x.rounded(), d.y.rounded())
-                return simd_length(d) < 0.03 + max(w, q.w)
-            }
-            if crowded { continue }
-            let a = rng.range(0, 2 * .pi)
-            let t = rng.range(foilFacetTilt.lowerBound, foilFacetTilt.upperBound)
-            sites.append((p, w, SIMD2(cos(a), sin(a)) * t))
-        }
-        let edge: Float = 0.012   // 6 mm
-        var out = [SIMD2<Float>](repeating: .zero, count: n * n)
-        out.withUnsafeMutableBufferPointer { buf in
-            let base = buf.baseAddress!
-            DispatchQueue.concurrentPerform(iterations: n) { y in
-                let v = (Float(y) + 0.5) / Float(n)
-                for x in 0..<n {
-                    let p = SIMD2((Float(x) + 0.5) / Float(n), v)
-                    var d1 = Float.greatestFiniteMagnitude, d2 = d1, s1 = SIMD2<Float>.zero, s2 = s1
-                    for site in sites {
-                        var d = p - site.p
-                        d -= SIMD2(d.x.rounded(), d.y.rounded())
-                        let dd = simd_length(d) - site.w
-                        if dd < d1 { d2 = d1; s2 = s1; d1 = dd; s1 = site.slope } else if dd < d2 { d2 = dd; s2 = site.slope }
-                    }
-                    // (d2 - d1) is about twice the distance to the crease.
-                    let w = 0.5 + 0.5 * CrinkleField.smooth((d2 - d1) / (2 * edge))
-                    base[y * n + x] = s1 * w + s2 * (1 - w)
-                }
-            }
-        }
-        return out
-    }
-
-    /// Tilt (slope) of the film's broad facets: 6-14°. (2-5°: a panel in shade mirrored one
-    /// band of horizon nearly everywhere, smeared by the denoiser into smoke.)
-    static let foilFacetTilt: ClosedRange<Float> = 0.1...0.25
-
-    /// The smooth swells and the crinkle of the film (heights, texture units).
-    static func foilLayers(n: Int) -> (buckle: [Float], crinkle: [Float]) {
-        var rng = ContentRNG(seed: 0xF011)
-        // One repeat = 0.5 m, so 0.01 = 5 mm. Slopes are true slopes (height and width in texture units).
-        let fine = CrinkleField(size: SIMD2(1, 1), density: 420, width: 0.006...0.025, length: 0.02...0.09,
-                                slope: foilSlopes.fine, rng: &rng, period: SIMD2(1, 1))
-        let mid = CrinkleField(size: SIMD2(1, 1), density: 330, width: 0.015...0.07, length: 0.05...0.25,
-                               slope: foilSlopes.mid, rng: &rng, period: SIMD2(1, 1), sizeSkew: 1.2)
-        // Swells 8-25 cm across: a sum of waves whose wave vectors are whole numbers per repeat
-        // (2-6 cycles), so it tiles; random directions and phases, no lattice to show.
-        var waves: [(k: SIMD2<Float>, phase: Float, amp: Float)] = []
-        while waves.count < 14 {
-            let k = SIMD2(Float(rng.int(13) - 6), Float(rng.int(13) - 6))
-            let len = simd_length(k)
-            guard len >= 2, len <= 6.5 else { continue }
-            waves.append((k, rng.range(0, 2 * .pi), 1 / len))
-        }
-        let norm = 1 / sqrt(waves.reduce(0) { $0 + $1.amp * $1.amp * 0.5 })
-        var h = [Float](repeating: 0, count: n * n), b = h
-        h.withUnsafeMutableBufferPointer { buf in
-            b.withUnsafeMutableBufferPointer { bb in
-                let base = buf.baseAddress!, bbase = bb.baseAddress!
-                DispatchQueue.concurrentPerform(iterations: n) { y in
-                    let v = (Float(y) + 0.5) / Float(n)
-                    for x in 0..<n {
-                        let u = (Float(x) + 0.5) / Float(n)
-                        let calm = Noise.tileableFBM(u * 5 + 0.7, v * 5, period: 5, octaves: 3, seed: 24)
-                        let k: Float = 0.75 + 0.25 * CrinkleField.smooth((calm - 0.38) / 0.24)
-                        // The facets are not flat: a soft undulation over them (~1.5 cm, a few degrees).
-                        let warp = 0.0005 * (Noise.tileableFBM(u * 32 + 0.3, v * 32, period: 32, octaves: 3, seed: 25) - 0.5)
-                        base[y * n + x] = k * (fine.height(SIMD2(u, v)) + mid.height(SIMD2(u, v))) + warp
-                        var s: Float = 0
-                        for w in waves { s += w.amp * sin(2 * .pi * (w.k.x * u + w.k.y * v) + w.phase) }
-                        bbase[y * n + x] = foilBuckle * norm * s
-                    }
-                }
-            }
-        }
-        // Creases rounded over a millimetre or so: dead-straight creases between flat facets read,
-        // close up, as glass shards rather than film.
-        return (b, boxBlur(h, n: n, radius: max(1, n / 512), passes: 2))
-    }
-
-    /// RMS height of the foil's swells (texture units, 1 = 0.5 m: ~0.5 mm): RMS slope ~0.0125.
-    static let foilBuckle: Float = 0.001
-
-    /// Crease slopes of the foil's normal map: the 3-12 mm crinkles and the 0.7-3.5 cm facets
-    /// (2-6° tilts; 5-15° scrambled the reflections of a film in shade).
-    static let foilSlopes = (fine: Float(0.04)...Float(0.1), mid: Float(0.02)...Float(0.06))
-
-    /// Roughness of the film where its crinkle is resolved: 0.05-0.11, a near mirror, varying over a few
-    /// centimetres, so some facets are sharper mirrors than others. (Broad patches of gloss made
-    /// broad patches of crisp and blurred reflection: blotches again.)
+    /// Roughness of the film where its relief is resolved: 0.22-0.28, varying over a few
+    /// centimetres. Half a century of ultraviolet has dulled the Kapton: a sheen that shows the
+    /// wrinkles as soft elongated highlights rather than a mirror of the ground and the sky (at
+    /// 0.15-0.33 over sharp facets each facet in shade still mirrored one or the other; at 0.3 the
+    /// sunlit panels read as satin cloth). (Broad patches of gloss made
+    /// broad patches of crisp and blurred reflection: blotches.)
     static func foilGloss(_ u: Float, _ v: Float) -> Float {
         let n = Noise.tileableFBM(u * 16, v * 16, period: 16, octaves: 3, seed: 11)
-        return min(max(0.08 + 0.03 * (n - 0.5) * 2, 0.05), 0.11)
+        return min(max(0.25 + 0.03 * (n - 0.5) * 2, 0.22), 0.28)
     }
 
     /// Toksvig-filtered roughness: GGX α² of a texel grows by the spread of the unit normals it
@@ -178,13 +191,14 @@ enum LanderTextures {
     }
 
     /// The foil's normal map and its ORM (r = occlusion, g = roughness on a material roughness
-    /// of 1, b = metallic), both `size` square so their mips line up. The normal map's mips are
+    /// of 1, b = metallic), both `size` square (2048 over a metre: ~0.5 mm a texel, for the close
+    /// views) so their mips line up. The normal map's mips are
     /// the hardware's box filter (the mean of the normals, as `toksvig` assumes); the ORM's are
     /// built here, each level's roughness Toksvig-filtered from the normals it covers. Under the
     /// night work lamps the unfiltered crinkle sparkled: at 10-20 m one pixel covers a few
     /// centimetres of film, and with the mean normal and the old sharp 0.1-0.25 roughness every
     /// pixel whose few crinkles faced the lamp lit up on its own.
-    static func foilMaps(size n: Int = 1024) -> (normal: TextureAsset, orm: TextureAsset) {
+    static func foilMaps(size n: Int = 2048) -> (normal: TextureAsset, orm: TextureAsset) {
         let slope = foilSlopeField(n: n)
         var normals = [SIMD3<Float>](repeating: SIMD3(0, 0, 1), count: n * n)
         var npx = [UInt8](repeating: 255, count: n * n * 4)
@@ -447,12 +461,12 @@ enum LanderTextures {
     }
 
     /// The quilted black blanket's albedo, normal and ORM maps over one tile (`quiltGeometry`):
-    /// stitch lines along the diamonds between the tie-downs, light-grey thread in 5 mm stitches
-    /// sunk in a soft groove; at every tie-down a grey button 12 mm across in a dimple the
-    /// blanket puckers into, 6-9 short creases radiating from it; between them the black film
-    /// (a touch warm), faintly crinkled, a semi-gloss sheen. At the hero views' 4-9 mm a pixel
-    /// the stitching reads as lines and the buttons as points, a manufactured blanket; at night
-    /// they stay small against the cushions (`Pillows`), which carry the shading.
+    /// fine stitch lines along the diamonds between the tie-downs, grey thread in 5 mm stitches
+    /// sunk in a shallow groove, the faintest dip where two lines cross; between them the black
+    /// film (a touch warm), faintly crinkled, a semi-gloss sheen. At the hero views' 4-9 mm a
+    /// pixel the stitching reads as thin lines on a flat stitched thermal blanket. (A grey button
+    /// at every tie-down in a puckered dimple, over 3-5 cm cushions, read as tufted sofa
+    /// upholstery.)
     static func quiltMaps(size n: Int = 1024) -> (albedo: TextureAsset, normal: TextureAsset, orm: TextureAsset) {
         let (P, S) = quiltLattice
         var rng = ContentRNG(seed: 0x9017)
@@ -477,37 +491,25 @@ enum LanderTextures {
                             let pk = puckers[g.tieID]
                             // Height (m): crinkle, the groove and its thread, the pucker, the button.
                             var height = 0.5 * crinkle.height(SIMD2(s, t)) * P
-                            let groove = exp(-(g.stitch / 0.005) * (g.stitch / 0.005))
-                            height -= 0.0012 * groove
+                            let groove = exp(-(g.stitch / 0.004) * (g.stitch / 0.004))
+                            height -= 0.0007 * groove
                             let dashPhase = (g.along / 0.0065).truncatingRemainder(dividingBy: 1)
                             let dash = CrinkleField.smooth((0.62 - abs(dashPhase - 0.4) * 1.6) / 0.12)
                             let thread = CrinkleField.smooth((0.0008 - g.stitch) / texel + 0.5) * dash
                             height += 0.00035 * thread * (1 - g.stitch / 0.0009)
                             let rr = g.tie
-                            let fade = 1 - CrinkleField.smooth((rr - 0.008) / 0.038)
-                            let creases = pow(0.5 + 0.5 * cos(Float(pk.count) * g.angle + pk.phase + 0.6 * sin(3 * g.angle)), 3)
-                            let pucker = rr > 0.006 ? fade * creases * pk.depth : 0
-                            height -= 0.0009 * pucker + 0.0016 * exp(-(rr / 0.014) * (rr / 0.014))
-                            let button = CrinkleField.smooth((0.006 - rr) / texel + 0.5)
-                            height += button * (0.0022 + 0.0008 * max(0, 1 - (rr / 0.006) * (rr / 0.006)))
+                            height -= 0.0004 * exp(-(rr / 0.012) * (rr / 0.012)) * pk.depth
                             hp[y * n + x] = height
 
-                            // Albedo (linear): film, darker down the groove and the pucker creases;
-                            // light thread; the button grey with a darker rim and a dark hole.
+                            // Albedo (linear): film, a little darker down the groove; grey thread.
                             let tone = 1 + 0.08 * (Noise.tileableFBM(s * 6, t * 6, period: 6, octaves: 3, seed: 91) - 0.5) * 2
-                            var c = film * tone * (1 - 0.35 * groove) * (1 - 0.2 * pucker)
-                            c = c * (1 - thread) + SIMD3(0.1, 0.1, 0.095) * thread
-                            let rim = CrinkleField.smooth((rr - 0.0045) / texel)
-                            let hole = CrinkleField.smooth((0.0016 - rr) / texel + 0.5)
-                            var bc = SIMD3<Float>(repeating: 0.22) * (1 - 0.5 * rim)
-                            bc = bc * (1 - hole) + SIMD3(repeating: 0.03) * hole
-                            c = c * (1 - button) + bc * button
+                            var c = film * tone * (1 - 0.25 * groove)
+                            c = c * (1 - thread) + SIMD3(0.085, 0.085, 0.08) * thread
                             let i = (y * n + x) * 4
                             for k in 0..<3 { ap[i + k] = UInt8(ColorMath.linearToSrgb(min(max(c[k], 0), 1)) * 255 + 0.5) }
                             // ORM: occlusion, roughness, metallic.
-                            var o = SIMD3<Float>(1 - 0.15 * groove - 0.1 * pucker, 0.8, 0.85)
+                            var o = SIMD3<Float>(1 - 0.1 * groove, 0.8, 0.85)
                             o = o * (1 - thread) + SIMD3(0.9, 0.95, 0) * thread
-                            o = o * (1 - button) + SIMD3(1, 0.45, 0.6) * button
                             op[y * n + x] = o
                         }
                     }

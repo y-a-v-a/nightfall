@@ -442,6 +442,7 @@ enum LanderBody {
         kit.skin(.black, faceL0, faceL1, tipL0, tipL1, inside: inside, style: s)
         kit.skin(.black, faceU0, faceL0, tipU0, tipL0, inside: inside, style: s)
         kit.skin(.black, faceU1, faceL1, tipU1, tipL1, inside: inside, style: s)
-        kit.bundle(.black, centre: top + r * 0.02 + SIMD3(0, 0.02, 0), radii: SIMD3(0.12, 0.12, 0.13), axis: simd_normalize(r + SIMD3(0, 0.3, 0)))
+        kit.bundle(.black, centre: top + r * 0.02 + SIMD3(0, 0.02, 0), radii: SIMD3(0.12, 0.12, 0.13), axis: simd_normalize(r + SIMD3(0, 0.3, 0)),
+                   cell: 0.006)
     }
 }

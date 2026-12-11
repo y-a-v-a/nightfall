@@ -117,8 +117,14 @@ struct LanderKit {
     /// Broad creases are capped at `filmCreaseWidth`: in shadow a panel mirrors the black sky
     /// above and the bright ground below, so a 20 cm fold tilted a few degrees showed as a
     /// 20 cm dark or light blotch; the film's tone should break up at the crinkle's scale.
-    static let filmRelief: Float = 0.07
+    /// (0.07 with lumps of 8 mm: in shade the 10-30 cm tilts they left read as blotches beside
+    /// the normal map's long wrinkles.)
+    static let filmRelief: Float = 0.045
     static let filmCreaseWidth: Float = 0.1
+    /// How much of a style's low lumps a film sheet keeps.
+    static let filmLumps: Float = 0.4
+    /// How far each film panel's wrinkles turn from running up and down it (radians, either way).
+    static let filmTwist: Float = 0.3
     /// Per-vertex brightness variation of a film sheet (± fraction): one film colour per sheet.
     static let filmVertexTint: Float = 0.015
 
@@ -135,6 +141,9 @@ struct LanderKit {
             let w = min(style.width.upperBound, filmCreaseWidth)
             s.width = min(style.width.lowerBound, w)...w
             s.facetTint = min(style.facetTint, filmVertexTint)
+            s.lumps = style.lumps * filmLumps
+            s.uvScale = 1 / LanderTextures.foilRepeat
+            s.uvTwist = filmTwist
         }
         return s
     }
@@ -218,7 +227,10 @@ struct LanderKit {
     /// Irregular and angular-soft (`BlanketBundle`): a rounded box pressed flat on a few sides, a few
     /// fold lines across it, a loose tape belt round its girth and a strip over it. (Radial pleats
     /// round an ellipsoid read as gourds and pumpkins.)
-    mutating func bundle(_ c: Cover, centre: SIMD3<Float>, radii r: SIMD3<Float>, axis: SIMD3<Float> = SIMD3(0, 1, 0)) {
+    /// `cell`: the mesh's spacing (m); finer where a bundle stands against the sky close to a
+    /// camera (the outriggers' under the earthrise), where 1.6 cm showed as a faceted outline.
+    mutating func bundle(_ c: Cover, centre: SIMD3<Float>, radii r: SIMD3<Float>, axis: SIMD3<Float> = SIMD3(0, 1, 0),
+                         cell: Float = 0.016) {
         // Seeded from the place, not the kit's stream: the rest of the stage keeps its sheets.
         let seed = UInt64(truncatingIfNeeded: Int(abs(centre.x * 1009 + centre.y * 7919 + centre.z * 104_729)))
         let b = BlanketBundle(centre: centre, radii: r, axis: axis, seed: seed)
@@ -232,7 +244,7 @@ struct LanderKit {
         s.pin = 0.001
         s.standoff = 0
         s.hem = 0
-        s.cell = 0.016
+        s.cell = cell
         s.facetTint = 0.02
         sheet(c, size: b.size, style: s, pinned: [], wrapU: true, base: b.surface(out: 0))
         // The tapes: a belt round the girth and a strip over the top, lying on the blanket. (On
@@ -244,7 +256,7 @@ struct LanderKit {
         ts.slope = 0.001...0.002
         ts.billow = 0.002
         ts.lumps = 0.0015
-        ts.cell = 0.016
+        ts.cell = max(cell, 0.008)
         let belt = b.size.y * b.belt
         let beltBase = b.surface(out: 0.003)
         sheet(.tape, size: SIMD2(b.size.x, b.tapeWidth), style: ts, pinned: [], wrapU: true,
