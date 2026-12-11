@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreText
 import DemoKit
 import Foundation
+import Metal
 import Nightfall
 import simd
 
@@ -15,37 +16,135 @@ enum LanderTextures {
 
     // MARK: Foil (aluminised Kapton and Mylar), one repeat = 0.5 m
 
-    /// Crinkles the geometry cannot carry, from 1 to 8 cm (log-distributed: many small, a few
-    /// large) with a sparse, gentle scatter of millimetre creases. In slow patches the film
-    /// lies smoother, so a panel has broad mirror-like facets beside crinkled clusters instead
-    /// of one even glitter: dense high-slope millimetre creases each caught the sun on their
-    /// own and sparkled uniformly at 15 m. Tileable.
-    static func foilNormal(size: Int = 1024) -> TextureAsset {
+    /// The foil's crinkle over one repeat (n × n texels, texture units, wrapping): the facets of
+    /// hand-crinkled film between sharp creases, 0.7-3.5 cm (log-distributed: many small, a few
+    /// large), over a denser scatter of 3-12 mm crinkles, a little calmer in slow patches. The
+    /// sheets' geometry keeps only their gentle buckles (`LanderKit.filmRelief`): this carries the
+    /// crinkle, filtered (`foilMaps`) where it gets smaller than a pixel. Even over the sheet: in
+    /// shadow a panel mirrors the black sky above and the bright ground below, and 6-8 cm facets
+    /// and smooth patches (the earlier map) averaged, a few metres off, into 10-20 cm tilted
+    /// patches that showed as dark and bright blotches, camouflage rather than film.
+    static func foilHeight(n: Int) -> [Float] {
         var rng = ContentRNG(seed: 0xF011)
-        // One repeat = 0.5 m, so 0.01 = 5 mm.
-        let fine = CrinkleField(size: SIMD2(1, 1), density: 220, width: 0.006...0.025, length: 0.02...0.09,
-                                slope: 0.02...0.06, rng: &rng, period: SIMD2(1, 1))
-        let mid = CrinkleField(size: SIMD2(1, 1), density: 110, width: 0.02...0.16, length: 0.06...0.5,
-                               slope: 0.04...0.13, rng: &rng, period: SIMD2(1, 1), sizeSkew: 1.5)
-        return TextureGen.normalMap(name: "lander.foil.normal", width: size, texelSize: 1 / Float(size), strength: 1) { u, v in
-            let calm = Noise.tileableFBM(u * 5 + 0.7, v * 5, period: 5, octaves: 3, seed: 24)
-            let k: Float = 0.25 + 0.75 * CrinkleField.smooth((calm - 0.38) / 0.24)
-            return k * (fine.height(SIMD2(u, v)) + mid.height(SIMD2(u, v)))
+        // One repeat = 0.5 m, so 0.01 = 5 mm. Slopes are true slopes (height and width in texture units).
+        let fine = CrinkleField(size: SIMD2(1, 1), density: 420, width: 0.006...0.025, length: 0.02...0.09,
+                                slope: foilSlopes.fine, rng: &rng, period: SIMD2(1, 1))
+        let mid = CrinkleField(size: SIMD2(1, 1), density: 330, width: 0.015...0.07, length: 0.05...0.25,
+                               slope: foilSlopes.mid, rng: &rng, period: SIMD2(1, 1), sizeSkew: 1.2)
+        var h = [Float](repeating: 0, count: n * n)
+        h.withUnsafeMutableBufferPointer { buf in
+            let base = buf.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: n) { y in
+                let v = (Float(y) + 0.5) / Float(n)
+                for x in 0..<n {
+                    let u = (Float(x) + 0.5) / Float(n)
+                    let calm = Noise.tileableFBM(u * 5 + 0.7, v * 5, period: 5, octaves: 3, seed: 24)
+                    let k: Float = 0.75 + 0.25 * CrinkleField.smooth((calm - 0.38) / 0.24)
+                    base[y * n + x] = k * (fine.height(SIMD2(u, v)) + mid.height(SIMD2(u, v)))
+                }
+            }
         }
+        return h
     }
 
-    /// r = occlusion, g = roughness multiplier (material roughness 0.25: 0.1–0.25), b = metallic.
-    /// Gloss varies in patches a few centimetres to a decimetre across, so some facets are
-    /// sharp mirrors and others throw a softer, broader highlight.
-    static func foilORM(size: Int = 256) -> TextureAsset {
-        TextureGen.orm(name: "lander.foil.orm", width: size) { u, v in
-            let n = Noise.tileableFBM(u * 9, v * 9, period: 9, octaves: 3, seed: 11)
-            let big = Noise.tileableFBM(u * 3 + 0.2, v * 3, period: 3, octaves: 2, seed: 12)
-            let speck = Noise.tileable(u * 120, v * 120, period: 120, seed: 13)
-            var g = 0.35 + 0.45 * n + 0.35 * (big - 0.5)
-            if speck > 0.92 { g += 0.15 }
-            return SIMD3(1, min(max(g, 0.4), 1), 1)
+    /// Crease slopes of the foil's normal map: the 3-12 mm crinkles and the 0.7-3.5 cm facets
+    /// (5-15° tilts). Kept below the geometry's old 0.3-0.85: steep creases are what sparkle.
+    static let foilSlopes = (fine: Float(0.04)...Float(0.1), mid: Float(0.08)...Float(0.26))
+
+    /// Roughness of the film where its crinkle is resolved: 0.19-0.29, varying over a few
+    /// centimetres, so some facets are sharper mirrors than others. (Broad patches of gloss made
+    /// broad patches of crisp and blurred reflection: blotches again.)
+    static func foilGloss(_ u: Float, _ v: Float) -> Float {
+        let n = Noise.tileableFBM(u * 16, v * 16, period: 16, octaves: 3, seed: 11)
+        return min(max(0.24 + 0.07 * (n - 0.5) * 2, 0.19), 0.29)
+    }
+
+    /// Toksvig-filtered roughness: GGX α² of a texel grows by the spread of the unit normals it
+    /// averages (a von Mises-Fisher fit to their mean length |n̄|: κ = (3|n̄| - |n̄|³)/(1 - |n̄|²),
+    /// slope variance 1/κ per axis, α² += 2/κ), so crinkles smaller than a pixel widen the
+    /// highlight instead of sparkling. Returns the (perceptual) roughness.
+    static func toksvig(meanNormalLength len: Float, alpha2: Float) -> Float {
+        let l = min(max(len, 1e-3), 1)
+        guard l < 0.99999 else { return sqrt(sqrt(alpha2)) }
+        let kappa = (3 * l - l * l * l) / (1 - l * l)
+        return sqrt(sqrt(alpha2 + 2 / kappa))
+    }
+
+    /// The foil's normal map and its ORM (r = occlusion, g = roughness on a material roughness
+    /// of 1, b = metallic), both `size` square so their mips line up. The normal map's mips are
+    /// the hardware's box filter (the mean of the normals, as `toksvig` assumes); the ORM's are
+    /// built here, each level's roughness Toksvig-filtered from the normals it covers. Under the
+    /// night work lamps the unfiltered crinkle sparkled: at 10-20 m one pixel covers a few
+    /// centimetres of film, and with the mean normal and the old sharp 0.1-0.25 roughness every
+    /// pixel whose few crinkles faced the lamp lit up on its own.
+    static func foilMaps(size n: Int = 1024) -> (normal: TextureAsset, orm: TextureAsset) {
+        let h = foilHeight(n: n)
+        var normals = [SIMD3<Float>](repeating: SIMD3(0, 0, 1), count: n * n)
+        var npx = [UInt8](repeating: 255, count: n * n * 4)
+        let texel = 1 / Float(n)
+        for y in 0..<n {
+            for x in 0..<n {
+                // Same conventions as TextureGen.normalMap (+v is +row).
+                let xl = h[y * n + (x + n - 1) % n], xr = h[y * n + (x + 1) % n]
+                let yd = h[((y + n - 1) % n) * n + x], yu = h[((y + 1) % n) * n + x]
+                let nn = simd_normalize(SIMD3<Float>(-(xr - xl) / (2 * texel), -(yu - yd) / (2 * texel), 1))
+                normals[y * n + x] = nn
+                let i = (y * n + x) * 4
+                npx[i] = UInt8((nn.x * 0.5 + 0.5) * 255 + 0.5)
+                npx[i + 1] = UInt8((nn.y * 0.5 + 0.5) * 255 + 0.5)
+                npx[i + 2] = UInt8((nn.z * 0.5 + 0.5) * 255 + 0.5)
+            }
         }
+        let normal = TextureAsset(name: "lander.foil.normal", width: n, height: n, format: .rgba8Unorm, pixels: npx)
+
+        // Level 0: the resolved roughness. Then 2 × 2 sums of normals and α² down to 1 × 1.
+        var sumN = normals
+        var sumA2 = [Float](repeating: 0, count: n * n)
+        for y in 0..<n {
+            for x in 0..<n {
+                let r = foilGloss((Float(x) + 0.5) / Float(n), (Float(y) + 0.5) / Float(n))
+                sumA2[y * n + x] = r * r * r * r
+            }
+        }
+        var levels: [[UInt8]] = []
+        var w = n, count: Float = 1
+        while true {
+            var px = [UInt8](repeating: 255, count: w * w * 4)
+            for i in 0..<(w * w) {
+                let len = simd_length(sumN[i]) / count
+                let r = toksvig(meanNormalLength: len, alpha2: sumA2[i] / count)
+                px[i * 4 + 1] = UInt8(min(max(r, 0), 1) * 255 + 0.5)
+            }
+            levels.append(px)
+            guard w > 1 else { break }
+            let w2 = w / 2
+            var nN = [SIMD3<Float>](repeating: .zero, count: w2 * w2), nA = [Float](repeating: 0, count: w2 * w2)
+            for y in 0..<w2 {
+                for x in 0..<w2 {
+                    let a = 2 * y * w + 2 * x, b = a + w
+                    nN[y * w2 + x] = sumN[a] + sumN[a + 1] + sumN[b] + sumN[b + 1]
+                    nA[y * w2 + x] = sumA2[a] + sumA2[a + 1] + sumA2[b] + sumA2[b + 1]
+                }
+            }
+            sumN = nN; sumA2 = nA; w = w2; count *= 4
+        }
+        let orm: TextureAsset
+        if let device = MTLCreateSystemDefaultDevice() {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: n, height: n, mipmapped: true)
+            d.usage = [.shaderRead]
+            d.storageMode = .shared
+            let t = device.makeTexture(descriptor: d)!
+            t.label = "lander.foil.orm"
+            for (k, px) in levels.enumerated() where k < t.mipmapLevelCount {
+                let lw = max(1, n >> k)
+                px.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, lw, lw), mipmapLevel: k, withBytes: $0.baseAddress!,
+                                               bytesPerRow: lw * 4) }
+            }
+            orm = TextureAsset(name: "lander.foil.orm", texture: t)
+        } else {
+            orm = TextureAsset(name: "lander.foil.orm", width: n, height: n, format: .rgba8Unorm, pixels: levels[0])
+        }
+        return (normal, orm)
     }
 
     /// Base-colour multiplier for every foil: nearly uniform, a faint film unevenness and the

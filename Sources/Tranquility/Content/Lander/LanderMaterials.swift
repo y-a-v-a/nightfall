@@ -5,9 +5,9 @@ import simd
 
 /// Materials of the descent stage (reference 4.6). Foils are rough-ish metals:
 /// the base colour is the reflectance of the aluminium seen through the film,
-/// roughness 0.15–0.4 from a texture, so the crinkled facets throw broken glints
-/// of the sun and mirror the grey ground and the black sky. Per-panel colour
-/// variation rides on vertex colours (multiplied with the base colour), so each
+/// roughness 0.17–0.29 from a texture, so the crinkled facets of the normal map throw
+/// broken glints of the sun and mirror the grey ground and the black sky. Per-sheet
+/// colour variation rides on vertex colours (multiplied with the base colour), so each
 /// family stays one draw.
 struct LanderMaterials {
     let amber: MaterialID       // copper/amber Kapton over aluminium: the main body
@@ -49,11 +49,14 @@ struct LanderMaterials {
     }
 
     init(scene: Scene) {
-        let foilNormal = scene.add(LanderTextures.foilNormal())
-        let foilORM = scene.add(LanderTextures.foilORM())
+        let foilMaps = LanderTextures.foilMaps()
+        let foilNormal = scene.add(foilMaps.normal)
+        let foilORM = scene.add(foilMaps.orm)
         let foilAlbedo = scene.add(LanderTextures.foilAlbedo())
 
-        func foil(_ name: String, _ color: SIMD3<Float>, roughness: Float = 0.25) -> MaterialID {
+        // The roughness is in the ORM texture (0.19-0.29 where the crinkle is resolved, wider in
+        // its distant mips: `LanderTextures.foilMaps`), so the material's is a scale.
+        func foil(_ name: String, _ color: SIMD3<Float>, roughness: Float = 1) -> MaterialID {
             var m = Material(name: name, baseColor: color, metallic: 1, roughness: roughness)
             m.baseColorTexture = foilAlbedo
             m.normalTexture = foilNormal
@@ -61,9 +64,9 @@ struct LanderMaterials {
             m.normalScale = 1
             return scene.add(m)
         }
-        amber = foil("lander.foil.amber", SIMD3(0.62, 0.30, 0.10))
-        gold = foil("lander.foil.gold", SIMD3(0.80, 0.58, 0.20))
-        silver = foil("lander.foil.silver", SIMD3(0.86, 0.86, 0.88), roughness: 0.3)
+        amber = foil("lander.foil.amber", SIMD3(0.62, 0.30, 0.10), roughness: 0.92)
+        gold = foil("lander.foil.gold", SIMD3(0.80, 0.58, 0.20), roughness: 0.92)
+        silver = foil("lander.foil.silver", SIMD3(0.86, 0.86, 0.88))
 
         // Black film (black Kapton, Z306-type paint on Inconel): solar absorptance ~0.94. A
         // sun-facing panel under the 14° sun catches ~3-4× the ground's irradiance, so the film

@@ -89,12 +89,7 @@ struct LanderKit {
     mutating func sheet(_ c: Cover, size: SIMD2<Float>, style: Blanket.Style, pinned: Blanket.Edges = .all, wrapU: Bool = false,
                         base: @escaping Blanket.Base, extra: ((Float, Float) -> Float)? = nil, tint: SIMD3<Float>? = nil,
                         tintAt: ((SIMD3<Float>) -> SIMD3<Float>)? = nil) -> MeshGeometry {
-        var s = style
-        if c == .black {
-            if style.uvScale == Blanket.Style.foil.uvScale { s.uvScale = 1 }
-            // Thick blanket: soft folds, never flat facets (they showed as wedges in the sheen).
-            s.smooth = true
-        }
+        let s = Self.filmStyle(c, style)
         let t = tint ?? self.tint(c)
         let g = Blanket.sheet(size: size, style: s, rng: &rng, pinned: pinned, wrapU: wrapU, tint: t, base: base, extra: extra,
                               tintAt: tintAt)
@@ -105,27 +100,55 @@ struct LanderKit {
         return g
     }
 
+    /// How much of a style's crease relief the geometry of a metallised film keeps: the crinkle
+    /// is in the foil's normal map (`LanderTextures.foilMaps`); the mesh carries the sheet's
+    /// gentle buckles and billows. At full relief (crease slopes up to 0.85) the flat-shaded
+    /// facets read as crumpled paper and faceted camouflage, and each threw its own glint.
+    /// Broad creases are capped at `filmCreaseWidth`: in shadow a panel mirrors the black sky
+    /// above and the bright ground below, so a 20 cm fold tilted a few degrees showed as a
+    /// 20 cm dark or light blotch; the film's tone should break up at the crinkle's scale.
+    static let filmRelief: Float = 0.15
+    static let filmCreaseWidth: Float = 0.1
+    /// Per-vertex brightness variation of a film sheet (± fraction): one film colour per sheet.
+    static let filmVertexTint: Float = 0.015
+
+    /// Every covering is smooth-shaded. The thick black blanket bends in soft folds (flat facets
+    /// showed as wedges in its sheen); the films keep `filmRelief` of their crease relief and a
+    /// near-uniform colour, so a sheet reads as one sheet of crinkled film, not as a patchwork.
+    static func filmStyle(_ c: Cover, _ style: Blanket.Style) -> Blanket.Style {
+        var s = style
+        s.smooth = true
+        if c == .black {
+            if style.uvScale == Blanket.Style.foil.uvScale { s.uvScale = 1 }
+        } else {
+            s.slope = (style.slope.lowerBound * filmRelief)...(style.slope.upperBound * filmRelief)
+            let w = min(style.width.upperBound, filmCreaseWidth)
+            s.width = min(style.width.lowerBound, w)...w
+            s.facetTint = min(style.facetTint, filmVertexTint)
+        }
+        return s
+    }
+
     /// Splits a sheet's facets into clean film and facets coated with regolith. Dust settles on
-    /// the facets that face up most squarely, so it gathers on the flats between creases and
-    /// follows the crinkle pattern: often on the deck and the pad tops, now and then on the tops
-    /// of struts and ledges, never on the sides. A slow noise lets it drift in patches.
+    /// the facets that face up most squarely, so it gathers on the flats between creases: on the
+    /// top deck, where the ascent engine's blast threw it. Nowhere else: on the pad tops a
+    /// per-facet split of gold film and grey soil read as camouflage blotches. A slow noise lets
+    /// it drift in patches. A sheet with no dust keeps its shared (smooth) vertices.
     static func settleDust(_ g: MeshGeometry, bias: Float = 0) -> (clean: MeshGeometry, dusty: MeshGeometry) {
+        let deck = LanderLayout.upperDeck - 0.25
+        guard g.vertices.contains(where: { $0.position.y > deck }) else { return (g, MeshGeometry()) }
         var clean = MeshGeometry(), dusty = MeshGeometry()
         clean.vertices.reserveCapacity(g.vertices.count)
         clean.indices.reserveCapacity(g.indices.count)
-        let deck = LanderLayout.upperDeck - 0.25
         for t in stride(from: 0, to: g.indices.count - 2, by: 3) {
             let vs = (0..<3).map { g.vertices[Int(g.indices[t + $0])] }
             let n = simd_normalize(simd_cross(vs[1].position - vs[0].position, vs[2].position - vs[0].position))
             let up = simd_dot(n, vs[0].normal) < 0 ? -n.y : n.y
             var isDusty = false
-            if up > 0.75 {
-                let p = (vs[0].position + vs[1].position + vs[2].position) / 3
-                let r = simd_length(SIMD2(p.x, p.z))
-                var threshold: Float = 0.985
-                if p.y > deck { threshold = 0.94 }
-                else if p.y < 0.45 && r > 3.6 { threshold = 0.975 }
-                threshold += bias
+            let p = (vs[0].position + vs[1].position + vs[2].position) / 3
+            if up > 0.75 && p.y > deck {
+                // The films' gentler relief (`filmRelief`) left most deck facets near level.
+                let threshold: Float = 0.985 + bias
                 let drift = 0.08 * Noise.fbm(p.x * 4, p.z * 4 + p.y * 2, octaves: 2, seed: 979)
                 isDusty = up + drift > threshold
             }
@@ -167,14 +190,13 @@ struct LanderKit {
     mutating func wrap(_ c: Cover, from a: SIMD3<Float>, to b: SIMD3<Float>, radius: Float, style: Blanket.Style = .wrap,
                        bulge: Float = 0.006, tint: SIMD3<Float>? = nil) {
         let t = tint ?? self.tint(c)
-        var s = style
+        var s = Self.filmStyle(c, style)
         if c == .black {
             s.uvScale = 1
             // Thick blanket round a tube: soft bulges, not the foil's sharp creases (on the
             // semi-gloss film those glittered like a string of beads).
             s.slope = (s.slope.lowerBound * 0.4)...(s.slope.upperBound * 0.4)
             s.density *= 0.5
-            s.smooth = true
         }
         let g = Blanket.wrap(from: a, to: b, radius: radius, style: s, tint: t, rng: &rng, bulge: bulge)
         add(g, material(c))
