@@ -660,7 +660,7 @@ enum JettisonBuilder {
             let drift = Noise.perlin(q.x * 7, q.z * 7, seed: seed &+ 9) + 0.5 * Noise.perlin(q.x * 31, q.z * 31, seed: seed &+ 10)
             var d: Float = 0.66 + 0.3 * drift
             if v.normal.y < 0.5 { d = max(d, 0.85) }     // edges and the underside
-            else { heavy[i] = d + 0.3 }
+            else { heavy[i] = d + 0.45 }                 // the upper face: a deposit all along (gaps read as white dashes up-sun)
             d = min(max(d, 0.15), 0.9)
             strap.vertices[i].color = ColorMath.packRGBA8(SIMD4(simd_mix(clean, target, SIMD3(repeating: d)), 1))
         }
