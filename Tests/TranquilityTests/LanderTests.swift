@@ -112,6 +112,46 @@ final class LanderTests: XCTestCase {
         XCTAssertLessThan(lowest, 0.7)
     }
 
+    // MARK: Black blankets
+
+    /// The black film's folds are in its tone (they hold under any light) and its relief is shallow
+    /// (no blotches under a raking lamp): dark valleys, paler ridges, mostly across the panel; the
+    /// film stays black and a touch warm.
+    func testBlackBlanketFoldsInTheTone() throws {
+        let (scene, _) = build()
+        let m = try XCTUnwrap(scene.materials.first { $0.name == "lander.blanket.black" })
+        XCTAssertNotNil(m.baseColorTexture)
+        XCTAssertLessThanOrEqual(m.normalScale, 0.3)
+        let mean = m.baseColor * LanderTextures.blackAlbedoMean
+        XCTAssertLessThan(mean.max(), 0.035, "black beside the soil")
+        XCTAssertGreaterThan(mean.min(), 0.01)
+        XCTAssertGreaterThan(mean.x, mean.z, "neutral to warm, not slate blue")
+
+        let tone = LanderTextures.blackTone
+        let top = try XCTUnwrap(tone.logk.max())
+        let k = tone.logk.map { exp($0 - top) }
+        let mu = k.reduce(0, +) / Float(k.count)
+        let sd = sqrt(k.reduce(0) { $0 + ($1 - mu) * ($1 - mu) } / Float(k.count))
+        XCTAssertEqual(mu, LanderTextures.blackAlbedoMean, accuracy: 1e-4)
+        XCTAssertGreaterThan(sd / mu, 0.3, "the folds show in the tone")
+        XCTAssertLessThan(sd / mu, 0.8)
+
+        // Along each fold's crease (its middle half), valleys darker than ridges.
+        let n = tone.n
+        var valley: Float = 0, ridge: Float = 0, nv: Float = 0, nr: Float = 0, across = 0
+        for f in LanderTextures.blackFolds.folds {
+            if abs(f.t.y) < sin(20 * Float.pi / 180) { across += 1 }
+            for s in stride(from: Float(-0.5), through: 0.5, by: 0.1) {
+                var p = f.c + f.t * f.halfLength * s
+                p -= SIMD2(floor(p.x), floor(p.y))
+                let l = tone.logk[min(n - 1, Int(p.y * Float(n))) * n + min(n - 1, Int(p.x * Float(n)))]
+                if f.amp < 0 { valley += l; nv += 1 } else { ridge += l; nr += 1 }
+            }
+        }
+        XCTAssertLessThan(valley / nv, ridge / nr - 0.8)
+        XCTAssertGreaterThan(Float(across), 0.6 * Float(LanderTextures.blackFolds.folds.count), "mostly across the panel")
+    }
+
     // MARK: Scene
 
     func testValidatesAndBudgets() throws {

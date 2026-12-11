@@ -266,30 +266,61 @@ final class SurfaceItemsTests: XCTestCase {
 
     // MARK: Fifty-seven years of dust
 
-    /// White cloth and paint are dull, and the dust on their upward faces is a grey-tan film, darker
-    /// and warmer than the sides; large flat faces get vertices for it first.
+    /// White cloth and paint on the 1969 items are dull and visibly dusty: the upward faces under
+    /// drifts and deposits (drawn as soil), the faces that looked at the ascent blast dirtier than
+    /// those turned away, a soil skirt at the ground fading upward, cleaner cloth between the
+    /// drifts; all well below the modern suits' fabric. Large flat faces get vertices for it first.
     func testWhiteThingsAreDustyAndDull() throws {
-        let fabric = try material("items.fabric"), paint = try material("items.paint")
-        var up = SIMD3<Float>.zero, side = SIMD3<Float>.zero
-        var nUp: Float = 0, nSide: Float = 0
+        let fabric = try material("items.fabric"), paint = try material("items.paint"), dust = try material("items.dust")
+        XCTAssertEqual(scene.materials[dust.index].shadingModel, .regolith)
+        // The weathering's idea of the cloth's albedo (ItemMaterials.weather) is its texture's mean.
+        let texID = try XCTUnwrap(scene.materials[fabric.index].baseColorTexture)
+        let tex = scene.textures[texID.index]
+        guard case let .pixels(px) = tex.source else { return XCTFail("fabric texture has no pixels") }
+        var sum: Float = 0
+        let count = tex.width * tex.height
+        for i in 0..<count { sum += ColorMath.srgbToLinear(Float(px[i * 4]) / 255) }
+        let fabricBase: Float = 0.86
+        XCTAssertEqual(sum / Float(count), fabricBase, accuracy: 0.03, "ItemMaterials.weather's fabric base")
+
+        var up = SIMD3<Float>.zero, side = SIMD3<Float>.zero, nUp: Float = 0, nSide: Float = 0
+        var toward: Float = 0, away: Float = 0, nToward: Float = 0, nAway: Float = 0
+        var low: Float = 0, high: Float = 0, nLow: Float = 0, nHigh: Float = 0
+        var deposits = 0, sideMax: Float = 0, lowestDeposit: Float = 1
         for p in pieces where p.name.hasPrefix("plss") || p.name.hasPrefix("bag") || p.name.hasPrefix("lrrr") {
-            for (m, g) in p.batch.parts where m == fabric || m == paint {
-                let base: Float = m == fabric ? 0.9 : 0.92      // the textures' means (ItemMaterials.weather)
-                for v in g.vertices where v.position.y - terrain.height(x: v.position.x, z: v.position.z) > 0.05 {
+            for (m, g) in p.batch.parts where m == fabric || m == paint || m == dust {
+                let base: SIMD3<Float> = m == dust ? ItemWeather.depositAlbedo : SIMD3(repeating: m == fabric ? fabricBase : 0.92)
+                if m == dust { deposits += g.indices.count / 3 }
+                for v in g.vertices {
+                    let h = v.position.y - terrain.height(x: v.position.x, z: v.position.z)
                     let c = ItemWeather.unpack(v.color)
                     let a = SIMD3(c.x, c.y, c.z) * base
-                    if v.normal.y > 0.85 { up += a; nUp += 1 } else if abs(v.normal.y) < 0.2 { side += a; nSide += 1 }
+                    if m == dust { lowestDeposit = min(lowestDeposit, v.normal.y) }
+                    if h > 0.05 && v.normal.y > 0.85 { up += a; nUp += 1 }
+                    guard m != dust, abs(v.normal.y) < 0.25 else { continue }
+                    if h > 0.05 { side += a; nSide += 1; sideMax = max(sideMax, a.y) }
+                    if h < 0.04 { low += a.y; nLow += 1 } else if h > 0.16 && h < 0.4 { high += a.y; nHigh += 1 }
+                    let out = SIMD2(v.position.x, v.position.z)
+                    let facing = -(v.normal.x * out.x + v.normal.z * out.y) / simd_length(out)
+                    if h > 0.05 && facing > 0.6 { toward += a.y; nToward += 1 } else if h > 0.05 && facing < -0.6 { away += a.y; nAway += 1 }
                 }
             }
         }
-        XCTAssertGreaterThan(nUp, 500)
-        XCTAssertGreaterThan(nSide, 500)
+        for n in [nUp, nSide, nToward, nAway, nLow, nHigh] { XCTAssertGreaterThan(n, 300) }
+        XCTAssertGreaterThan(deposits, 1000, "dust deposits drawn as soil")
+        XCTAssertGreaterThan(lowestDeposit, 0.6, "deposits lie on upward faces")
         up /= nUp; side /= nSide
-        // Clean Beta cloth is ~0.75: nothing old is near that; the upward faces are dust-filmed.
-        XCTAssertLessThan(side.max(), 0.45, "sides: dulled white under some dust")
-        XCTAssertLessThan(up.y, 0.85 * side.y, "upward faces darker with dust")
-        XCTAssertGreaterThan(up.y, 0.15, "a film, not soil")
-        XCTAssertGreaterThan(up.x / up.z, side.x / side.z * 1.05, "the dust is warmer than the cloth")
+        // Clean Beta cloth is ~0.75 and the visitors' new suit fabric ~0.7: nothing old is near that.
+        let visitors = Scene()
+        _ = VisitorMaterials(scene: visitors, config: TranquilityConfig(), lampNits: 1, panelNits: 1)
+        let suit = try XCTUnwrap(visitors.materials.first { $0.name == "visitor.fabric" }).baseColor.y
+        XCTAssertLessThan(side.max(), 0.3, "sides: dulled white under dust")
+        XCTAssertLessThan(side.max(), 0.45 * suit, "the old gear well below the suits")
+        XCTAssertGreaterThan(sideMax, 0.25, "cleaner cloth shows between the drifts")
+        XCTAssertLessThan(up.y, 0.92 * side.y, "upward faces darker with dust (and most of them soil)")
+        XCTAssertGreaterThan(up.y, 0.1, "dust, not shadow")
+        XCTAssertLessThan(toward / nToward, 0.92 * away / nAway, "the side the ascent blast hit is dirtier")
+        XCTAssertLessThan(low / nLow, 0.8 * high / nHigh, "a soil skirt at the ground, fading upward")
         // Refinement: a 0.6 m quad becomes vertices every few centimetres, crack-free (shared midpoints).
         var quad = MeshGeometry()
         for (x, z) in [(0, 0), (0.6, 0), (0.6, 0.6), (0, 0.6)] as [(Float, Float)] {

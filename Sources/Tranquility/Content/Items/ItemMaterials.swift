@@ -55,13 +55,18 @@ struct ItemMaterials {
     /// Chromel-R: woven stainless-steel cloth (the overshoe uppers), a dull metallic weave.
     let chromel: MaterialID
 
+    /// Dust lying in deposits on the upward faces of white cloth, paint and metal (and on the LEC):
+    /// the soil's photometry (`ShadingModel.regolith`) and a fine dust's albedo, so a deposit reads
+    /// as the ground does from every side. Vertex colour: a slight mottle.
+    let dust: MaterialID
+
     /// How each material takes dust (`ItemWeather`); materials missing here are left alone.
     let weather: [MaterialID: ItemWeather.Response]
 
     /// Dust tones (linear) for vertex colours. The white under the dust: Beta cloth and white paint,
-    /// near neutral; with the cloth texture and the weathering's `clean` 0.88 it comes to ~0.39
-    /// (clean Beta cloth is ~0.75). The grey-tan film of fine dust over it (`ItemWeather.filmAlbedo`)
-    /// is laid on per face.
+    /// near neutral; with the cloth texture and the weathering's `clean` 0.75 it comes to ~0.32
+    /// (clean Beta cloth is ~0.75, the visitors' new suits ~0.7). The film of fine dust over it
+    /// (`ItemWeather.filmAlbedo`) and its deposits are laid on per face.
     static let dustyWhite = SIMD3<Float>(0.49, 0.47, 0.44)
     static let dustyWhiteDeep = SIMD3<Float>(0.40, 0.375, 0.335)
     static let paleGrey = SIMD3<Float>(0.42, 0.41, 0.39)
@@ -164,21 +169,29 @@ struct ItemMaterials {
         m.normalScale = 1.4
         chromel = scene.add(m)
 
+        m = Material(name: "items.dust", baseColor: ItemWeather.depositAlbedo / 0.92, roughness: 1)
+        m.shadingModel = .regolith
+        m.baseColorTexture = dust
+        self.dust = scene.add(m)
+
         let d = ItemWeather.dustAlbedo
         typealias R = ItemWeather.Response
         let dullMetal = SIMD3<Float>(0.46, 0.45, 0.43)
         weather = [
             // White cloth and paint after 57 years: dulled all over (UV, thermal cycling, the dust
-            // ground into the weave), then the film of dust on top.
-            fabric: R(base: SIMD3(repeating: 0.9), dust: d, clean: 0.88, film: true),
-            webbing: R(base: SIMD3(repeating: 0.86), dust: d, clean: 0.88, film: true),
-            paint: R(base: SIMD3(repeating: 0.92), dust: d, clean: 0.88, film: true),
+            // ground into the weave), then the film of dust on top. Bases are the textures' means
+            // (the cloth's with its grime). Bare aluminium takes the film too (no refinement: rods
+            // and frames would gain tens of thousands of triangles), so the PLSS's OPS plate and
+            // the frames read dull rather than bright.
+            fabric: R(base: SIMD3(repeating: 0.86), dust: d, clean: 0.75, film: true),
+            webbing: R(base: SIMD3(repeating: 0.86), dust: d, clean: 0.75, film: true),
+            paint: R(base: SIMD3(repeating: 0.92), dust: d, clean: 0.75, film: true),
             panelBack: R(base: SIMD3(0.46, 0.45, 0.43) * 0.92, dust: d, film: true),
             cable: R(base: SIMD3(0.6, 0.59, 0.57) * 0.9, dust: d),
             rubber: R(base: SIMD3(repeating: 0.92), dust: d),
-            chromel: R(base: SIMD3(repeating: 0.6 * 0.9), dust: d, strength: 0.8),
+            chromel: R(base: SIMD3(repeating: 0.6 * 0.86), dust: d, strength: 0.8),
             black: R(base: SIMD3(0.1, 0.097, 0.094), dust: d, clean: 0.35, strength: 0.8),
-            aluminium: R(base: SIMD3(repeating: 0.8 * 0.92), dust: dullMetal, strength: 0.55),
+            aluminium: R(base: SIMD3(repeating: 0.8 * 0.92), dust: dullMetal, clean: 0.7, strength: 0.85, film: true, refine: false),
             brightMetal: R(base: SIMD3(0.88, 0.88, 0.89), dust: dullMetal, strength: 0.4),
             lrrrFace: R(base: SIMD3(0.62, 0.62, 0.61) * 0.92, dust: d * 2, strength: 0.45),
             goldAnodised: R(base: SIMD3(0.72, 0.58, 0.36), dust: dullMetal, strength: 0.5),
@@ -206,9 +219,17 @@ enum ItemTextures {
             let speck = Noise.tileable(u * 180, v * 180, period: 180, seed: 402)
             var k: Float = 0.9 + 0.08 * weave + 0.18 * (mottle - 0.5)
             if speck > 0.9 { k *= 0.86 }
+            // Grime worked into the weave (only the 1969 cloth uses this texture): smudges a few
+            // centimetres across, grit specks; it reads at a couple of metres, where the vertex
+            // drifts are too coarse.
+            let smudge = Noise.tileableFBM(u * 9 + 0.37, v * 9, period: 9, octaves: 4, seed: 403)
+            let grit = Noise.tileable(u * 70, v * 70, period: 70, seed: 404)
+            k *= 1 - 0.25 * smooth01((smudge - 0.45) / 0.25) - 0.175 * smooth01((grit - 0.7) / 0.15)
             return SIMD4(SIMD3(repeating: k), 1)
         }
     }
+
+    static func smooth01(_ x: Float) -> Float { let t = min(max(x, 0), 1); return t * t * (3 - 2 * t) }
 
     /// Weave in [0, 1]: over/under threads, 128 per texture repeat each way.
     static func weaveHeight(_ u: Float, _ v: Float) -> Float {
