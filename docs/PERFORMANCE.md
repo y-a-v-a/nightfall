@@ -484,19 +484,19 @@ every output pixel costs about 0.7–1 ms, however little it does per pixel.
 
 ## Tranquility Base
 
-The second app (`Tranquility`, 15.5 M triangles, one sun, no fog, no water) on
+The second app (`Tranquility`, 16.0 M triangles, one sun, no fog, no water) on
 the same M2, `high` preset, 2560×1440, dynamic resolution on
 (`.build/release/Tranquility --bench --warmup 60 --frames 120 --bench-motion both`):
 
 | Camera | Still, ms | Moving, ms | Render scale (still / moving) |
 |---|---|---|---|
-| `hero` | 18.1 | 24.6 | 0.49 / 0.44 |
-| `lander.ladder` | 25.7 | 24.2 | 0.59 / 0.44 |
-| `easep` | 23.7 | 24.6 | 0.67 / 0.62 |
-| `ground.bootprint` | 20.1 | 8.8 | 0.67 / 0.67 |
-| `overview` | 25.2 | 22.1 | 0.67 / 0.42 |
+| `hero` | 18.9 | 22.0 | 0.49 / 0.42 |
+| `lander.ladder` | 26.7 | 23.2 | 0.59 / 0.44 |
+| `easep` | 24.2 | 24.3 | 0.67 / 0.57 |
+| `ground.bootprint` | 20.1 | 8.9 | 0.67 / 0.67 |
+| `overview` | 25.6 | 24.5 | 0.67 / 0.47 |
 
-The average is 21.7 ms. The worst single frames while moving are 33 to 37 ms,
+The average is 21.8 ms. The worst single frames while moving are 35 to 44 ms,
 before dynamic resolution has settled. Almost all of the time is the
 ray-traced bounce light: at full resolution `DiffuseGI` takes about 120 ms of
 a 132 ms frame on `hero`, and drawing the ground takes 3 ms.
@@ -518,7 +518,7 @@ For comparison, `shulman` in the Stahl scene is 0.039 still and 0.376 panning.
 77 s walk round the site (2310 frames at 1920×1080) in 52 s. That is the real-time preset: it upscales from 0.4 to
 0.67 of the frame, and fine parts of the lander smear while the camera moves.
 Without `--preset high` the film is rendered with the film preset at full
-resolution, in 508 s (0.22 s a frame).
+resolution, in 522 s (0.23 s a frame).
 
 The engine changes made for the Moon (airless sky, the planet, regolith with
 its opposition peaks, `Shadows.rayHitBias`, the exposure-relative firefly

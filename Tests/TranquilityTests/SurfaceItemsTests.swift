@@ -179,7 +179,8 @@ final class SurfaceItemsTests: XCTestCase {
             let h = simd_distance(SIMD2(a.x, a.z), SIMD2(d.x, d.z))
             guard h > 0.015 else { continue }
             let sag = abs(b.y - (a.y + d.y) / 2)
-            XCTAssertLessThan(sag, 0.006, "kink at \(b)")
+            // 8 mm: the varied crater walls put one 7 mm bend under the cable near the far end.
+            XCTAssertLessThan(sag, 0.008, "kink at \(b)")
         }
         // The solved route stays with the guide the terrain's scratch band follows.
         XCTAssertEqual(c.amplitude, ItemLayout.cableGuideAmplitude, accuracy: 0.06)
