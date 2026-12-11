@@ -214,6 +214,30 @@ enum RockMeshes {
     /// Radial distance to the polytope along unit direction d.
     static func radius(_ s: Shape, _ d: SIMD3<Float>) -> Float { hardSurface(s, d).radius }
 
+    /// Wear in unit-rock coordinates, sampled in space rather than per vertex so shared
+    /// edges and different LODs agree. The second closest fracture plane identifies edges;
+    /// face interiors only get shallow, mid-frequency relief. Fade below the mesh resolution.
+    static func surfaceRelief(_ s: Shape, at p: SIMD3<Float>, step: Float) -> Float {
+        let resolved = 1 - TMath.smoothstep(0.06, 0.23, step)
+        guard resolved > 0 else { return 0 }
+        var first = Float.greatestFiniteMagnitude, second = first
+        for plane in s.planes {
+            let distance = abs(plane.w - simd_dot(p, SIMD3(plane.x, plane.y, plane.z)))
+            if distance < first { second = first; first = distance }
+            else if distance < second { second = distance }
+        }
+        func noise(_ frequency: Float, _ seed: UInt32) -> Float {
+            let q = p * frequency
+            return (Noise.perlin(q.x + q.z * 0.63, q.y - q.z * 0.77, seed: seed)
+                    + Noise.perlin(q.z - q.y * 0.51, q.x + q.y * 0.86, seed: seed &+ 1)) * 0.5
+        }
+        let chip = TMath.smoothstep(-0.2, 0.35, noise(19, s.seed &+ 107))
+        let width: Float = 0.05 + 0.035 * chip
+        let edge = 1 - TMath.smoothstep(0, width, second)
+        let face = 0.022 * noise(9, s.seed &+ 101) + 0.005 * noise(21, s.seed &+ 103)
+        return resolved * (face - edge * (0.007 + 0.009 * chip))
+    }
+
     /// The point nearest `p` on every plane in `ids` (least squares, pulled a little towards `p`
     /// so near-parallel planes stay well posed).
     static func snap(_ p: SIMD3<Float>, planes: [SIMD4<Float>], ids: [Int]) -> SIMD3<Float> {
@@ -328,7 +352,28 @@ enum RockMeshes {
                 nz += knobs * (Noise.perlin(k.x + k.z * 0.6, k.y - k.z * 0.5, seed: s.seed &+ 43)
                                + 0.45 * Noise.perlin(k.x * 2.3 + k.z * 0.4, k.y * 2.3 - k.z * 1.2, seed: s.seed &+ 44))
             }
-            pts[i] *= (1 - pitAt[i]) * (1 + nz)
+            let relief = kind == .glass ? 0 : surfaceRelief(s, at: pts[i], step: step)
+            pts[i] = d * max(0.2, simd_length(pts[i]) * (1 - pitAt[i]) * (1 + nz) + relief)
+        }
+        // A small positive smoothing pass gives the chipped shoulders an actual bevel,
+        // including the near-coincident vertices left by the fracture snap. Do not inflate
+        // them again: that made the smallest chips into sharp little teeth. Interiors keep
+        // their relief, since the averaging radius is only one existing mesh edge.
+        if sub >= 3 && kind != .glass {
+            let passes = min(4, pow(0.028 / step, 2) / 0.25)
+            for pass in 0..<Int(ceil(passes)) {
+                var worn = pts
+                let weight = min(1, passes - Float(pass))
+                for i in pts.indices {
+                    var average = SIMD3<Float>.zero
+                    for j in nbrs[i] { average += pts[j] }
+                    average /= Float(nbrs[i].count)
+                    let p = pts[i] * 13
+                    let wear = (0.25 + 0.06 * Noise.perlin(p.x + p.z, p.y - p.z, seed: s.seed &+ 109)) * weight
+                    worn[i] += (average - pts[i]) * wear
+                }
+                pts = worn
+            }
         }
         // 6. Into the unit box.
         var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude), hi = -lo

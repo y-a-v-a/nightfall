@@ -285,6 +285,31 @@ final class TerrainTests: XCTestCase {
 
     // MARK: Rocks
 
+    /// Secondary relief varies within a fracture face and chips its boundary, while keeping
+    /// the primary fracture planes. Coarse meshes do not alias detail they cannot resolve.
+    func testRockSecondaryRelief() {
+        var s = RockMeshes.shape(0)
+        s.planes = [SIMD4(1, 0, 0, 0.5), SIMD4(-1, 0, 0, 0.5),
+                    SIMD4(0, 1, 0, 0.5), SIMD4(0, -1, 0, 0.5),
+                    SIMD4(0, 0, 1, 0.5), SIMD4(0, 0, -1, 0.5)]
+        var face: [Float] = [], edge: [Float] = []
+        for i in 0...40 {
+            let x = Float(i) / 40 - 0.5
+            let p = SIMD3<Float>(x, 0.5, 0)
+            let a = RockMeshes.surfaceRelief(s, at: p, step: 0.033)
+            XCTAssertEqual(a, RockMeshes.surfaceRelief(s, at: p, step: 0.033))
+            XCTAssertLessThan(abs(a), 0.04, "millimetres to centimetres, not a new silhouette")
+            XCTAssertEqual(RockMeshes.surfaceRelief(s, at: p, step: 0.263), 0)
+            if abs(x) < 0.3 { face.append(a) }
+            edge.append(RockMeshes.surfaceRelief(s, at: SIMD3(x, 0.5, 0.5), step: 0.033))
+        }
+        XCTAssertGreaterThan(face.max()! - face.min()!, 0.002, "relief across the face")
+        XCTAssertGreaterThan(edge.max()! - edge.min()!, 0.003, "varying chips along the edge")
+        XCTAssertLessThan(edge.reduce(0, +) / Float(edge.count), face.reduce(0, +) / Float(face.count) - 0.003,
+                          "wear removes more stone at fracture boundaries")
+    }
+
+
     /// Mesh generation stays seeded and within the existing icosphere budget, including the
     /// coarse meshes used for thousands of merged fragments. No extra tessellation for chips.
     func testRockGeometryBudgetAndDeterminism() {
@@ -294,7 +319,7 @@ final class TerrainTests: XCTestCase {
             let again = RockMeshes.shape(index)
             XCTAssertEqual(s.planes, again.planes)
             XCTAssertEqual(s.scoops, again.scoops)
-            for sub in 0...3 {
+            for sub in 0...(index < 3 ? 5 : 3) {
                 let a = RockMeshes.geometry(s, subdivisions: sub, kind: .basalt, colorScale: 0.25)
                 let b = RockMeshes.geometry(again, subdivisions: sub, kind: .basalt, colorScale: 0.25)
                 XCTAssertEqual(a.indices, b.indices)
@@ -311,7 +336,7 @@ final class TerrainTests: XCTestCase {
                 triangles += a.indices.count / 3
             }
         }
-        print("Rock shape library, subdivisions 0...3: \(triangles) triangles")
+        print("Rock shape library, including close LOD samples: \(triangles) triangles")
     }
 
     /// The mapped rocks are present, resting on the ground and partly buried.
