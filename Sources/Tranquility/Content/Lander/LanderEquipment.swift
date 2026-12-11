@@ -384,10 +384,10 @@ enum LanderEquipment {
     /// "UNITED STATES" placard on the black upper panel of quad I.
     static func placard(_ kit: inout LanderKit, _ f: FaceFrame) {
         let size = SIMD2<Float>(0.5, 0.25)
-        // On its mounting studs, clear of the quilted blanket's pillows: they dome up to ~6.5 cm
-        // off the face (`Blanket.Style.black`, billow 5.2 cm, laid 6 mm out), and at 5.5 cm two
-        // crowns came through the placard as black ovals over "UNITED STATES".
-        let out: Float = 0.085
+        // On its mounting studs, clear of the quilted blanket's pillows: they dome up to ~4 cm
+        // off the face (`Blanket.Style.black`, billow 2.6 cm, laid 6 mm out, the strips in steps;
+        // with 5.2 cm and the placard at 5.5 cm two crowns came through it as black ovals).
+        let out: Float = 0.065
         let c = f.point(f.width / 2, 2.73, out: out)
         let up = SIMD3<Float>(0, 1, 0)
         label(&kit, centre: c, right: f.eu, up: up, size: size, region: LanderTextures.Atlas.placard)

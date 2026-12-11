@@ -461,12 +461,12 @@ enum LanderTextures {
     }
 
     /// The quilted black blanket's albedo, normal and ORM maps over one tile (`quiltGeometry`):
-    /// stitch lines along the diamonds between the tie-downs, light-grey thread in 5 mm stitches
-    /// sunk in a soft groove; at every tie-down a grey button 12 mm across in a dimple the
-    /// blanket puckers into, 6-9 short creases radiating from it; between them the black film
-    /// (a touch warm), faintly crinkled, a semi-gloss sheen. At the hero views' 4-9 mm a pixel
-    /// the stitching reads as lines and the buttons as points, a manufactured blanket; at night
-    /// they stay small against the cushions (`Pillows`), which carry the shading.
+    /// fine stitch lines along the diamonds between the tie-downs, grey thread in 5 mm stitches
+    /// sunk in a shallow groove, the faintest dip where two lines cross; between them the black
+    /// film (a touch warm), faintly crinkled, a semi-gloss sheen. At the hero views' 4-9 mm a
+    /// pixel the stitching reads as thin lines on a flat stitched thermal blanket. (A grey button
+    /// at every tie-down in a puckered dimple, over 3-5 cm cushions, read as tufted sofa
+    /// upholstery.)
     static func quiltMaps(size n: Int = 1024) -> (albedo: TextureAsset, normal: TextureAsset, orm: TextureAsset) {
         let (P, S) = quiltLattice
         var rng = ContentRNG(seed: 0x9017)
@@ -491,37 +491,25 @@ enum LanderTextures {
                             let pk = puckers[g.tieID]
                             // Height (m): crinkle, the groove and its thread, the pucker, the button.
                             var height = 0.5 * crinkle.height(SIMD2(s, t)) * P
-                            let groove = exp(-(g.stitch / 0.005) * (g.stitch / 0.005))
-                            height -= 0.0012 * groove
+                            let groove = exp(-(g.stitch / 0.004) * (g.stitch / 0.004))
+                            height -= 0.0007 * groove
                             let dashPhase = (g.along / 0.0065).truncatingRemainder(dividingBy: 1)
                             let dash = CrinkleField.smooth((0.62 - abs(dashPhase - 0.4) * 1.6) / 0.12)
                             let thread = CrinkleField.smooth((0.0008 - g.stitch) / texel + 0.5) * dash
                             height += 0.00035 * thread * (1 - g.stitch / 0.0009)
                             let rr = g.tie
-                            let fade = 1 - CrinkleField.smooth((rr - 0.008) / 0.038)
-                            let creases = pow(0.5 + 0.5 * cos(Float(pk.count) * g.angle + pk.phase + 0.6 * sin(3 * g.angle)), 3)
-                            let pucker = rr > 0.006 ? fade * creases * pk.depth : 0
-                            height -= 0.0009 * pucker + 0.0016 * exp(-(rr / 0.014) * (rr / 0.014))
-                            let button = CrinkleField.smooth((0.006 - rr) / texel + 0.5)
-                            height += button * (0.0022 + 0.0008 * max(0, 1 - (rr / 0.006) * (rr / 0.006)))
+                            height -= 0.0004 * exp(-(rr / 0.012) * (rr / 0.012)) * pk.depth
                             hp[y * n + x] = height
 
-                            // Albedo (linear): film, darker down the groove and the pucker creases;
-                            // light thread; the button grey with a darker rim and a dark hole.
+                            // Albedo (linear): film, a little darker down the groove; grey thread.
                             let tone = 1 + 0.08 * (Noise.tileableFBM(s * 6, t * 6, period: 6, octaves: 3, seed: 91) - 0.5) * 2
-                            var c = film * tone * (1 - 0.35 * groove) * (1 - 0.2 * pucker)
-                            c = c * (1 - thread) + SIMD3(0.1, 0.1, 0.095) * thread
-                            let rim = CrinkleField.smooth((rr - 0.0045) / texel)
-                            let hole = CrinkleField.smooth((0.0016 - rr) / texel + 0.5)
-                            var bc = SIMD3<Float>(repeating: 0.22) * (1 - 0.5 * rim)
-                            bc = bc * (1 - hole) + SIMD3(repeating: 0.03) * hole
-                            c = c * (1 - button) + bc * button
+                            var c = film * tone * (1 - 0.25 * groove)
+                            c = c * (1 - thread) + SIMD3(0.085, 0.085, 0.08) * thread
                             let i = (y * n + x) * 4
                             for k in 0..<3 { ap[i + k] = UInt8(ColorMath.linearToSrgb(min(max(c[k], 0), 1)) * 255 + 0.5) }
                             // ORM: occlusion, roughness, metallic.
-                            var o = SIMD3<Float>(1 - 0.15 * groove - 0.1 * pucker, 0.8, 0.85)
+                            var o = SIMD3<Float>(1 - 0.1 * groove, 0.8, 0.85)
                             o = o * (1 - thread) + SIMD3(0.9, 0.95, 0) * thread
-                            o = o * (1 - button) + SIMD3(1, 0.45, 0.6) * button
                             op[y * n + x] = o
                         }
                     }

@@ -156,7 +156,8 @@ final class LanderTests: XCTestCase {
     }
 
     /// The quilting of the black blanket: standoffs 15-40 cm apart, the sheet held at each and
-    /// along its pinned borders, pillowing 2-5 cm between them, long along the rows.
+    /// along its pinned borders, swelling 1-3 cm between them (a flat stitched blanket, not 3-5 cm
+    /// upholstery cushions), long along the rows.
     func testBlackBlanketPillows() {
         let size = SIMD2<Float>(0.6, 0.78)
         let q = Pillows(size: size, style: Blanket.Style.black, pinned: .all, seed: 3)
@@ -174,7 +175,7 @@ final class LanderTests: XCTestCase {
             for b in q.standoffs where b.x > a.x && b.x - a.x < 0.36 && abs(b.y - a.y) < 0.05 {
                 let m = (a + b) / 2
                 guard m.x > 0.15, m.x < size.x - 0.15 else { continue }
-                XCTAssertGreaterThan(q.height(m.x, m.y), 0.012, "a cushion between the standoffs at \(m)")
+                XCTAssertGreaterThan(q.height(m.x, m.y), 0.006, "a cushion between the standoffs at \(m)")
                 between += 1
             }
         }
@@ -192,9 +193,9 @@ final class LanderTests: XCTestCase {
         }
         hs.sort()
         let p95 = hs[hs.count * 95 / 100], p10 = hs[hs.count / 10]
-        XCTAssertGreaterThan(p95, 0.02, "pillows of a few centimetres")
-        XCTAssertLessThan(p95, 0.065)
-        XCTAssertGreaterThan(p95 - p10, 0.015, "relief, not a lifted flat sheet")
+        XCTAssertGreaterThan(p95, 0.01, "pillows of a centimetre or two")
+        XCTAssertLessThan(p95, 0.035, "not upholstery cushions")
+        XCTAssertGreaterThan(p95 - p10, 0.008, "relief, not a lifted flat sheet")
         XCTAssertGreaterThan(tiltV, 0.8 * tiltU, "cushions, but not tilting sideways much more than up and down (the night lamp rakes them from the side)")
         for u in stride(from: Float(0), through: size.x, by: 0.05) {
             XCTAssertLessThan(q.height(u, 0), 0.001, "pinned at the stud rows")
@@ -219,7 +220,7 @@ final class LanderTests: XCTestCase {
         XCTAssertLessThan(Float(tris) / area, 5000, "triangles per square metre")
         XCTAssertGreaterThan(Float(tris) / area, 2000, "fine enough for 15 cm dimples")
         let off = verts.map { simd_dot($0 - f.a, f.n) }
-        XCTAssertGreaterThan(off.max() ?? 0, 0.03, "pillows stand off the face")
+        XCTAssertGreaterThan(off.max() ?? 0, 0.02, "pillows stand off the face")
         XCTAssertLessThan(off.max() ?? 1, 0.09)
         // The outer ends: their offsets vary along the edge (loose, waving), by a centimetre or more.
         let end = zip(verts, off).filter { simd_dot($0.0 - f.a, f.eu) < u.lowerBound + 0.005 }.map(\.1)
@@ -450,8 +451,8 @@ final class LanderTests: XCTestCase {
         XCTAssertLessThan(valley.reduce(0, +) / Float(valley.count), 0.8 * crown.reduce(0, +) / Float(crown.count),
                           "stitched valleys between the diamonds")
 
-        // The texture: a light button at every tie-down, light thread along the stitch lines,
-        // black film between.
+        // The texture: light thread along the stitch lines, black film between, and no buttons at
+        // the tie-downs (they read as tufted upholstery).
         let maps = LanderTextures.quiltMaps(size: 256)
         guard case .pixels(let px) = maps.albedo.source else { throw XCTSkip("albedo not in memory") }
         func albedo(_ s: Float, _ t: Float) -> Float {
@@ -461,7 +462,7 @@ final class LanderTests: XCTestCase {
         for tie in [SIMD2<Float>(0, 0), SIMD2(0.5, 0), SIMD2(0.25, 0.5), SIMD2(0.75, 0.5)] {
             let g = LanderTextures.quiltGeometry(tie.x + 0.004, tie.y + 0.004)
             XCTAssertLessThan(g.tie, 0.003)
-            XCTAssertGreaterThan(albedo(tie.x + 0.006, tie.y + 0.006), 0.08, "a grey button at \(tie)")
+            XCTAssertLessThan(albedo(tie.x + 0.006, tie.y + 0.006), 0.06, "no button at \(tie)")
         }
         var film: [Float] = [], onLine = 0, light = 0
         for y in 0..<256 {
