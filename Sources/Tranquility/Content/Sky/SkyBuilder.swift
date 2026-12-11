@@ -24,7 +24,9 @@ enum SkyBuilder {
         env.atmosphere.groundAlbedo = 0.085
 
         var earth = Environment.Planet(direction: config.earthDirection, angularRadius: earthAngularRadius)
-        let albedo = EarthTexture.make(width: 2048, seed: config.seed)
+        // 4096 texels round the equator (~10 km): the 400 mm view spans the disc with ~1000
+        // pixels, so a 2048 map magnified its middle into soft cloud.
+        let albedo = EarthTexture.make(width: 4096, seed: config.seed)
         if let path = config.debugPath("earth-albedo.png") { TextureGen.writePNG(albedo, to: path) }
         earth.albedoTexture = scene.add(albedo)
         earth.poleAxis = earthPole(towards: config.earthDirection)
@@ -32,7 +34,9 @@ enum SkyBuilder {
         earth.rotation = (subLunarLongitude + 180) * .pi / 180
         // Mean albedo of the cloudy disc: what reflections and bounce light see.
         earth.color = SIMD3(0.30, 0.33, 0.40)
-        earth.limbGlow = SIMD3(0.25, 0.45, 1.0) * 0.15
+        // The air at the limb: a thin blue rim round the lit edge (Rayleigh light seen through
+        // a long path of atmosphere), fading past the terminator.
+        earth.limbGlow = SIMD3(0.25, 0.45, 1.0) * 0.6
         env.planet = earth
 
         // No air: the stars are steady and far more numerous than from any place on Earth.
