@@ -9,8 +9,8 @@ import simd
 ///
 /// Geometry is merged by material into one instance, `lander.stage` (≈ 14 draws, static,
 /// shadows, ray traced): body, blankets, deck, engine, gear, ladder, porch, equipment. Settled
-/// dust is not a separate layer: up-facing facets of the blankets are given the regolith-coated
-/// material (`LanderKit.settleDust`).
+/// dust is not a separate layer: up-facing facets of the top deck's blankets are given the
+/// regolith-coated material (`LanderKit.settleDust`).
 enum LanderBuilder {
     /// What the last build did with the pads (for logs and tests).
     struct Result {

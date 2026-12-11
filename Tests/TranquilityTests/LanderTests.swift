@@ -1,4 +1,5 @@
 import DemoKit
+import Metal
 import Nightfall
 import simd
 @testable import Tranquility
@@ -135,8 +136,8 @@ final class LanderTests: XCTestCase {
         XCTAssertEqual(mu, LanderTextures.blackAlbedoMean, accuracy: 1e-4)
         XCTAssertGreaterThan(sd / mu, 0.2, "the folds show in the tone")
         XCTAssertLessThan(sd / mu, 0.45, "soft: no scratch-like lines")
-        XCTAssertLessThan(m.roughness, 0.9, "a sheen on the pillows' crowns")
-        XCTAssertGreaterThan(m.roughness, 0.8, "not crumpled silver")
+        XCTAssertLessThan(m.roughness, 0.82, "a fabric sheen on the cushions' crowns")
+        XCTAssertGreaterThan(m.roughness, 0.7, "not crumpled silver")
 
         // Along each fold's crease (its middle half), valleys darker than ridges.
         let n = tone.n
@@ -166,6 +167,18 @@ final class LanderTests: XCTestCase {
             XCTAssertLessThan(nearest, 0.4, "standoffs 15-40 cm apart")
             XCTAssertLessThan(q.height(a.x, a.y), 0.006, "held down at a standoff")
         }
+        // Distinct dimples: between two neighbours in a row the sheet rises again (a cushion), where
+        // dimples half a pitch long had merged into a trough along the row.
+        var between = 0
+        for a in q.standoffs {
+            for b in q.standoffs where b.x > a.x && b.x - a.x < 0.3 && abs(b.y - a.y) < 0.05 {
+                let m = (a + b) / 2
+                guard m.x > 0.15, m.x < size.x - 0.15 else { continue }
+                XCTAssertGreaterThan(q.height(m.x, m.y), 0.012, "a cushion between the standoffs at \(m)")
+                between += 1
+            }
+        }
+        XCTAssertGreaterThan(between, 0)
         var hs: [Float] = []
         var tiltU: Float = 0, tiltV: Float = 0
         let e: Float = 0.01
@@ -180,9 +193,9 @@ final class LanderTests: XCTestCase {
         hs.sort()
         let p95 = hs[hs.count * 95 / 100], p10 = hs[hs.count / 10]
         XCTAssertGreaterThan(p95, 0.02, "pillows of a few centimetres")
-        XCTAssertLessThan(p95, 0.05)
+        XCTAssertLessThan(p95, 0.065)
         XCTAssertGreaterThan(p95 - p10, 0.015, "relief, not a lifted flat sheet")
-        XCTAssertGreaterThan(tiltV, 1.2 * tiltU, "long along the rows: tilting up and down more than sideways")
+        XCTAssertGreaterThan(tiltV, 0.8 * tiltU, "cushions, but not tilting sideways much more than up and down (the night lamp rakes them from the side)")
         for u in stride(from: Float(0), through: size.x, by: 0.05) {
             XCTAssertLessThan(q.height(u, 0), 0.001, "pinned at the stud rows")
             XCTAssertLessThan(q.height(u, size.y), 0.001)
@@ -191,7 +204,7 @@ final class LanderTests: XCTestCase {
 
     /// A quilted black panel on a face: pillowing off the face, its outer ends loose and wavy (the
     /// outline is not a ruled rectangle), the mesh within its budget.
-    func testBlackPanelGeometry() {
+    func testBlackPanelGeometry() throws {
         let scene = Scene()
         let ground = LanderGround(toWorld: Site.landerToWorld, heightAt: { LunarTerrain.shared.height(x: $0, z: $1) })
         var kit = LanderKit(materials: LanderMaterials(scene: scene), rng: ContentRNG(seed: 5), ground: ground)
@@ -211,6 +224,93 @@ final class LanderTests: XCTestCase {
         let end = zip(verts, off).filter { simd_dot($0.0 - f.a, f.eu) < u.lowerBound + 0.005 }.map(\.1)
         XCTAssertGreaterThan(end.count, 10)
         XCTAssertGreaterThan((end.max() ?? 0) - (end.min() ?? 0), 0.01, "the outline is not a ruled line")
+        // Every seam taped in grey fabric (it reads as a line from the hero views), standing on the strips.
+        let tape = try XCTUnwrap(kit.batch.parts[kit.m.cloth], "seam tape")
+        XCTAssertGreaterThan(tape.indices.count, 0)
+        for v in tape.vertices { XCTAssertGreaterThan(simd_dot(v.position - f.a, f.n), 0.015) }
+    }
+
+    // MARK: Films
+
+    private func kit(seed: UInt64 = 7) -> (Scene, LanderKit) {
+        let scene = Scene()
+        let ground = LanderGround(toWorld: Site.landerToWorld, heightAt: { LunarTerrain.shared.height(x: $0, z: $1) })
+        return (scene, LanderKit(materials: LanderMaterials(scene: scene), rng: ContentRNG(seed: seed), ground: ground))
+    }
+
+    /// A sheet of gold film: smooth-shaded (shared vertices), its geometry only gently buckled
+    /// (the crinkle is in the normal map), one film colour over the sheet.
+    func testFilmSheetsSmoothGentleAndOneColour() throws {
+        var (_, k) = kit()
+        let f = FaceFrame(LanderLayout.Face.north.rawValue)
+        LanderBody.panel(&k, f, .gold, u: 0...0.7, y: 1.6...2.3, style: .foil)
+        let g = try XCTUnwrap(k.batch.parts[k.m.gold])
+        XCTAssertLessThan(Float(g.vertices.count), 0.4 * Float(g.indices.count), "indexed, smooth-shaded")
+        // Vertex normals against the face's normal: buckles, no spikes.
+        var tilts = g.vertices.map { acos(min(1, abs(simd_dot($0.normal, f.n)))) * 180 / .pi }
+        tilts.sort()
+        XCTAssertLessThan(tilts[tilts.count * 95 / 100], 20, "95 % of the film within 20° of the face")
+        XCTAssertGreaterThan(tilts[tilts.count / 2], 1.5, "still buckled, not a flat plate")
+        // One colour per sheet: the vertex tints vary by a couple of per cent at most.
+        let lum = g.vertices.map { v -> Float in
+            Float(v.color & 0xFF) + Float((v.color >> 8) & 0xFF) + Float((v.color >> 16) & 0xFF)
+        }
+        let mu = lum.reduce(0, +) / Float(lum.count)
+        let sd = sqrt(lum.reduce(0) { $0 + ($1 - mu) * ($1 - mu) } / Float(lum.count))
+        XCTAssertLessThan(sd / mu, 0.02)
+    }
+
+    /// Settled dust only on the top deck: on the pads and ledges a per-facet split of film and soil
+    /// read as camouflage.
+    func testDustOnlyOnTheDeck() throws {
+        let (scene, _) = build()
+        let stage = try XCTUnwrap(scene.instances.first { $0.name == "lander.stage" })
+        let mesh = scene.meshes[stage.mesh.index]
+        let dusty = try XCTUnwrap(scene.materials.firstIndex { $0.name == "lander.dusty" })
+        var count = 0
+        for sm in mesh.submeshes where sm.material.index == dusty {
+            for i in sm.indexStart..<(sm.indexStart + sm.indexCount) {
+                XCTAssertGreaterThan(mesh.vertices[Int(mesh.indices[i])].position.y, LanderLayout.upperDeck - 0.3)
+                count += 1
+            }
+        }
+        XCTAssertGreaterThan(count, 0, "the deck still carries some")
+    }
+
+    /// The foil's roughness is Toksvig-filtered: sharp where the crinkle is resolved, wider in the
+    /// mips that average it away, so distant film shows broad sheens instead of sparkling.
+    func testFoilRoughnessFiltered() throws {
+        XCTAssertEqual(LanderTextures.toksvig(meanNormalLength: 1, alpha2: pow(0.2, 4)), 0.2, accuracy: 1e-4)
+        XCTAssertGreaterThan(LanderTextures.toksvig(meanNormalLength: 0.98, alpha2: pow(0.2, 4)), 0.35)
+        let maps = LanderTextures.foilMaps(size: 256)
+        guard case .texture(let t) = maps.orm.source else { throw XCTSkip("no Metal device: unfiltered ORM") }
+        XCTAssertEqual(t.width, 256)
+        XCTAssertEqual(maps.normal.width, t.width, "the mips of the normals and the roughness line up")
+        func meanRoughness(_ level: Int) -> Float {
+            let w = max(1, t.width >> level)
+            var px = [UInt8](repeating: 0, count: w * w * 4)
+            t.getBytes(&px, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, w), mipmapLevel: level)
+            return stride(from: 1, to: px.count, by: 4).reduce(Float(0)) { $0 + Float(px[$1]) / 255 } / Float(w * w)
+        }
+        let r0 = meanRoughness(0), r3 = meanRoughness(3), r6 = meanRoughness(6)
+        XCTAssertGreaterThan(r0, 0.19)
+        XCTAssertLessThan(r0, 0.29)
+        XCTAssertGreaterThan(r3, r0 + 0.05)
+        XCTAssertGreaterThan(r6, r3)
+        XCTAssertLessThan(r6, 0.8, "a sheen, not chalk")
+    }
+
+    /// The blankets bunched over the corners are gathered in pleats, not plain balls.
+    func testBagsPleated() {
+        let circ: Float = 1, len: Float = 0.26, depth: Float = 0.02
+        let p = LanderKit.bagPleats(circumference: circ, length: len, depth: depth, seed: 11)
+        let belly = (0..<200).map { p(Float($0) / 200 * circ, len / 2) }
+        XCTAssertGreaterThan((belly.max() ?? 0) - (belly.min() ?? 0), 0.6 * depth, "pleats round the middle")
+        XCTAssertGreaterThanOrEqual(belly.min() ?? -1, 0, "never into the bag")
+        var crossings = 0
+        for i in 0..<200 where (belly[i] - 0.5 * depth) * (belly[(i + 1) % 200] - 0.5 * depth) < 0 { crossings += 1 }
+        XCTAssertGreaterThanOrEqual(crossings, 10, "7-11 pleats")
+        XCTAssertLessThan(abs(p(0.3, 0)) + abs(p(0.3, len)), 1e-4, "gathered at the ties")
     }
 
     // MARK: Scene

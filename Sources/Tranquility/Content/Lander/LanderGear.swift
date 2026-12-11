@@ -80,17 +80,10 @@ enum LanderGear {
         bottom = bottom.transformed(by: m)
         kit.add(bottom, kit.m.darkMetal)
 
-        // Gold pillow from the rim to the socket.
+        // Gold pillow from the rim to the socket, in two rings of film, the inner one lapping over
+        // the outer. (One sheet, its u measured round the rim, squeezed the crinkle fivefold round
+        // the socket into radial streaks: a cymbal rather than film.)
         let rOut = R + 0.012, rIn: Float = 0.1
-        let topBase: Blanket.Base = { u, v in
-            let th = u / circ * 2 * .pi
-            let t = v / (rOut - rIn)
-            let r = rOut - (rOut - rIn) * t
-            let y = rim - 0.008 + 0.05 * t
-            let local = SIMD3(r * cos(th), y, r * sin(th))
-            let ln = simd_normalize(SIMD3(0.12 * cos(th), 1, 0.12 * sin(th)))
-            return (m.transformPoint(local), simd_normalize(m.upperLeft3x3 * ln))
-        }
         var ps = Blanket.Style.glossy
         ps.billow = 0.015
         ps.slope = 0.08...0.26
@@ -99,7 +92,21 @@ enum LanderGear {
         ps.width = 0.025...0.07
         ps.density = 160
         ps.pin = 0.04
-        kit.sheet(.gold, size: SIMD2(circ, rOut - rIn), style: ps, pinned: [.v0, .v1], wrapU: true, base: topBase)
+        let tint = kit.tint(.gold)
+        for (r0, r1, lift) in [(rOut, Float(0.27), Float(0)), (Float(0.29), rIn, Float(0.006))] {
+            let ringCirc = 2 * .pi * r0
+            let topBase: Blanket.Base = { u, v in
+                let th = u / ringCirc * 2 * .pi
+                let r = r0 - v
+                let t = (rOut - r) / (rOut - rIn)
+                let y = rim - 0.008 + 0.05 * t + lift
+                let local = SIMD3(r * cos(th), y, r * sin(th))
+                let ln = simd_normalize(SIMD3(0.12 * cos(th), 1, 0.12 * sin(th)))
+                return (m.transformPoint(local), simd_normalize(m.upperLeft3x3 * ln))
+            }
+            kit.sheet(.gold, size: SIMD2(ringCirc, r0 - r1), style: ps, pinned: [.v0, .v1], wrapU: true, base: topBase,
+                      tint: tint * kit.rng.range(0.94, 1.0))
+        }
 
         // Socket and ball joint.
         let socket = Shapes.lathe([SIMD2(0, rim + 0.03), SIMD2(0.105, rim + 0.03), SIMD2(0.105, rim + 0.05), SIMD2(0.085, rim + 0.07),
@@ -118,22 +125,25 @@ enum LanderGear {
         let top = fit.strutTop, collar = fit.collar, joint = fit.ballJoint
         let ru = LanderLayout.upperStrutDiameter / 2 - 0.006, rl = LanderLayout.lowerStrutDiameter / 2 - 0.006
         let isLadder = fit.leg == .forward
-        // Upper: segments of 0.3–0.5 m.
-        segmented(&kit, from: top, to: collar, radius: ru, covers: isLadder ? [.silver, .silver, .black, .silver, .silver, .amber] : [.gold, .gold, .silver, .gold],
-                  bands: isLadder ? [.amber, .gold] : [.silver])
+        // Upper: segments of 0.3–0.5 m. One film per strut (reference 4.6: gold-yellow Kapton with
+        // silver bands; the ladder strut behind the plaque aluminised), the segments differing
+        // only by sheet: a mix of films per segment read as camouflage.
+        segmented(&kit, from: top, to: collar, radius: ru, covers: isLadder ? [.silver] : [.gold],
+                  bands: isLadder ? [.gold] : [.silver])
         // Collar fitting where the secondary struts meet.
         let a = fit.strutAxis
         kit.rod(collar - a * 0.07, collar + a * 0.06, radius: ru + 0.022, kit.m.darkMetal, sides: 16)
         if !isLadder { kit.bag(.black, centre: collar + a * 0.12, radii: SIMD3(0.1, 0.1, 0.11), axis: a) }
         // Lower section.
         let lowerTop = collar - a * 0.07, lowerBottom = joint + a * 0.06
-        segmented(&kit, from: lowerTop, to: lowerBottom, radius: rl, covers: isLadder ? [.silver, .amber] : [.amber, .gold],
-                  bands: isLadder ? [.amber] : [.gold, .silver])
+        segmented(&kit, from: lowerTop, to: lowerBottom, radius: rl, covers: isLadder ? [.silver] : [.gold],
+                  bands: isLadder ? [.gold] : [.silver])
         // Piston end above the ball.
         kit.rod(joint, joint + a * 0.08, radius: 0.04, kit.m.aluminium, sides: 14)
     }
 
-    /// A foil-wrapped tube split into segments of random cover, with tape bands at the joints.
+    /// A foil-wrapped tube split into segments (sheets of `covers`, each its own shade), with tape
+    /// bands at the joints.
     static func segmented(_ kit: inout LanderKit, from a: SIMD3<Float>, to b: SIMD3<Float>, radius: Float, covers: [Cover], bands: [Cover]) {
         let len = simd_distance(a, b)
         let d = (b - a) / len
@@ -143,7 +153,7 @@ enum LanderGear {
             var seg = kit.rng.range(0.28, 0.5)
             if len - (t + seg) < 0.15 { seg = len - t }
             let c = covers[(k + kit.rng.int(2)) % covers.count]
-            kit.wrap(c, from: a + d * t, to: a + d * (t + seg), radius: radius, bulge: kit.rng.range(0.004, 0.012))
+            kit.wrap(c, from: a + d * t, to: a + d * (t + seg), radius: radius, bulge: kit.rng.range(0.003, 0.008))
             if t > 0 {
                 let bc = bands[kit.rng.int(bands.count)]
                 var s = Blanket.Style.taut
@@ -174,8 +184,10 @@ enum LanderGear {
             kit.rod(start, start + d * 0.1, radius: 0.026, kit.m.aluminium, sides: 12)
             let a = start + d * 0.1, b = end - d * 0.08
             let len = simd_distance(a, b)
-            // Black wrap with gold tape bands; one strut on some legs in silver.
-            let c: Cover = kit.rng.chance(0.3) ? .silver : .black
+            // Black wrap with gold tape bands (reference 4.6: dark, near black).
+            // (The draw that once made some of them silver stays, so the rest of the stage keeps its sheets.)
+            _ = kit.rng.chance(0.3)
+            let c: Cover = .black
             let n = 3
             for i in 0..<n {
                 let p0 = a + (b - a) * (Float(i) / Float(n)), p1 = a + (b - a) * (Float(i + 1) / Float(n))

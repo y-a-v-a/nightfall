@@ -108,13 +108,15 @@ struct CrinkleField {
 /// The pillows of a quilted blanket (`Blanket.Style.standoff`). The blanket is held to the
 /// structure at a staggered lattice of standoffs (rows 0.85 × `standoff` apart, 0.75 × along
 /// them) and along its pinned borders, and the loft of its 25 layers pushes it out between them:
-/// each standoff pulls a dimple (a Gaussian half a pitch long along its row, 0.3 row spacings
-/// across) into a sheet that would otherwise stand `billow` out, so the sheet domes between the
-/// rows with saddles between neighbouring dimples, and comes down to the structure over the last
-/// ~9 cm before a stud row and ~14 cm before a seam. Long along the rows, the pillows tilt up and
-/// down more than sideways: at night the work lamp rakes the panels from the side, where
-/// sideways tilt lights up as blotches. (A membrane solve gave flat plateaus with pin-point
-/// funnels; a thick blanket bends more like a plate.) The loft varies slowly, so no two cells
+/// each standoff pulls a dimple (a Gaussian 0.32 pitches along its row, 0.27 row spacings
+/// across) into a sheet that would otherwise stand `billow` out, so the sheet domes into a
+/// cushion between four neighbouring dimples, and comes down to the structure over the last
+/// ~9 cm before a stud row and ~14 cm before a seam. (Dimples half a pitch long merged along
+/// each row into a trough: from 15 m the panel showed soft horizontal bands, not quilting.)
+/// The cushions tilt sideways about as much as up and down; the night lamp, raking the panels
+/// from the side, lights them as soft cushions (night hero, within a strip, linear std/mean
+/// ~0.5), where the seam ramps had been steep enough to light up as lines. (A membrane solve
+/// gave flat plateaus with pin-point funnels; a thick blanket bends more like a plate.) The loft varies slowly, so no two cells
 /// stand out alike; the stud rows add a small scallop along the pinned borders. Coordinates are
 /// sheet metres (u along the rows).
 struct Pillows {
@@ -165,7 +167,7 @@ struct Pillows {
                 standoffs.append(p)
             }
         }
-        dimple = SIMD2(0.5 * pitch, 0.3 * step)
+        dimple = SIMD2(0.32 * pitch, 0.27 * step)
         cellSize = 3 * max(dimple.x, dimple.y)
         for p in standoffs {
             let key = SIMD2<Int32>(Int32(floor(p.x / cellSize)), Int32(floor(p.y / cellSize)))
@@ -284,9 +286,9 @@ enum Blanket {
         /// Thick black blanket: quilted, pillowing 2-5 cm between standoffs ~30 cm apart and its
         /// stud rows, buckled in broad soft folds where it was pressed round the structure (the
         /// normal map carries the smaller wrinkles), its loose hems wavy.
-        static let black = Style(density: 16, width: 0.1...0.3, length: 0.3...0.9, slope: 0.03...0.07, billow: 0.045,
+        static let black = Style(density: 16, width: 0.1...0.3, length: 0.3...0.9, slope: 0.03...0.07, billow: 0.052,
                                  lumps: 0.006, lumpScale: 0.3, cell: 0.024, facetTint: 0.03, smooth: true,
-                                 standoff: 0.3, hem: 0.012, pillowShade: 0.85)
+                                 standoff: 0.3, hem: 0.012, pillowShade: 1.15)
         /// Tight wraps on struts and rods: creases mostly along the tube, segments bulging.
         static let wrap = Style(density: 60, width: 0.02...0.07, length: 0.08...0.3, slope: 0.08...0.25, billow: 0.008,
                                 lumps: 0.002, lumpScale: 0.2, pin: 0.03, borderLift: 0.002, cell: 0.016,

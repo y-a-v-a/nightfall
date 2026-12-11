@@ -48,6 +48,8 @@ enum Cover {
     case amber, gold, silver, black
     /// Dark grey metallic foil (nickel foil, the footpad rims).
     case darkSilver
+    /// Matte grey fabric tape over the black blankets' seams (the cloth material, darkened).
+    case tape
 }
 
 /// Shared state while building: the geometry batches, materials, randomness and ground.
@@ -71,6 +73,7 @@ struct LanderKit {
         case .gold: return m.gold
         case .silver, .darkSilver: return m.silver
         case .black: return m.black
+        case .tape: return m.cloth
         }
     }
 
@@ -81,6 +84,7 @@ struct LanderKit {
         case .silver: return LanderMaterials.Tint.silver(&rng)
         case .black: return LanderMaterials.Tint.black(&rng)
         case .darkSilver: return SIMD3(repeating: rng.range(0.26, 0.36))
+        case .tape: return SIMD3(repeating: rng.range(0.09, 0.11))
         }
     }
 
@@ -89,12 +93,7 @@ struct LanderKit {
     mutating func sheet(_ c: Cover, size: SIMD2<Float>, style: Blanket.Style, pinned: Blanket.Edges = .all, wrapU: Bool = false,
                         base: @escaping Blanket.Base, extra: ((Float, Float) -> Float)? = nil, tint: SIMD3<Float>? = nil,
                         tintAt: ((SIMD3<Float>) -> SIMD3<Float>)? = nil) -> MeshGeometry {
-        var s = style
-        if c == .black {
-            if style.uvScale == Blanket.Style.foil.uvScale { s.uvScale = 1 }
-            // Thick blanket: soft folds, never flat facets (they showed as wedges in the sheen).
-            s.smooth = true
-        }
+        let s = Self.filmStyle(c, style)
         let t = tint ?? self.tint(c)
         let g = Blanket.sheet(size: size, style: s, rng: &rng, pinned: pinned, wrapU: wrapU, tint: t, base: base, extra: extra,
                               tintAt: tintAt)
@@ -105,27 +104,55 @@ struct LanderKit {
         return g
     }
 
+    /// How much of a style's crease relief the geometry of a metallised film keeps: the crinkle
+    /// is in the foil's normal map (`LanderTextures.foilMaps`); the mesh carries the sheet's
+    /// gentle buckles and billows. At full relief (crease slopes up to 0.85) the flat-shaded
+    /// facets read as crumpled paper and faceted camouflage, and each threw its own glint.
+    /// Broad creases are capped at `filmCreaseWidth`: in shadow a panel mirrors the black sky
+    /// above and the bright ground below, so a 20 cm fold tilted a few degrees showed as a
+    /// 20 cm dark or light blotch; the film's tone should break up at the crinkle's scale.
+    static let filmRelief: Float = 0.15
+    static let filmCreaseWidth: Float = 0.1
+    /// Per-vertex brightness variation of a film sheet (± fraction): one film colour per sheet.
+    static let filmVertexTint: Float = 0.015
+
+    /// Every covering is smooth-shaded. The thick black blanket bends in soft folds (flat facets
+    /// showed as wedges in its sheen); the films keep `filmRelief` of their crease relief and a
+    /// near-uniform colour, so a sheet reads as one sheet of crinkled film, not as a patchwork.
+    static func filmStyle(_ c: Cover, _ style: Blanket.Style) -> Blanket.Style {
+        var s = style
+        s.smooth = true
+        if c == .black {
+            if style.uvScale == Blanket.Style.foil.uvScale { s.uvScale = 1 }
+        } else {
+            s.slope = (style.slope.lowerBound * filmRelief)...(style.slope.upperBound * filmRelief)
+            let w = min(style.width.upperBound, filmCreaseWidth)
+            s.width = min(style.width.lowerBound, w)...w
+            s.facetTint = min(style.facetTint, filmVertexTint)
+        }
+        return s
+    }
+
     /// Splits a sheet's facets into clean film and facets coated with regolith. Dust settles on
-    /// the facets that face up most squarely, so it gathers on the flats between creases and
-    /// follows the crinkle pattern: often on the deck and the pad tops, now and then on the tops
-    /// of struts and ledges, never on the sides. A slow noise lets it drift in patches.
+    /// the facets that face up most squarely, so it gathers on the flats between creases: on the
+    /// top deck, where the ascent engine's blast threw it. Nowhere else: on the pad tops a
+    /// per-facet split of gold film and grey soil read as camouflage blotches. A slow noise lets
+    /// it drift in patches. A sheet with no dust keeps its shared (smooth) vertices.
     static func settleDust(_ g: MeshGeometry, bias: Float = 0) -> (clean: MeshGeometry, dusty: MeshGeometry) {
+        let deck = LanderLayout.upperDeck - 0.25
+        guard g.vertices.contains(where: { $0.position.y > deck }) else { return (g, MeshGeometry()) }
         var clean = MeshGeometry(), dusty = MeshGeometry()
         clean.vertices.reserveCapacity(g.vertices.count)
         clean.indices.reserveCapacity(g.indices.count)
-        let deck = LanderLayout.upperDeck - 0.25
         for t in stride(from: 0, to: g.indices.count - 2, by: 3) {
             let vs = (0..<3).map { g.vertices[Int(g.indices[t + $0])] }
             let n = simd_normalize(simd_cross(vs[1].position - vs[0].position, vs[2].position - vs[0].position))
             let up = simd_dot(n, vs[0].normal) < 0 ? -n.y : n.y
             var isDusty = false
-            if up > 0.75 {
-                let p = (vs[0].position + vs[1].position + vs[2].position) / 3
-                let r = simd_length(SIMD2(p.x, p.z))
-                var threshold: Float = 0.985
-                if p.y > deck { threshold = 0.94 }
-                else if p.y < 0.45 && r > 3.6 { threshold = 0.975 }
-                threshold += bias
+            let p = (vs[0].position + vs[1].position + vs[2].position) / 3
+            if up > 0.75 && p.y > deck {
+                // The films' gentler relief (`filmRelief`) left most deck facets near level.
+                let threshold: Float = 0.985 + bias
                 let drift = 0.08 * Noise.fbm(p.x * 4, p.z * 4 + p.y * 2, octaves: 2, seed: 979)
                 isDusty = up + drift > threshold
             }
@@ -167,14 +194,13 @@ struct LanderKit {
     mutating func wrap(_ c: Cover, from a: SIMD3<Float>, to b: SIMD3<Float>, radius: Float, style: Blanket.Style = .wrap,
                        bulge: Float = 0.006, tint: SIMD3<Float>? = nil) {
         let t = tint ?? self.tint(c)
-        var s = style
+        var s = Self.filmStyle(c, style)
         if c == .black {
             s.uvScale = 1
             // Thick blanket round a tube: soft bulges, not the foil's sharp creases (on the
             // semi-gloss film those glittered like a string of beads).
             s.slope = (s.slope.lowerBound * 0.4)...(s.slope.upperBound * 0.4)
             s.density *= 0.5
-            s.smooth = true
         }
         let g = Blanket.wrap(from: a, to: b, radius: radius, style: s, tint: t, rng: &rng, bulge: bulge)
         add(g, material(c))
@@ -200,7 +226,35 @@ struct LanderKit {
         var s = style
         s.billow = 0
         s.pin = 0.02
-        sheet(c, size: SIMD2(circ, len), style: s, pinned: [.v0, .v1], wrapU: true, base: base)
+        s.cell = min(s.cell, 0.016)
+        // Seeded from the place, not the kit's stream: the rest of the stage keeps its sheets.
+        let seed = UInt32(truncatingIfNeeded: Int(abs(centre.x * 1009 + centre.y * 7919 + centre.z * 104_729)))
+        let pleats = Self.bagPleats(circumference: circ, length: len, depth: 0.22 * min(r.x, r.y), seed: seed)
+        sheet(c, size: SIMD2(circ, len), style: s, pinned: [.v0, .v1], wrapU: true, base: base, extra: pleats)
+    }
+
+    /// The gathers of a blanket bunched over a corner: 7-11 soft pleats running from where it is
+    /// tied (the poles) out over the bulge, deepest round its middle, each a little crooked and of
+    /// its own depth, and a crumple over them. Without them a bag was a plain grey ball.
+    /// Displacement (m) at sheet (u round, v along), outward; never into the bag.
+    static func bagPleats(circumference circ: Float, length len: Float, depth: Float, seed: UInt32) -> (Float, Float) -> Float {
+        var rng = ContentRNG(seed: UInt64(seed) | 1)
+        let count = 7 + rng.int(5)
+        let phase = rng.range(0, 2 * .pi)
+        let amps = (0..<count).map { _ in rng.range(0.5, 1.0) }
+        return { u, v in
+            let th = u / circ * 2 * .pi
+            let t = min(max(v / len, 0), 1)
+            let belly = sin(.pi * t)
+            // Crooked pleats: the angle wanders with the height.
+            let a = th * Float(count) / (2 * .pi) + 0.35 * Noise.fbm(t * 2.5, Float(seed % 97), octaves: 2, seed: seed) + phase
+            let i = Int(floor(a)), f = a - floor(a)
+            let k = amps[((i % count) + count) % count]
+            // A rounded ridge between two narrow valleys.
+            let ridge = pow(sin(.pi * f), 0.7)
+            let crumple = 0.25 * Noise.fbm(th * 2.2, t * 4, octaves: 3, seed: seed &+ 5)
+            return depth * belly * max(0, k * ridge + crumple)
+        }
     }
 
     /// Plain geometry helpers.

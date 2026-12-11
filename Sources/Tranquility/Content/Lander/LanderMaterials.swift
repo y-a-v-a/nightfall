@@ -5,9 +5,9 @@ import simd
 
 /// Materials of the descent stage (reference 4.6). Foils are rough-ish metals:
 /// the base colour is the reflectance of the aluminium seen through the film,
-/// roughness 0.15–0.4 from a texture, so the crinkled facets throw broken glints
-/// of the sun and mirror the grey ground and the black sky. Per-panel colour
-/// variation rides on vertex colours (multiplied with the base colour), so each
+/// roughness 0.17–0.29 from a texture, so the crinkled facets of the normal map throw
+/// broken glints of the sun and mirror the grey ground and the black sky. Per-sheet
+/// colour variation rides on vertex colours (multiplied with the base colour), so each
 /// family stays one draw.
 struct LanderMaterials {
     let amber: MaterialID       // copper/amber Kapton over aluminium: the main body
@@ -49,11 +49,14 @@ struct LanderMaterials {
     }
 
     init(scene: Scene) {
-        let foilNormal = scene.add(LanderTextures.foilNormal())
-        let foilORM = scene.add(LanderTextures.foilORM())
+        let foilMaps = LanderTextures.foilMaps()
+        let foilNormal = scene.add(foilMaps.normal)
+        let foilORM = scene.add(foilMaps.orm)
         let foilAlbedo = scene.add(LanderTextures.foilAlbedo())
 
-        func foil(_ name: String, _ color: SIMD3<Float>, roughness: Float = 0.25) -> MaterialID {
+        // The roughness is in the ORM texture (0.19-0.29 where the crinkle is resolved, wider in
+        // its distant mips: `LanderTextures.foilMaps`), so the material's is a scale.
+        func foil(_ name: String, _ color: SIMD3<Float>, roughness: Float = 1) -> MaterialID {
             var m = Material(name: name, baseColor: color, metallic: 1, roughness: roughness)
             m.baseColorTexture = foilAlbedo
             m.normalTexture = foilNormal
@@ -61,9 +64,9 @@ struct LanderMaterials {
             m.normalScale = 1
             return scene.add(m)
         }
-        amber = foil("lander.foil.amber", SIMD3(0.62, 0.30, 0.10))
-        gold = foil("lander.foil.gold", SIMD3(0.80, 0.58, 0.20))
-        silver = foil("lander.foil.silver", SIMD3(0.86, 0.86, 0.88), roughness: 0.3)
+        amber = foil("lander.foil.amber", SIMD3(0.62, 0.30, 0.10), roughness: 0.92)
+        gold = foil("lander.foil.gold", SIMD3(0.80, 0.58, 0.20), roughness: 0.92)
+        silver = foil("lander.foil.silver", SIMD3(0.86, 0.86, 0.88))
 
         // Black film (black Kapton, Z306-type paint on Inconel): solar absorptance ~0.94. A
         // sun-facing panel under the 14° sun catches ~3-4× the ground's irradiance, so the film
@@ -81,17 +84,17 @@ struct LanderMaterials {
         // changes everything), and the panels showed soft grey blotches. By day, with the sun low
         // behind the camera, the same tilts hardly change the shading. So the normal map's
         // wrinkles stay at 0.25, mostly tilting up and down (along the lamp's horizon), and the
-        // blanket's real relief, its quilting (`Blanket.Pillows`: 2-4 cm pillows in rows between
-        // standoffs, taped strips overlapping in steps), is shaped the same way: long along the
-        // rows, gentle where it comes down at a seam. It reads by day through a light-independent
-        // shade in the dimples (`Blanket.Style.pillowShade`), a soft tone of folds
-        // (`LanderTextures.blackAlbedo`) and a sheen on the pillows' crowns: the lobe is 0.85
-        // (0.68-0.85 from the texture), where 0.95 left them matte grey sheets and 0.8 began to
-        // blotch under the lamp. lander.hero's panel, linear std/mean: 0.46 -> 0.48 by day; the
-        // night hero view's 0.60 -> 0.64. The base is a touch warm: the film's sheen mirrors the
-        // bluish sky light, and a neutral base read slate blue beside the soil.
+        // blanket's real relief is its quilting (`Blanket.Pillows`: cushions 3-5 cm high between
+        // distinct standoff dimples, taped strips overlapping in steps), gentle where it comes
+        // down at a seam. It reads by day through a light-independent shade in the dimples and
+        // along the seams (`Blanket.Style.pillowShade`), the grey fabric tape over every seam, a
+        // soft tone of folds (`LanderTextures.blackAlbedo`) and a fabric sheen on the cushions'
+        // crowns: the lobe is 0.78 (0.62-0.78 from the texture), where 0.95 left them matte grey
+        // sheets. Night hero panel, linear std/mean within a strip: ~0.45 -> ~0.5 with the
+        // stronger quilting. The base is a touch warm: the film's sheen mirrors the bluish sky
+        // light, and a neutral base read slate blue beside the soil.
         var m = Material(name: "lander.blanket.black",
-                         baseColor: SIMD3(0.029, 0.022, 0.016) / LanderTextures.blackAlbedoMean, metallic: 0.85, roughness: 0.85)
+                         baseColor: SIMD3(0.029, 0.022, 0.016) / LanderTextures.blackAlbedoMean, metallic: 0.85, roughness: 0.78)
         m.baseColorTexture = scene.add(LanderTextures.blackAlbedo())
         m.normalTexture = scene.add(LanderTextures.blackNormal())
         m.normalScale = 0.25

@@ -140,9 +140,13 @@ enum LanderBody {
             kit.sheet(c, size: SIMD2(u.upperBound - u0, y.upperBound - y0), style: style, pinned: pins,
                       base: f.base(u0: u0, y0: y0, out: out), extra: extra, tint: tint)
         }
-        for s in seams where !quilted || kit.rng.chance(0.7) {
-            tape(&kit, f, from: SIMD2(s - overlap / 2, y0 + 0.02), to: SIMD2(s - overlap / 2, y.upperBound - 0.02), width: 0.045, .black,
-                 out: out + step + 0.01, tint: SIMD3(repeating: kit.rng.range(1.5, 1.9)))
+        // The tape is matte grey fabric: a seam reads as a line at the hero views' 10-20 m. (It was
+        // black film tinted 1.5-1.9, which the vertex colour clamped back to the film's own black.)
+        // Every seam is taped (the draw that once left some bare stays, for the stage's other sheets).
+        for s in seams {
+            if quilted { _ = kit.rng.chance(0.7) }
+            tape(&kit, f, from: SIMD2(s - overlap / 2, y0 + 0.02), to: SIMD2(s - overlap / 2, y.upperBound - 0.02), width: 0.04, .tape,
+                 out: out + step + 0.012, tint: SIMD3(repeating: kit.rng.range(1.5, 1.9) * 0.045))
         }
         // The panel is buttoned to the structure along its pinned top and bottom edges: a row of
         // small stud fasteners with washers every ~14 cm along each strip (where the quilt's
