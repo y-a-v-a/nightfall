@@ -424,6 +424,9 @@ enum Blanket {
         var facetTint: Float = 0.10
         /// uv units per metre (texture repeat = 1 / scale metres).
         var uvScale: Float = 2
+        /// Each sheet (not a tube's wrap) turns its uvs by up to this much (radians) either way, so
+        /// a texture with a grain (the films' wrinkles) runs a little differently on every panel.
+        var uvTwist: Float = 0
 
         /// Crease direction preference: creases run along this (u, v) direction with probability `creaseBias`.
         var creaseAlong: SIMD2<Float>? = nil
@@ -508,6 +511,9 @@ enum Blanket {
                                  sizeSkew: style.sizeSkew)
         let lumpSeed = UInt32(truncatingIfNeeded: rng.next())
         let uvOffset = SIMD2(rng.range(0, 7), rng.range(0, 7))
+        // (Hashed, not drawn: the stream, and so every later sheet, stays as it was.)
+        let twist = wrapU ? 0 : style.uvTwist * (2 * Hash.unit(0, 0, 5, seed: UInt64(lumpSeed)) - 1)
+        let uvTurn = simd_float2x2(SIMD2(cos(twist), sin(twist)), SIMD2(-sin(twist), cos(twist)))
         let nu = max(1, Int((size.x / style.cell).rounded(.up)))
         let nv = max(1, Int((size.y / style.cell).rounded(.up)))
         let du = size.x / Float(nu), dv = size.y / Float(nv)
@@ -605,7 +611,7 @@ enum Blanket {
                 grid[idx] = p + n * displacement(u, v)
                 // A quilt's texture (`LanderTextures.quiltMaps`) repeats every two pitches and two
                 // rows of its lattice, so its stitching meets the standoffs.
-                if let q = quilt, q.rowCount > 0 { uvs[idx] = q.lattice(u, v) * 0.5 } else { uvs[idx] = (SIMD2(u, v) + uvOffset) * style.uvScale }
+                if let q = quilt, q.rowCount > 0 { uvs[idx] = q.lattice(u, v) * 0.5 } else { uvs[idx] = (uvTurn * SIMD2(u, v) + uvOffset) * style.uvScale }
                 normals[idx] = n
                 if !shade.isEmpty, let q = quilt, q.amplitude > 0 {
                     shade[idx] = exp(-style.pillowShade * (1 - min(max(q.height(u, v) / (0.8 * q.amplitude), 0), 1)))

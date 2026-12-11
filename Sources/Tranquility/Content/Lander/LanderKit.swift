@@ -117,8 +117,14 @@ struct LanderKit {
     /// Broad creases are capped at `filmCreaseWidth`: in shadow a panel mirrors the black sky
     /// above and the bright ground below, so a 20 cm fold tilted a few degrees showed as a
     /// 20 cm dark or light blotch; the film's tone should break up at the crinkle's scale.
-    static let filmRelief: Float = 0.07
+    /// (0.07 with lumps of 8 mm: in shade the 10-30 cm tilts they left read as blotches beside
+    /// the normal map's long wrinkles.)
+    static let filmRelief: Float = 0.045
     static let filmCreaseWidth: Float = 0.1
+    /// How much of a style's low lumps a film sheet keeps.
+    static let filmLumps: Float = 0.4
+    /// How far each film panel's wrinkles turn from running up and down it (radians, either way).
+    static let filmTwist: Float = 0.3
     /// Per-vertex brightness variation of a film sheet (± fraction): one film colour per sheet.
     static let filmVertexTint: Float = 0.015
 
@@ -135,6 +141,9 @@ struct LanderKit {
             let w = min(style.width.upperBound, filmCreaseWidth)
             s.width = min(style.width.lowerBound, w)...w
             s.facetTint = min(style.facetTint, filmVertexTint)
+            s.lumps = style.lumps * filmLumps
+            s.uvScale = 1 / LanderTextures.foilRepeat
+            s.uvTwist = filmTwist
         }
         return s
     }

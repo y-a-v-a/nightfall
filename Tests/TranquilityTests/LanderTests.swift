@@ -278,8 +278,10 @@ final class LanderTests: XCTestCase {
         XCTAssertGreaterThan(count, 0, "the deck still carries some")
     }
 
-    /// The foil's roughness is Toksvig-filtered: sharp where the crinkle is resolved, wider in the
-    /// mips that average it away, so distant film shows broad sheens instead of sparkling.
+    /// The foil's roughness is Toksvig-filtered: a satin sheen where the wrinkles are resolved, a
+    /// little wider in the mips that average them away, so distant film shows the same sheen
+    /// instead of sparkling, and not much wider (the earlier crinkle went from a mirror close up
+    /// to flat paint a few metres off).
     func testFoilRoughnessFiltered() throws {
         XCTAssertEqual(LanderTextures.toksvig(meanNormalLength: 1, alpha2: pow(0.2, 4)), 0.2, accuracy: 1e-4)
         XCTAssertGreaterThan(LanderTextures.toksvig(meanNormalLength: 0.98, alpha2: pow(0.2, 4)), 0.35)
