@@ -74,7 +74,7 @@ enum TerrainBuilder {
             }
         }
 
-        timed("  rocks") { buildRocks(scene: scene, terrain: terrain, materials: materials, stats: &stats) }
+        timed("  rocks") { buildRocks(scene: scene, terrain: terrain, materials: materials, stats: &stats, groundTree: tree) }
 
         if let path = config.debugPath("terrain-tiles.png") { writeTileMap(tree: tree, layout: layout, to: path) }
         if let path = config.debugPath("terrain-sitemap.png") {
@@ -205,7 +205,7 @@ enum TerrainBuilder {
         static let farMeshDistance: Float = 120
     }
 
-    static func buildRocks(scene: Scene, terrain: LunarTerrain, materials: Materials, stats: inout Stats) {
+    static func buildRocks(scene: Scene, terrain: LunarTerrain, materials: Materials, stats: inout Stats, groundTree: TerrainQuadtree? = nil) {
         let rocks = terrain.layout.rocks
         let shapes = (0..<RockScatter.shapeCount).map { RockMeshes.shape($0) }
         // Instanced shapes with LODs for the rocks ≥ 0.5 m (and every mapped rock).
@@ -286,6 +286,13 @@ enum TerrainBuilder {
         // Soil fillets: a ring of soil banked against each rock of 8 cm or more within 150 m, in the
         // terrain's own material and albedo. The ground carries a low supporting drift;
         // these fitted banks carry the irregular contact above it.
+        // Match the tile beneath each bank, including the far texture's world scale.
+        let soilDetails: [(near: Bool, uvScale: Float)] = rocks.map { r in
+            guard let tree = groundTree,
+                  let tile = tree.leaf(atLattice: Int(floor(r.position.x / tree.baseCell)) + tree.half,
+                                       Int(floor(r.position.y / tree.baseCell)) + tree.half) else { return (true, 0.5) }
+            return tile.level <= 3 ? (true, 0.5) : (false, 1 / (256 * tree.cellSize(tile.level)))
+        }
         var fillets = [MeshGeometry?](repeating: nil, count: rocks.count)
         let candidates = rocks.indices.filter { RockFillet.wanted(rocks[$0]) }
         fillets.withUnsafeMutableBufferPointer { buf in
@@ -300,7 +307,9 @@ enum TerrainBuilder {
                                                    erosion: small ? RockLook.smallErosion[r.shape % 3] : 0,
                                                    lumps: small ? RockLook.smallLumps : (r.boulder ? RockLook.boulderLumps : RockLook.blockLumps),
                                                    knobs: r.boulder ? RockLook.boulderKnobs : 0)
-                    base[i] = RockFillet.ring(r, rock: unit, transform: transforms[i], terrain: terrain)
+                    base[i] = RockFillet.ring(r, rock: unit, transform: transforms[i], terrain: terrain,
+                                              uvScale: soilDetails[i].uvScale,
+                                              footprint: { TerrainMeshGenerator.footprint(cell: TerrainDetail.cell($0, layout: terrain.layout)) })
                 }
             }
         }
@@ -309,7 +318,7 @@ enum TerrainBuilder {
             if let f = fillets[i] {
                 let key = cellKey(r.position)
                 var entry = cells[key] ?? (MeshBatch(), MeshBatch())
-                entry.0.add(f, materials.near)
+                entry.0.add(f, soilDetails[i].near ? materials.near : materials.far)
                 cells[key] = entry
                 filletTriangles += f.indices.count / 3
             }

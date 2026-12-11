@@ -145,7 +145,13 @@ struct LunarTerrain: Sendable {
             let r = simd_length(q) / irregular
             if r >= reach { continue }
             let radius = 0.5 * (m.radii.x + m.radii.y)
-            let delta = m.shape.profile(r, crestWidening: fp / radius * 0.5)
+            var shape = m.shape
+            if m.diameter < 20 {
+                let wall = TMath.smoothstep(0.1, 0.65, r) * (1 - TMath.smoothstep(1, reach, r))
+                shape.depth *= 1 + 0.12 * sin(angle + phase) * wall
+                shape.crest *= 1 + 0.3 * sin(2 * angle - phase)
+            }
+            let delta = shape.profile(r, crestWidening: fp / radius * 0.5)
                 + CraterPopulation.ejecta(q, r: r, radius: radius, freshness: m.freshness, footprint: fp)
             if m.replaces && r < 1 {
                 let w = 1 - TMath.smoothstep(0.78, 1.0, r)
@@ -318,9 +324,18 @@ struct LunarTerrain: Sendable {
     static func mappedCatalogue() -> [MappedCrater] {
         func crater(_ name: String, _ x: Float, _ z: Float, _ d: Float, depth: Float, rim: Float, crest: Float, reach: Float,
                     fresh: Float, floor: Float = 0, wall: Float = 2, rx: Float? = nil, rz: Float? = nil, replaces: Bool = false) -> MappedCrater {
-            MappedCrater(name: name, centre: SIMD2(x, z), radii: SIMD2(rx ?? d / 2, rz ?? d / 2),
-                         shape: CraterShape(depth: depth, rim: rim, floor: floor, wallPower: wall, crest: crest, reach: reach),
-                         freshness: fresh, replaces: replaces)
+            var shape = CraterShape(depth: depth, rim: rim, floor: floor, wallPower: wall, crest: crest, reach: reach)
+            if d < 20 {
+                // Stable local morphology, independent of catalogue order and positions.
+                let v = 0.5 + 0.5 * sin(x * 1.71 + z * 2.39)
+                let u = 0.5 + 0.5 * sin(x * 2.13 - z * 0.91)
+                shape.depth *= 0.9 + 0.2 * u
+                shape.wallPower = max(1.3, wall - 0.35 + 0.9 * v)
+                shape.crest *= 0.65 + 0.7 * u
+                shape.floor = max(floor, (1 - fresh) * 0.16 * v)
+            }
+            return MappedCrater(name: name, centre: SIMD2(x, z), radii: SIMD2(rx ?? d / 2, rz ?? d / 2),
+                                shape: shape, freshness: fresh, replaces: replaces)
         }
         return [
             // Far: Cat's Paw (~6 km, ~2 km across). The low hills it makes on the western skyline are

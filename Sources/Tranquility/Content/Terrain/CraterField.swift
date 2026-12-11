@@ -160,13 +160,18 @@ struct CraterPopulation: Sendable {
     /// the overview, which the photographs do not show.) Craters wider than ~20 m reach
     /// the base of the regolith (3-6 m) and get flat floors.
     static func makeCrater(centre: SIMD2<Float>, diameter: Float, kind: Float, a: Float, b: Float, c: Float, e: Float) -> PopulationCrater {
+        // Local craters also vary within each age class; retain the broad profiles
+        // above 40 m and beyond the site so regional relief and mapped blocks stay put.
+        let local = diameter < 40 && simd_length_squared(centre) < 150 * 150
         var shape = CraterShape(depth: 0, rim: 0)
         var fresh: Float
         if kind < 0.10 {
             fresh = 0.75 + 0.25 * a
             shape.depth = diameter * (0.14 + 0.05 * a)
             shape.rim = diameter * (0.022 + 0.01 * b)
-            shape.crest = 0.055
+            shape.crest = local ? 0.025 + 0.065 * c : 0.055
+            shape.wallPower = local ? 1.65 + 1.15 * e : 2
+            shape.floor = local ? 0.12 * b * b : 0
             shape.reach = 2.0 + 0.3 * b
         } else if kind < 0.40 {
             fresh = 0.25 + 0.25 * a
@@ -174,14 +179,16 @@ struct CraterPopulation: Sendable {
             shape.rim = diameter * (0.008 + 0.009 * a * b)
             shape.crest = 0.35 + 0.3 * b
             shape.reach = 1.6 + 0.3 * b
-            shape.wallPower = 1.8
+            shape.wallPower = local ? 1.35 + 1.25 * e : 1.8
+            shape.floor = local ? 0.18 * c * c : 0
         } else {
             fresh = 0.12 * a
             shape.depth = diameter * (0.035 + 0.025 * a)
             shape.rim = diameter * 0.002 * b
             shape.crest = 1.3 + 0.6 * b
             shape.reach = 1.45 + 0.2 * b
-            shape.wallPower = 1.7
+            shape.wallPower = local ? 1.3 + 0.85 * e : 1.7
+            shape.floor = local ? 0.2 * c : 0
         }
         // Regolith 3-6 m thick: bigger craters get a flat floor and steeper walls.
         let regolith: Float = 4.5
@@ -239,9 +246,10 @@ struct CraterPopulation: Sendable {
                         guard fade > 0 else { return }
                         // Uneven rim: second and third azimuthal harmonics.
                         // (Faded in from 0.3 to 0.7 of the radius: no step inside the bowl.)
+                        let local = c.radius < 20 && simd_length_squared(c.centre) < 150 * 150
                         var rimScale: Float = 1
                         if r > 0.3 {
-                            let inv = 1 / max(r, 1e-4)
+                            let inv = 1 / max(local ? radial : r, 1e-4)
                             let cs = d.x * inv, sn = d.y * inv
                             let c2 = cs * cs - sn * sn, s2 = 2 * cs * sn
                             let c3 = cs * (4 * cs * cs - 3), s3 = sn * (3 - 4 * sn * sn)
@@ -250,6 +258,14 @@ struct CraterPopulation: Sendable {
                         }
                         var shape = c.shape
                         shape.rim *= rimScale
+                        // Off-centre settling and slumped walls: preserve the centre and
+                        // outer reach while breaking the rotationally uniform bowl.
+                        if local {
+                            let slope = sin(angle + c.harmonic.z * 29)
+                            let wall = TMath.smoothstep(0.1, 0.65, r) * (1 - TMath.smoothstep(1, shape.reach, r))
+                            shape.depth *= 1 + (0.08 + 0.1 * (1 - c.freshness)) * slope * wall
+                            shape.crest *= 1 + 0.35 * sin(angle * 2 + c.harmonic.w * 31)
+                        }
                         let widen = footprint / max(c.radius, 1e-4) * 0.5
                         h += (shape.profile(r, crestWidening: widen)
                               + Self.ejecta(d, r: r, radius: c.radius, freshness: c.freshness, footprint: footprint)) * fade

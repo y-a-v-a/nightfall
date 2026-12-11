@@ -14,7 +14,7 @@ enum RockFillet {
     }
 
     static func segments(_ r: RockPlacement) -> Int {
-        r.diameter < 0.2 ? 8 : (r.diameter < 0.5 ? 12 : (simd_length(r.position) < 40 ? 48 : 24))
+        r.diameter < 0.2 ? 24 : (r.diameter < 0.5 ? 32 : (simd_length(r.position) < 40 ? 48 : 32))
     }
 
     /// Close banks must meet the rendered rock, whose snapped fracture outline can differ
@@ -34,7 +34,8 @@ enum RockFillet {
         return (1.05 + 0.3 * broad + 0.16 * fine, 1 + 0.35 * broad + 0.15 * fine)
     }
 
-    static func ring(_ r: RockPlacement, rock: MeshGeometry, transform m: simd_float4x4, terrain: LunarTerrain) -> MeshGeometry? {
+    static func ring(_ r: RockPlacement, rock: MeshGeometry, transform m: simd_float4x4, terrain: LunarTerrain,
+                     uvScale: Float = 0.5, footprint: (SIMD2<Float>) -> Float = { _ in 0.02 }) -> MeshGeometry? {
         let n = segments(r)
         let c = r.position
         let bed = terrain.bedHeight(x: c.x, z: c.y, footprint: max(0.01, r.radius * 0.3))
@@ -93,20 +94,20 @@ enum RockFillet {
             reach[k] = max(0.01, min(measured[(k + n - 1) % n], measured[(k + 1) % n]))
         }
         func ground(_ p: SIMD2<Float>) -> Float {
-            terrain.sample(p, footprint: 0.02, prints: true, fillets: false).height
+            terrain.sample(p, footprint: footprint(p)).height
         }
         // Fit the lower rows too: a slab often flares outward below the contact slice.
         // Using only the upper outline can put the entire bank underneath that flare.
         let offsets: [Float] = [0, 0.18, 0.9, 2.5]
-        let lifts: [Float] = [1, 0.65, 0.18, 0]
+        let lifts: [Float] = [1, 0.45, 0.025, 0]
         var positions = [[SIMD3<Float>]]()
         for row in 0..<4 {
             let heights = (0..<n).map { k -> Float in
                 let w = r.filletWidth * variation[k].width
                 let p = c + directions[k] * (reach[k] + w * offsets[row])
                 if row == 0 { return contact[k] }
-                if row == 3 { return ground(p) - 0.004 - 0.03 * w }
-                return ground(p) + fh * variation[k].height * lifts[row]
+                if row == 3 { return ground(p) - 0.0005 }
+                return ground(p) + max(0, contact[k] - ground(p)) * lifts[row]
             }
             let lower = row == 1 || row == 2 ? slice(heights) : reach
             positions.append((0..<n).map { k in
@@ -117,7 +118,7 @@ enum RockFillet {
                     rad = max(rad, simd_length(SIMD2(previous.x, previous.z) - c) + 0.08 * w)
                 }
                 let p = c + directions[k] * rad
-                let y = row == 3 ? ground(p) - 0.004 - 0.03 * w : heights[k]
+                let y = row == 3 ? ground(p) - 0.0005 : heights[k]
                 return SIMD3(p.x, y, p.y)
             })
         }
@@ -126,11 +127,12 @@ enum RockFillet {
         for row in 0..<4 {
             for k in 0..<n {
                 let p = positions[row][k]
-                let tuck: [Float] = [0.78, 0.94, 1, 1]
-                let col = simd_clamp(terrain.albedo(x: p.x, z: p.z) * tuck[row] / TerrainMeshGenerator.albedoScale,
+                let q = SIMD2(p.x, p.z)
+                let sample = terrain.sample(q, footprint: footprint(q))
+                let col = simd_clamp(terrain.albedo(q, fresh: sample.fresh, printInside: sample.printInside) / TerrainMeshGenerator.albedoScale,
                                      SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1))
                 g.vertices.append(Vertex(position: p, normal: SIMD3(0, 1, 0), tangent: SIMD4(1, 0, 0, -1),
-                                         uv0: SIMD2(p.x, p.z) * 0.5, color: ColorMath.packRGBA8(SIMD4(col, 1))))
+                                         uv0: SIMD2(p.x, p.z) * uvScale, color: ColorMath.packRGBA8(SIMD4(col, 1))))
             }
         }
         for ringIndex in 0..<3 {
@@ -152,7 +154,16 @@ enum RockFillet {
             for i in ids { normals[i] += normal }
         }
         for i in g.vertices.indices {
-            let normal = simd_normalize(normals[i] + SIMD3(0, 1e-10, 0))
+            let p = g.vertices[i].position
+            let q = SIMD2(p.x, p.z)
+            let e = max(0.02, 0.5 * footprint(q))
+            let groundNormal = simd_normalize(SIMD3<Float>(
+                ground(q - SIMD2(e, 0)) - ground(q + SIMD2(e, 0)), 2 * e,
+                ground(q - SIMD2(0, e)) - ground(q + SIMD2(0, e))))
+            // Fade the bank slope into the underlying soil before the buried rim.
+            let blend: [Float] = [0, 0, 0.85, 1]
+            let bankNormal = simd_normalize(normals[i] + SIMD3(0, 1e-10, 0))
+            let normal = simd_normalize(bankNormal * (1 - blend[i / n]) + groundNormal * blend[i / n])
             g.vertices[i].normal = normal
             let tangent = simd_normalize(SIMD3<Float>(1, 0, 0) - normal * normal.x)
             g.vertices[i].tangent = SIMD4(tangent, -1)
