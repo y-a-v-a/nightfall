@@ -51,7 +51,7 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 | ![ground.littlewest](ground.littlewest.png) | From Little West's rim, 60 m east, back to the stage through a 100 mm lens | `ground.littlewest` |
 | ![ground.lroc](ground.lroc.png) | The site from straight above, as the Lunar Reconnaissance Orbiter sees it | `ground.lroc` |
 | ![earth](earth.png) | The Earth through a 400 mm lens: the phase lit from the Sun, the thin blue limb | `earth` |
-| ![earthrise](earthrise.png) | The Earth over the descent stage through a 100 mm lens, from low beside its sunlit east face (after AS11-40-5924, whose ascent stage left in 1969) | `earthrise` |
+| ![earthrise](earthrise.png) | The Earth over the descent stage through a 95 mm lens, from low by its north-east corner: the north leg's strut in full sun climbing to the deck, the Earth just above where it meets the stage (after AS11-40-5924, whose ascent stage left in 1969) | `earthrise` |
 
 ## The visitors
 

@@ -33,12 +33,16 @@ enum TranquilityCameras {
                               focus: 1000)
         // The Earth above the descent stage (after AS11-40-5924, which has the ascent stage under it; that
         // left in 1969). The Earth stands 59° up, so the stage can only be under it from within ~3 m:
-        // low beside the east face through a 100 mm lens, the Earth (a sixth of the frame's height) over
-        // the gap between two of the deck's blanketed quads, the sunlit gold foil of the face, the deck's
-        // edge and the east leg's strut across the lower third. Exposed for the sunlit foil, which is
-        // also right for the Earth's clouds. (Before: 105 mm from beside the pad, three quarters black
-        // sky, two quads filling the foreground and the Earth over one of them.)
-        cams["earthrise"] = aimed(x: 4.7, z: -0.07, height: 0.25, bearing: 273, pitch: 55.3, focal: 100, focus: 1000)
+        // low by the north-east corner, outside the octagon, looking west along the north face through
+        // a 95 mm lens. The north leg's primary strut, its gold foil in full sun, climbs from the lower
+        // right to the deck edge, and the Earth (a sixth of the frame's height) stands in the black sky
+        // just above where it meets the stage; the sunlit foil of the NE quad face fills the left edge.
+        // Focused at 4.6 m and stopped down to f/22 (1/30 s, the same exposure as f/8 at 1/250 s, right
+        // for the sunlit foil and the Earth's clouds) so the strut 2.3 m off and the Earth share the
+        // least blur. (Before: low beside the east face, the Earth over the gap between two quads, the
+        // lower half close-up blanket bundles at the deck's corners, out of focus.)
+        cams["earthrise"] = aimed(x: 1.72, z: -2.41, height: 0.2, bearing: 273, pitch: 55.3, focal: 95, aperture: 22,
+                                  shutter: 1.0 / 30, focus: 4.6)
         cams["overview"] = aimed(x: 45, z: 45, height: 30, bearing: 315, pitch: -25)
         cams.merge(regraded) { current, _ in current }
         cams.merge(ItemCameras.all) { current, _ in current }

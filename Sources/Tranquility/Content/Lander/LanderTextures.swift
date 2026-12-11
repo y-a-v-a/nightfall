@@ -53,22 +53,34 @@ enum LanderTextures {
         return s
     }
 
-    /// The film's broad facets over one repeat (n × n texels, wrapping): a Voronoi tiling of
-    /// ~70 sites, 4-10 cm across, each facet a plane tilted `foilFacetTilt` in its own direction,
-    /// the tilts blended over ~2 mm at the creases between them. Returns each texel's slope.
+    /// The film's broad facets over one repeat (n × n texels, wrapping): an additively weighted
+    /// Voronoi tiling of ~70 sites scattered at random (not on a jittered grid), each with its
+    /// own head start, so the facets run from ~2 to ~12 cm with slightly bent borders (weights
+    /// that scale the distance instead drew round cells: bubble wrap); each facet a
+    /// plane tilted `foilFacetTilt` in its own direction, the tilts blended over ~3 mm at the
+    /// creases between them. Returns each texel's slope. (A jittered 9 × 9 grid of equal
+    /// cells, its creases blended over 2 mm, read on a sunlit panel as a regular honeycomb of
+    /// bright-edged cells.)
     static func foilFacets(n: Int) -> [SIMD2<Float>] {
         var rng = ContentRNG(seed: 0xFACE7)
-        let g = 9
-        var sites: [(p: SIMD2<Float>, slope: SIMD2<Float>)] = []
-        for j in 0..<g {
-            for i in 0..<g where rng.chance(0.85) {
-                let p = (SIMD2(Float(i), Float(j)) + 0.5 + SIMD2(rng.range(-0.42, 0.42), rng.range(-0.42, 0.42))) / Float(g)
-                let a = rng.range(0, 2 * .pi)
-                let t = rng.range(foilFacetTilt.lowerBound, foilFacetTilt.upperBound)
-                sites.append((p, SIMD2(cos(a), sin(a)) * t))
+        var sites: [(p: SIMD2<Float>, w: Float, slope: SIMD2<Float>)] = []
+        var tries = 0
+        while sites.count < 72 && tries < 5000 {
+            tries += 1
+            let p = SIMD2(rng.unit(), rng.unit())
+            // Keep sites apart (no slivers); the head start sets each facet's size.
+            let w = 0.035 * pow(rng.unit(), 1.6)
+            let crowded = sites.contains { q in
+                var d = p - q.p
+                d -= SIMD2(d.x.rounded(), d.y.rounded())
+                return simd_length(d) < 0.03 + max(w, q.w)
             }
+            if crowded { continue }
+            let a = rng.range(0, 2 * .pi)
+            let t = rng.range(foilFacetTilt.lowerBound, foilFacetTilt.upperBound)
+            sites.append((p, w, SIMD2(cos(a), sin(a)) * t))
         }
-        let edge: Float = 0.004   // 2 mm
+        let edge: Float = 0.012   // 6 mm
         var out = [SIMD2<Float>](repeating: .zero, count: n * n)
         out.withUnsafeMutableBufferPointer { buf in
             let base = buf.baseAddress!
@@ -80,7 +92,7 @@ enum LanderTextures {
                     for site in sites {
                         var d = p - site.p
                         d -= SIMD2(d.x.rounded(), d.y.rounded())
-                        let dd = simd_length(d)
+                        let dd = simd_length(d) - site.w
                         if dd < d1 { d2 = d1; s2 = s1; d1 = dd; s1 = site.slope } else if dd < d2 { d2 = dd; s2 = site.slope }
                     }
                     // (d2 - d1) is about twice the distance to the crease.

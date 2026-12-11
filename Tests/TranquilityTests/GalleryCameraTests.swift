@@ -48,18 +48,27 @@ final class GalleryCameraTests: XCTestCase {
     }
 
     /// The earthrise has the descent stage under the Earth: the Earth stands 59° up, so the camera is
-    /// low and within ~3 m of the stage's east face, looking along the Earth's azimuth, with the Earth
-    /// centred across the frame and in its upper part (the stage's deck and quads fill the lower third;
-    /// three quarters black sky was the complaint before).
+    /// low and within ~3 m of the stage, looking along the Earth's azimuth, with the Earth centred
+    /// across the frame and in its upper part, right above the north leg's sunlit primary strut where
+    /// it meets the stage (the close-up blanket bundles on the deck's corners that filled the lower
+    /// half from beside the east face were the complaint before; three quarters black sky before that).
     func testEarthriseHasTheStageUnderTheEarth() throws {
         let c = try camera("earthrise")
         let earth = try XCTUnwrap(frame(c, c.position + TranquilityConfig().earthDirection * 1000))
         XCTAssertLessThan(abs(earth.x), 0.25, "the Earth is off centre: \(earth)")
         XCTAssertGreaterThan(earth.y, 0.3, "the Earth is not above the stage: \(earth)")
         XCTAssertLessThan(earth.y, 0.8, "the Earth is at the frame's edge: \(earth)")
-        XCTAssertGreaterThan(c.position.x, LanderLayout.beamEnd, "the camera is under the stage")
-        XCTAssertLessThan(c.position.x - LanderLayout.beamEnd, 3, "the stage is too far off to be under the Earth")
+        let flat = simd_length(SIMD2(c.position.x, c.position.z))
+        XCTAssertGreaterThan(flat, LanderLayout.acrossCorners / 2 + 0.3, "the camera is under the stage")
         XCTAssertLessThan(c.position.y - LunarTerrain.shared.height(x: c.position.x, z: c.position.z), 1, "the camera is not low")
+        // The strut's top (where it meets the outrigger) under the Earth: in frame, below the Earth and
+        // near the middle, close enough to the camera to be a subject.
+        let top = Site.world(lander: LanderLayout.strutTop(.north))
+        XCTAssertLessThan(simd_distance(c.position, top), 4, "the strut is too far off to be under the Earth")
+        let s = try XCTUnwrap(frame(c, top), "the strut's top is behind the camera")
+        XCTAssertLessThan(max(abs(s.x), abs(s.y)), 0.6, "the strut's top is at \(s), not near the middle")
+        XCTAssertLessThan(s.y, earth.y - 0.4, "the strut's top is not under the Earth: \(s) vs \(earth)")
+        XCTAssertLessThan(abs(s.x - earth.x), 0.3, "the strut's top is not under the Earth: \(s) vs \(earth)")
     }
 
     // MARK: Framings

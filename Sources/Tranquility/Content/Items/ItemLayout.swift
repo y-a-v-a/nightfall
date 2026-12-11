@@ -234,10 +234,14 @@ enum ItemLayout {
                 }
                 let d = band.rMin + (band.rMax - band.rMin) * pow(rng.unit(), 1.4)
                 let p = bearingVector(bearing) * d
-                // Size 5–50 cm, mostly small (log-uniform, skewed).
-                let size = 0.05 * pow(10, pow(rng.unit(), 1.3))
+                // Size 5–32 cm, mostly small (log-uniform, skewed); bigger sheets lay on the soil
+                // as one broad mirror that flashed white at a camera looking towards the sun.
+                let size = 0.05 * pow(10, 0.8 * pow(rng.unit(), 1.3))
                 let kindRoll = rng.unit()
-                let kind: FoilKind = kindRoll < 0.42 ? .kapton : kindRoll < 0.64 ? .agedKapton : kindRoll < 0.88 ? .mylar : .inconel
+                // Mylar (silver both sides) is the thin outer film that shredded small; a scrap of
+                // it a hand across or more caught the sun up-sun as a white card on the soil.
+                var kind: FoilKind = kindRoll < 0.48 ? .kapton : kindRoll < 0.74 ? .agedKapton : kindRoll < 0.88 ? .mylar : .inconel
+                if kind == .mylar && size > 0.16 { kind = .kapton }
                 let s = Scrap(centre: p, size: size, heading: rng.range(0, 360), kind: kind, seed: rng.next())
                 guard clear(p, size * 0.5) else { continue }
                 out.append(s)

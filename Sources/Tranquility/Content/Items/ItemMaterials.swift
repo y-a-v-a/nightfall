@@ -159,10 +159,12 @@ struct ItemMaterials {
             f.normalScale = 0.3
             return scene.add(f)
         }
-        foilGold = foil("items.foil.gold", SIMD3(0.78, 0.50, 0.17), 0.38)
-        foilAged = foil("items.foil.aged", SIMD3(0.45, 0.24, 0.09), 0.45)
-        foilSilver = foil("items.foil.silver", SIMD3(0.84, 0.84, 0.85), 0.36)
-        foilInconel = foil("items.foil.inconel", SIMD3(0.42, 0.40, 0.37), 0.5)
+        // Rough enough, and the silver dulled enough, that a face turned square to an up-sun
+        // camera reads as a bright sheen on a crumpled piece rather than a clipped white card.
+        foilGold = foil("items.foil.gold", SIMD3(0.70, 0.45, 0.16), 0.62, metallic: 0.9)
+        foilAged = foil("items.foil.aged", SIMD3(0.42, 0.23, 0.09), 0.66, metallic: 0.9)
+        foilSilver = foil("items.foil.silver", SIMD3(0.62, 0.62, 0.62), 0.6, metallic: 0.9)
+        foilInconel = foil("items.foil.inconel", SIMD3(0.40, 0.38, 0.35), 0.66)
 
         // Chromel-R: cloth woven from fine nickel-chromium wire. Silvery grey with a metal sheen off
         // the threads, so a fold catching the light brightens like brushed steel rather than chalk,
@@ -204,10 +206,10 @@ struct ItemMaterials {
             goldAnodised: R(base: SIMD3(0.72, 0.58, 0.36), dust: dullMetal, strength: 0.5),
             kapton: R(base: SIMD3(0.62, 0.30, 0.10), dust: SIMD3(0.36, 0.26, 0.16), strength: 0.35),
             mylar: R(base: SIMD3(0.80, 0.80, 0.81), dust: dullMetal, strength: 0.4),
-            foilGold: R(base: SIMD3(0.78, 0.50, 0.17), dust: SIMD3(0.42, 0.3, 0.16), strength: 0.3),
-            foilAged: R(base: SIMD3(0.45, 0.24, 0.09), dust: SIMD3(0.3, 0.2, 0.12), strength: 0.3),
-            foilSilver: R(base: SIMD3(0.84, 0.84, 0.85), dust: dullMetal, strength: 0.3),
-            foilInconel: R(base: SIMD3(0.42, 0.40, 0.37), dust: SIMD3(0.3, 0.28, 0.25), strength: 0.3),
+            foilGold: R(base: SIMD3(0.70, 0.45, 0.16), dust: SIMD3(0.42, 0.3, 0.16), strength: 0.3),
+            foilAged: R(base: SIMD3(0.42, 0.23, 0.09), dust: SIMD3(0.3, 0.2, 0.12), strength: 0.3),
+            foilSilver: R(base: SIMD3(0.62, 0.62, 0.62), dust: dullMetal, strength: 0.3),
+            foilInconel: R(base: SIMD3(0.40, 0.38, 0.35), dust: SIMD3(0.3, 0.28, 0.25), strength: 0.3),
         ]
     }
 }
@@ -289,11 +291,12 @@ enum ItemTextures {
 
     // MARK: Chromel-R
 
-    /// One chromel texture repeat covers `chromelUVScale` m of cloth: 24 basket-weave cells of
-    /// two yarns over two under, so a yarn is ~2 mm wide (a flat bundle of fine wires; a finer
-    /// weave fell under a pixel in the gallery's close-up and shimmered into moiré).
+    /// One chromel texture repeat covers `chromelUVScale` m of cloth: 14 basket-weave cells of
+    /// two yarns over two under, so a yarn is ~3.6 mm wide (a flat bundle of fine wires; a finer
+    /// weave fell under a pixel in the gallery's close-up and shimmered into moiré, and at 2 mm
+    /// it filtered away to flat white once its gloss and relief were tamed).
     static let chromelUVScale: Float = 0.1
-    static let chromelCells: Float = 24
+    static let chromelCells: Float = 14
 
     /// Height of the basket weave in [0, 1] at chromel uv (one repeat per unit).
     static func chromelWeave(_ u: Float, _ v: Float) -> Float {
@@ -317,8 +320,8 @@ enum ItemTextures {
             let w = chromelWeave(u, v)
             // Bright wire on the crowns, darker in the interstices where dust sits; a slow sheen
             // variation between the yarn bundles.
-            let bundle = Noise.tileable(u * 24, v * 24, period: 24, seed: 521)
-            let k: Float = 0.54 + 0.14 * w + 0.06 * (bundle - 0.5)
+            let bundle = Noise.tileable(u * 14, v * 14, period: 14, seed: 521)
+            let k: Float = 0.5 + 0.2 * w + 0.06 * (bundle - 0.5)
             return SIMD4(SIMD3(k, k, k * 0.985), 1)
         }
     }
@@ -327,15 +330,17 @@ enum ItemTextures {
         TextureGen.orm(name: "items.chromel.orm", width: 512) { u, v in
             let w = chromelWeave(u, v)
             // Satin on the crowns of the wires, rough in the dusty gaps; metal throughout but where dust fills the gaps.
-            // Dust-dulled: at 0.34 on the crowns the folds mirrored the black sky in wavy streaks
-            // that read as moiré.
-            return SIMD3(1, 0.72 - 0.2 * w, 0.55 + 0.4 * w)
+            // Dust-dulled, and nearly even across the yarns: a few texels a yarn at the gallery's
+            // distance, a glossier crown (0.34, then 0.52) beat against the folds' tilt and drew
+            // wavy streaks of mirrored sky that read as moiré. The weave shows in the albedo.
+            return SIMD3(1, 0.76 - 0.12 * w, 0.55 + 0.4 * w)
         }
     }
 
     static func chromelNormal() -> TextureAsset {
         TextureGen.normalMap(name: "items.chromel.normal", width: 1024, texelSize: chromelUVScale / 1024, strength: 1) { u, v in
-            chromelWeave(u, v) * 0.00015
+            // Shallow, for the same reason: steeper yarn slopes made the same streaks.
+            chromelWeave(u, v) * 0.00008
         }
     }
 
