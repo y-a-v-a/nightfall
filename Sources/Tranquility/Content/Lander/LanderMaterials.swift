@@ -23,6 +23,7 @@ struct LanderMaterials {
     let core: MaterialID        // the hidden body under the blankets
     let dusty: MaterialID       // facets of film coated with settled regolith
     let satin: MaterialID       // MESA pallet structure
+    let mylar: MaterialID       // MESA covers: aluminised Mylar blanket, satin
 
     /// Vertex tints (multiplied with the base colours above).
     enum Tint {
@@ -136,7 +137,8 @@ struct LanderMaterials {
         labels = scene.add(m)
 
         m = Material(name: "lander.cloth", baseColor: SIMD3(0.56, 0.53, 0.47), roughness: 0.88)
-        m.normalTexture = scene.add(LanderTextures.clothNormal())
+        let clothNormal = scene.add(LanderTextures.clothNormal())
+        m.normalTexture = clothNormal
         cloth = scene.add(m)
 
         core = scene.add(Material(name: "lander.core", baseColor: SIMD3(repeating: 0.02), roughness: 0.9))
@@ -151,5 +153,11 @@ struct LanderMaterials {
         m = Material(name: "lander.alu.satin", baseColor: SIMD3(0.55, 0.55, 0.54), metallic: 0.25, roughness: 0.55)
         m.normalTexture = aluNormal
         satin = scene.add(m)
+
+        // The MESA's thermal-blanket covers: aluminised Mylar, embossed and handled to a satin
+        // finish: it shows the light and the shapes under it, not a mirror image of the rocks.
+        m = Material(name: "lander.mesa.mylar", baseColor: SIMD3(0.74, 0.74, 0.76), metallic: 1, roughness: 0.42)
+        m.normalTexture = clothNormal
+        mylar = scene.add(m)
     }
 }
