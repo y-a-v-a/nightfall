@@ -58,9 +58,12 @@ enum ItemCameras {
         // One PLSS close up.
         let plss = L.item("plss.2").position
         cams["plss"] = look(from: plss + SIMD2(0.45, 1.3), height: 0.9, at: plss, targetHeight: 0.14, focal: 40)
-        // The sunlit edge of the pile from the south: a trash bag, the PLSS on its side, a
-        // LiOH canister, the LEC's loops.
-        cams["jettison.sun"] = look(from: SIMD2(-6.25, 4.75), height: 0.85, at: SIMD2(-6.15, 2.85), targetHeight: 0.05, focal: 32)
+        // The sunlit edge of the pile from the north, looking south and down out of the stage's shadow
+        // onto the sunlit soil beyond it: a LiOH canister and the LEC's loops on the left, a trash bag on
+        // the right, a PLSS on its side at the lower right; the sun from the left, shadows falling
+        // right. (From the south, looking north into the stage's shadow, the top half of the frame was
+        // black.)
+        cams["jettison.sun"] = look(from: SIMD2(-6.0, 0.9), height: 1.4, at: SIMD2(-6.0, 3.3), targetHeight: 0.05, focal: 28)
         // Two overshoes at the foot of the ladder, low and close. They lie deep in the stage's shadow, lit only
         // by the sunlit ground beyond it, so the exposure is for that shadow: f/2.8 at 1/15 s, seven stops over
         // the sunlit f/8 at 1/250 s (under 0.1 s, so the night set still re-exposes it).

@@ -29,19 +29,22 @@ enum JettisonBuilder {
             var t = IG.groundFrame(terrain, it.position, heading: it.heading, align: 1, footprint: 0.15)
             if pose == 1 { t = t * IG.translation(SIMD3(0, 0.07, 0)) * IG.rotation(IG.deg(r.range(80, 100)), SIMD3(1, 0, 0)) }
             if pose == 2 { t = t * IG.translation(SIMD3(0, 0.1, 0)) * IG.rotation(.pi, SIMD3(1, 0, 0)) }
-            // Bedded in the loose soil, and the soft upper pressed flat where it lies on it.
-            let bed: Float = pose == 0 ? 0.012 : 0.02
-            cluster.add(name, IG.slumpOnGround(IG.settle(local, t, sink: bed, terrain), band: pose == 0 ? 0.012 : 0.035, terrain))
+            // Rested on the soil (the sole rocks onto the bumps it lies across) and bedded in it, and
+            // the soft upper pressed flat where it lies on it. Upright, the sole's rim and tread sink
+            // in all round, so no daylight shows under its toe or heel.
+            let bed: Float = pose == 0 ? 0.016 : 0.02
+            cluster.add(name, IG.slumpOnGround(IG.rest(local, t, sink: bed, terrain), band: pose == 0 ? 0.02 : 0.035, terrain))
         }
         for name in ["lioh.1", "lioh.2"] {
             let it = L.item(name)
             let t = IG.groundFrame(terrain, it.position, heading: it.heading, footprint: 0.15) * IG.rotation(.pi / 2, SIMD3(1, 0, 0))
-            cluster.add(name, IG.settle(liohCanister(m), t, sink: 0.012, terrain))
+            cluster.add(name, IG.rest(liohCanister(m), t, sink: 0.015, terrain))
         }
         do {
             let it = L.item("lioh.container")
             let t = IG.groundFrame(terrain, it.position, heading: it.heading, footprint: 0.22)
-            cluster.add(it.name, IG.settle(bag(size: SIMD3(0.46, 0.24, 0.26), flap: true, handles: true, lumps: 0.008, m, rng: &r), t, sink: 0.015, terrain))
+            let local = bag(size: SIMD3(0.46, 0.24, 0.26), flap: true, handles: true, lumps: 0.008, m, rng: &r)
+            cluster.add(it.name, IG.slumpOnGround(IG.rest(local, t, sink: 0.015, terrain), band: 0.03, terrain))
         }
         // Sacks: (length, radius, height, tone, roll). Beta cloth yellows and greys unevenly.
         let sacks: [(String, Float, Float, Float, SIMD3<Float>, Float)] = [
@@ -52,12 +55,15 @@ enum JettisonBuilder {
         for (name, length, radius, height, tone, roll) in sacks {
             let it = L.item(name)
             let t = IG.groundFrame(terrain, it.position, heading: it.heading, footprint: 0.2) * IG.rotation(IG.deg(roll), SIMD3(1, 0, 0))
-            cluster.add(name, IG.settle(sack(length: length, radius: radius, height: height, tone: tone, m, rng: &r), t, sink: 0.02, terrain))
+            // Slumped: the full sack's weight presses its underside onto the bumps and into the hollows.
+            let local = sack(length: length, radius: radius, height: height, tone: tone, m, rng: &r)
+            cluster.add(name, IG.slumpOnGround(IG.rest(local, t, sink: 0.02, terrain), band: 0.04, terrain))
         }
         for name in ["bag.jettison.trash.1", "bag.jettison.trash.2"] {
             let it = L.item(name)
             let pad = MeshBatch.single(padding(size: it.radius * 1.6, rng: &r), m.fabric)
-            cluster.add(name, IG.settle(pad, IG.groundFrame(terrain, it.position, heading: it.heading, footprint: 0.1), sink: 0.006, terrain))
+            cluster.add(name, IG.slumpOnGround(IG.settle(pad, IG.groundFrame(terrain, it.position, heading: it.heading, footprint: 0.1), sink: 0.006, terrain),
+                                               band: 0.015, terrain))
         }
         cluster.add("lec", lec(m, terrain: terrain, rng: &r), weather: 0)
         placeRigid(&cluster, "camera.hasselblad.iva", hasselblad(data: false, m), roll: 90, terrain: terrain)
@@ -66,10 +72,13 @@ enum JettisonBuilder {
         placeRigid(&cluster, "memorial", memorialPacket(m, rng: &r), roll: 0, terrain: terrain, sink: 0.008)
         cluster.add("sampler.handle", samplerHandle(m, terrain: terrain))
         placeRigid(&cluster, "tool.scoop", scoop(m), roll: 0, terrain: terrain)
-        placeRigid(&cluster, "tool.extension", extensionHandle(m), roll: 0, terrain: terrain)
-        placeRigid(&cluster, "tool.tongs", shifted(tongs(m), 0.06), roll: 90, terrain: terrain)
-        placeRigid(&cluster, "tool.gnomon", gnomon(m), roll: 90, terrain: terrain)
-        placeRigid(&cluster, "tool.hammer", hammer(m), roll: 90, terrain: terrain)
+        placeRigid(&cluster, "tool.extension", extensionHandle(m), roll: 0, terrain: terrain, sink: 0.005)
+        // The tongs lie on their T grip's side, trigger up, and the hammer with its head flat: stood on
+        // end (rolled 90°), the grip and the head propped each shaft 6–8 cm off the soil. The thin
+        // shafts bed only half a centimetre: deeper, the print rims they rest on cover them.
+        placeRigid(&cluster, "tool.tongs", shifted(tongs(m), 0.06), roll: 180, terrain: terrain, sink: 0.005)
+        placeRigid(&cluster, "tool.gnomon", gnomon(m, swing: 9), roll: gnomonRoll, terrain: terrain)
+        placeRigid(&cluster, "tool.hammer", hammer(m), roll: 0, terrain: terrain, sink: 0.005)
         cluster.add("kapton.cover", kaptonCover(m, terrain: terrain, rng: &r))
     }
 
@@ -81,11 +90,21 @@ enum JettisonBuilder {
     }
 
     /// A rigid object (local +X along its heading) lying on the soil, rolled `roll` degrees
-    /// about its long axis, tilted to the slope.
-    static func placeRigid(_ cluster: inout ItemCluster, _ name: String, _ local: MeshBatch, roll: Float, terrain: LunarTerrain, sink: Float = 0.01) {
+    /// about its long axis, tilted to the slope, then rocked onto its resting points and bedded
+    /// `sink` m into the soil (`IG.restTransform`).
+    static func placeRigid(_ cluster: inout ItemCluster, _ name: String, _ local: MeshBatch, roll: Float, terrain: LunarTerrain, sink: Float = 0.012) {
         let it = L.item(name)
         let t = IG.groundFrame(terrain, it.position, heading: it.heading, footprint: it.radius * 0.6) * IG.rotation(IG.deg(roll), SIMD3(1, 0, 0))
-        cluster.add(name, IG.settle(local, t, sink: sink, terrain))
+        cluster.add(name, IG.rest(local, t, sink: sink, terrain))
+    }
+
+    /// The gnomon lies on two of its three legs' feet and its gimbal ring: rolled so the middle of
+    /// the two lower legs points straight down (legs at 0.4 rad + k·120° round the rod, `gnomon`).
+    static var gnomonRoll: Float {
+        // Leg directions in the local YZ plane are (cos a, sin a); a roll of r about X turns them by r.
+        // The bisector of legs 0 and 1 is at 0.4 + 60°; turn it to −Y (270°).
+        let bisector: Float = 0.4 * 180 / .pi + 60
+        return 270 - bisector
     }
 
     // MARK: Soft-goods helpers
@@ -215,7 +234,7 @@ enum JettisonBuilder {
             t = t * IG.rotation(-.pi / 2, SIMD3(0, 0, 1)) * IG.rotation(IG.deg(-80), SIMD3(0, 1, 0))
         }
         t = t * IG.translation(SIMD3(0, -h / 2, -d / 2))
-        let final = IG.settleTransform(b, t, sink: 0.026, terrain)
+        let final = IG.restTransform(b, t, sink: 0.026, terrain)
         var world = MeshBatch()
         world.add(b, transform: final)
 
@@ -268,7 +287,7 @@ enum JettisonBuilder {
         let rcuPos = L.rcuPosition(it)
         let rcuT = IG.groundFrame(terrain, rcuPos, heading: it.heading + 40, footprint: 0.1) * IG.rotation(IG.deg(onBack ? 0 : 75), SIMD3(1, 0, 0))
         let rcu = remoteControlUnit(m)
-        let rcuFinal = IG.settleTransform(rcu, rcuT, sink: 0.01, terrain)
+        let rcuFinal = IG.restTransform(rcu, rcuT, sink: 0.012, terrain)
         var rcuWorld = MeshBatch()
         rcuWorld.add(rcu, transform: rcuFinal)
         // Its cable to the PLSS connector block.
@@ -882,7 +901,7 @@ enum JettisonBuilder {
         var b = MeshBatch()
         let it = L.item("sampler.handle")
         let d = L.bearingVector(it.heading)
-        let (a, e) = IG.restRod(it.position - d * 0.45, it.position + d * 0.45, radius: 0.011, sink: 0.004, terrain)
+        let (a, e) = IG.restRod(it.position - d * 0.45, it.position + d * 0.45, radius: 0.011, sink: 0.006, terrain)
         let ax = simd_normalize(e - a)
         b.add(Shapes.cylinder(from: a, to: a + ax * 0.5, radius: 0.011, segments: 10), m.aluminium)
         b.add(Shapes.cylinder(from: a + ax * 0.48, to: a + ax * 0.52, radius: 0.0135, segments: 10), m.black)
@@ -958,16 +977,24 @@ enum JettisonBuilder {
 
     /// The gnomon (not used on Apollo 11): a weighted rod with a grey scale, on gimbals in a
     /// three-legged stand, lying on its side.
-    static func gnomon(_ m: ItemMaterials) -> MeshBatch {
+    /// `swing` (degrees) turns the weighted rod on its gimbal about the ring's centre, its tip towards
+    /// the middle of legs 0 and 1: lying on those two legs, the rod falls on its gimbal until its tip
+    /// meets the soil instead of standing out level, 4 cm up, from the ring.
+    static func gnomon(_ m: ItemMaterials, swing: Float = 0) -> MeshBatch {
         var b = MeshBatch()
+        var rod = MeshBatch()
         // Rod along +X with alternating grey-scale bands.
         let bands: [Float] = [0.08, 0.6, 0.15, 0.45, 0.25, 0.35, 0.8]
         for (k, v) in bands.enumerated() {
             let x0 = -0.05 + Float(k) * 0.04
-            b.add(IG.tint(Shapes.cylinder(from: SIMD3(x0, 0, 0), to: SIMD3(x0 + 0.04, 0, 0), radius: 0.008, segments: 10), SIMD3(repeating: v * 0.6)), m.paint)
+            rod.add(IG.tint(Shapes.cylinder(from: SIMD3(x0, 0, 0), to: SIMD3(x0 + 0.04, 0, 0), radius: 0.008, segments: 10), SIMD3(repeating: v * 0.6)), m.paint)
         }
-        b.add(Shapes.lathe([SIMD2(0, 0), SIMD2(0.03, 0), SIMD2(0.03, 0.04), SIMD2(0, 0.04)], segments: 16)
+        rod.add(Shapes.lathe([SIMD2(0, 0), SIMD2(0.03, 0), SIMD2(0.03, 0.04), SIMD2(0, 0.04)], segments: 16)
               .transformed(by: IG.translation(SIMD3(-0.09, 0, 0)) * simd_float4x4(simd_quatf(from: SIMD3(0, 1, 0), to: SIMD3(1, 0, 0)))), m.aluminium)
+        let a: Float = 0.4 + .pi / 3
+        let down = SIMD3<Float>(0, cos(a), sin(a))
+        let pivot = SIMD3<Float>(-0.02, 0, 0)
+        b.add(rod, transform: IG.translation(pivot) * IG.rotation(IG.deg(swing), simd_cross(SIMD3(1, 0, 0), down)) * IG.translation(-pivot))
         // Gimbal ring and the three legs.
         var ring: [SIMD3<Float>] = []
         for k in 0..<16 { let a = Float(k) / 16 * 2 * .pi; ring.append(SIMD3(-0.02, cos(a) * 0.04, sin(a) * 0.04)) }
