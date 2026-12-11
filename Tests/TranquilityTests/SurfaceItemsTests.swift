@@ -472,6 +472,177 @@ final class SurfaceItemsTests: XCTestCase {
         XCTAssertEqual(gu / gv, 1, accuracy: 0.35, "relief slopes along and across the cloth differ: \(gu / gv)")
     }
 
+    // MARK: The flag's design
+
+    /// Fifty five-pointed stars in nine offset rows (6, 5, 6, …), each with a point up; thirteen
+    /// stripes, red at top and bottom; the canton over seven of them, 2/5 of the fly wide.
+    func testFlagHasFiftyStarsAndThirteenStripes() {
+        let W: Float = 1.52, H: Float = 0.91, texel: Float = 0.0005
+        let dx = 0.4 * W / 12, dy = H * 7 / 13 / 10
+        var stars = 0, perRow: [Int] = []
+        for r in 1...9 {
+            var n = 0
+            for c in 1...11 {
+                let s = ItemTextures.flagDesign(x: Float(c) * dx, y: Float(r) * dy, texel: texel).star
+                if (c + r) % 2 == 0 { XCTAssertGreaterThan(s, 0.99, "star \(c),\(r)"); n += 1 } else { XCTAssertLessThan(s, 0.01, "gap \(c),\(r)") }
+            }
+            stars += n; perRow.append(n)
+        }
+        XCTAssertEqual(stars, 50)
+        XCTAssertEqual(perRow, [6, 5, 6, 5, 6, 5, 6, 5, 6])
+        // A star, not a dot: in along its points, out between them; one point up (−y on the cloth).
+        let R: Float = 0.0616 * H / 2
+        XCTAssertLessThan(ItemTextures.starDistance(SIMD2(0, 0.9 * R), radius: R), 0, "the upward point")
+        XCTAssertGreaterThan(ItemTextures.starDistance(SIMD2(0, -0.9 * R), radius: R), 0, "between the lower points")
+        XCTAssertGreaterThan(ItemTextures.starDistance(SIMD2(0.6 * R * sin(.pi / 5), 0.6 * R * cos(.pi / 5)), radius: R), 0,
+                             "between two points at 0.6 R")
+        XCTAssertLessThan(ItemTextures.starDistance(SIMD2(0.3 * R, 0.1 * R), radius: R), 0, "the body")
+        let up = ItemTextures.flagDesign(x: 1 * dx, y: 1 * dy - 0.85 * R, texel: texel).star
+        let down = ItemTextures.flagDesign(x: 1 * dx, y: 1 * dy + 0.85 * R, texel: texel).star
+        XCTAssertGreaterThan(up, 0.9, "the point is up the hoist")
+        XCTAssertLessThan(down, 0.1)
+        // Stripes down the fly beyond the canton: red, white, … red.
+        for k in 0..<13 {
+            let red = ItemTextures.flagDesign(x: 1.2, y: (Float(k) + 0.5) * H / 13, texel: texel).red
+            XCTAssertEqual(red, k % 2 == 0 ? 1 : 0, accuracy: 0.01, "stripe \(k)")
+        }
+        let canton = ItemTextures.flagDesign(x: 0.4 * W - 0.01, y: H * 7 / 13 - 0.01, texel: texel)
+        XCTAssertEqual(canton.blue, 1, accuracy: 0.01)
+        XCTAssertEqual(canton.red, 0, accuracy: 0.01, "no stripes in the canton")
+        XCTAssertEqual(ItemTextures.flagDesign(x: 0.4 * W + 0.01, y: 0.1, texel: texel).blue, 0, accuracy: 0.01)
+    }
+
+    /// Bleached by 57 years of sun, but the design still reads: red is red, blue is blue, the white
+    /// the lightest and well short of clean white; the cloth is whole (no alpha cut-outs, which
+    /// drew a sawtooth comb along the hem) and the albedo is even (no blotches).
+    func testFlagIsFadedButReadable() throws {
+        let red = ItemTextures.flagRed, blue = ItemTextures.flagBlue, white = ItemTextures.flagWhite
+        func luma(_ c: SIMD3<Float>) -> Float { simd_dot(c, SIMD3(0.2126, 0.7152, 0.0722)) }
+        XCTAssertGreaterThan(red.x, 1.8 * red.y, "the red stripes are red")
+        XCTAssertGreaterThan(blue.z, 1.4 * blue.x, "the canton is blue")
+        XCTAssertGreaterThan(luma(white), 1.6 * luma(red), "white against red")
+        XCTAssertGreaterThan(luma(white), 2.4 * luma(blue), "stars against the canton")
+        XCTAssertLessThan(white.max(), 0.7, "faded, not clean white")
+        let flag = try XCTUnwrap(scene.materials.first { $0.name == "items.flag" })
+        XCTAssertNotEqual(flag.alphaMode, .mask)
+        let tex = scene.textures[try XCTUnwrap(flag.baseColorTexture).index]
+        guard case let .pixels(px) = tex.source else { return XCTFail("flag texture has no pixels") }
+        // Every texel opaque; the white stripes (a band through the middle of the second, away
+        // from the seams) vary by only a few per cent across the fly.
+        var opaque = true
+        for i in stride(from: 3, to: px.count, by: 4) where px[i] != 255 { opaque = false; break }
+        XCTAssertTrue(opaque, "alpha cut-outs in the cloth")
+        var values: [Float] = []
+        let row = Int(1.5 / 13 * Float(tex.height))
+        for x in stride(from: tex.width / 2, to: tex.width * 9 / 10, by: 4) {
+            values.append(ColorMath.srgbToLinear(Float(px[(row * tex.width + x) * 4 + 1]) / 255))
+        }
+        let mean = values.reduce(0, +) / Float(values.count)
+        let spread = values.map { abs($0 - mean) }.max()!
+        XCTAssertLessThan(spread / mean, 0.12, "the white stripe is blotchy: ±\(spread / mean)")
+    }
+
+    /// The staff of the solar-wind collector is a 1-inch tube (at walk-through distance a thinner
+    /// one fell under a pixel and drew a dashed line).
+    func testSolarWindStaffIsAnInchThick() {
+        XCTAssertGreaterThanOrEqual(2 * FlagBuilder.swcLowerRadius, 0.025)
+        XCTAssertGreaterThanOrEqual(2 * FlagBuilder.swcUpperRadius, 0.022)
+        XCTAssertLessThan(FlagBuilder.swcUpperRadius, FlagBuilder.swcLowerRadius, "the upper tube telescopes into the lower")
+    }
+
+    // MARK: Small props
+
+    /// The LRRR's carrying cover lies on the soil: a thin tray bedded a few millimetres in, nowhere
+    /// more than its own thickness and dish above the ground under it, soil banked against its rim,
+    /// and evenly filmed (no deposits drawn as soil on it, which blotched it like a cow's hide).
+    func testLRRRCoverLiesOnTheSoil() throws {
+        let cover = try piece("lrrr.cover")
+        let paint = try material("items.paint"), dust = try material("items.dust")
+        let tray = try XCTUnwrap(cover.batch.parts[paint])
+        var t = MeshBatch(); t.add(tray, paint)
+        let c = IG.clearance(t, terrain)
+        XCTAssertLessThan(c.min, -0.002, "the tray is not bedded in")
+        XCTAssertLessThan(c.max, 0.035, "the tray stands clear of the ground")
+        let skirt = try XCTUnwrap(cover.batch.parts[dust], "no soil banked against the rim")
+        let lows = skirt.vertices.filter { $0.position.y - terrain.height(x: $0.position.x, z: $0.position.z) < 0.001 }
+        XCTAssertGreaterThan(Float(lows.count), 0.1 * Float(skirt.vertices.count), "the skirt does not reach the ground")
+        for v in skirt.vertices { XCTAssertLessThan(v.position.y - terrain.height(x: v.position.x, z: v.position.z), 0.012) }
+        let tones = tray.vertices.map { ItemWeather.unpack($0.color).y }
+        XCTAssertLessThan(tones.max()! - tones.min()!, 0.12 * tones.max()!, "the tray's tone is blotchy")
+    }
+
+    /// The TV cable's storage loops are uneven ovals, not drawn-with-compasses circles, and keep
+    /// about a circle's length of cable.
+    func testCableLoopsAreUneven() {
+        var ratios: [Float] = []
+        for key: Float in [2.1, 5.4, 9.2, 12.9, 16.6, 19.8] {
+            let r: Float = 0.14, n = 720
+            var along: [Float] = [], across: [Float] = [], length: Float = 0
+            var last = ItemLayout.loopOffset(0, radius: r, key: key)
+            for i in 0...n {
+                let o = ItemLayout.loopOffset(Float(i) / Float(n) * 2 * .pi, radius: r, key: key)
+                along.append(o.along); across.append(o.across)
+                length += simd_distance(SIMD2(o.along, o.across), SIMD2(last.along, last.across))
+                last = o
+            }
+            XCTAssertEqual(length / (2 * .pi * r), 1, accuracy: 0.12, "loop \(key) holds \(length) m of cable")
+            ratios.append((along.max()! - along.min()!) / (across.max()! - across.min()!))
+            // The radius wanders round the turn.
+            var radii: [Float] = []
+            for i in 0..<n {
+                let o = ItemLayout.loopOffset(Float(i) / Float(n) * 2 * .pi, radius: r, key: key)
+                radii.append(simd_length(SIMD2(o.along, o.across - r)))
+            }
+            XCTAssertGreaterThan(radii.max()! / radii.min()!, 1.12, "loop \(key) is a circle")
+        }
+        XCTAssertGreaterThan(ratios.map { abs($0 - 1) }.max()!, 0.15, "all the loops are round: \(ratios)")
+    }
+
+    /// The overshoes' uppers are Chromel-R metal cloth: metallic, a visible basket weave of ~2 mm
+    /// yarns (coarse enough not to fall under a pixel and shimmer), the albedo's mean what the
+    /// weathering assumes; blue silicone soles.
+    func testOvershoeUppersAreWovenMetalCloth() throws {
+        let chromel = try material("items.chromel")
+        let mat = scene.materials[chromel.index]
+        XCTAssertEqual(mat.metallic, 1)
+        let tex = scene.textures[try XCTUnwrap(mat.baseColorTexture).index]
+        guard case let .pixels(px) = tex.source else { return XCTFail("chromel texture has no pixels") }
+        var sum: Float = 0, lo: Float = 1, hi: Float = 0
+        for i in 0..<tex.width * tex.height {
+            let l = ColorMath.srgbToLinear(Float(px[i * 4]) / 255)
+            sum += l; lo = min(lo, l); hi = max(hi, l)
+        }
+        XCTAssertEqual(sum / Float(tex.width * tex.height), ItemTextures.chromelMean, accuracy: 0.04, "ItemTextures.chromelMean")
+        XCTAssertGreaterThan(hi - lo, 0.1, "no weave in the albedo")
+        let yarn = ItemTextures.chromelUVScale / ItemTextures.chromelCells / 2
+        XCTAssertGreaterThan(yarn, 0.0018)
+        XCTAssertLessThan(yarn, 0.004)
+        // The weave alternates: a cell's yarns run across its neighbours'.
+        let a = (0..<20).map { ItemTextures.chromelWeave(Float($0) / 20 / ItemTextures.chromelCells, 0.5 / ItemTextures.chromelCells) }
+        let b = (0..<20).map { ItemTextures.chromelWeave(Float($0) / 20 / ItemTextures.chromelCells, 1.5 / ItemTextures.chromelCells) }
+        XCTAssertGreaterThan(a.max()! - a.min()!, 0.5, "yarns across u in one cell")
+        XCTAssertLessThan(b.max()! - b.min()!, a.max()! - a.min()!, "and along u in the next")
+        let sole = try XCTUnwrap(try piece("overshoe.1a").batch.parts[try material("items.rubber")])
+        let c = sole.vertices.map { ItemWeather.unpack($0.color) }.reduce(SIMD4<Float>.zero, +) / Float(sole.vertices.count)
+        XCTAssertGreaterThan(c.z, 1.15 * c.x, "the soles are blue: \(c)")
+    }
+
+    /// The blown-off foil scraps are crumpled film, not faceted mirrors: smooth shared normals and
+    /// a rough enough sheen (faceted, mirror-smooth scraps drew clusters of glitter on the ground).
+    func testFoilScrapsAreSmoothAndSatin() throws {
+        for name in ["items.foil.gold", "items.foil.silver", "items.foil.aged", "items.foil.inconel"] {
+            let mat = try XCTUnwrap(scene.materials.first { $0.name == name })
+            XCTAssertGreaterThanOrEqual(mat.roughness, 0.35, name)
+            XCTAssertLessThanOrEqual(mat.normalScale, 0.3, name)
+        }
+        var vertices = 0, corners = 0
+        for p in pieces where p.name.hasPrefix("foil.") {
+            for g in p.batch.parts.values { vertices += g.vertices.count; corners += g.indices.count }
+        }
+        XCTAssertGreaterThan(corners, 0)
+        XCTAssertLessThan(Float(vertices), 0.5 * Float(corners), "the scraps are faceted (a vertex per corner)")
+    }
+
     // MARK: Scene, budget, determinism
 
     func testSceneValidatesWithinBudget() throws {
