@@ -24,7 +24,9 @@ enum SkyBuilder {
         env.atmosphere.groundAlbedo = 0.085
 
         var earth = Environment.Planet(direction: config.earthDirection, angularRadius: earthAngularRadius)
-        earth.albedoTexture = scene.add(EarthTexture.make(width: 2048, seed: config.seed))
+        let albedo = EarthTexture.make(width: 2048, seed: config.seed)
+        if let path = config.debugPath("earth-albedo.png") { TextureGen.writePNG(albedo, to: path) }
+        earth.albedoTexture = scene.add(albedo)
         earth.poleAxis = earthPole(towards: config.earthDirection)
         // EarthTexture puts Greenwich at u = 0.5; the renderer puts longitude 0 at u = 0.
         earth.rotation = (subLunarLongitude + 180) * .pi / 180
