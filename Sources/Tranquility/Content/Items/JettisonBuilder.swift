@@ -399,9 +399,11 @@ enum JettisonBuilder {
         let lean: Float = (rng.chance(0.5) ? 1 : -1) * rng.range(0.012, 0.028)
         let sag = rng.range(0.04, 0.065)
         let foldPhase = rng.range(0, 6.28)
-        let nu = 44, nv = 28
+        // Fine enough (≈4 mm a cell) that a fold is a dozen cells a wave: at half this the folds'
+        // facets mirrored the sky as wavy streaks over the metal cloth.
+        let nu = 88, nv = 56
         // The cuff: the opening over the heel half, in grid cells.
-        let cutU0 = 3, cutU1 = 15, cutV0 = 8, cutV1 = 20
+        let cutU0 = 6, cutU1 = 30, cutV0 = 16, cutV1 = 40
         func upperPoint(_ u: Float, _ v: Float) -> SIMD3<Float> {
             let x = -len / 2 + len * u
             let w = halfWidth(x) * 0.985
@@ -429,10 +431,12 @@ enum JettisonBuilder {
             }
             let instep = smooth(0.32, 0.45, u) * (1 - smooth(0.66, 0.8, u))
             let wob = Noise.perlin(x * 12, th * 0.6, seed: seed &+ 3)
-            var fold = 0.0045 * instep * crease(2 * .pi * x / 0.038 + foldPhase + 1.2 * wob) * pow(s, 1.5)
-            fold += 0.004 * shaft * crease(2 * .pi * (x * 0.8 + p.y * 0.9) / 0.05 + foldPhase * 1.7) * s
+            // A little broader and shallower than they were (3.8 cm apart, 4.5 mm deep), which with
+            // the coarser grid drew wavy streaks of mirrored sky over the metal cloth.
+            var fold = 0.0034 * instep * crease(2 * .pi * x / 0.05 + foldPhase + 1.2 * wob) * pow(s, 1.5)
+            fold += 0.003 * shaft * crease(2 * .pi * (x * 0.8 + p.y * 0.9) / 0.062 + foldPhase * 1.7) * s
             let side = (1 - pow(s, 2)) * smooth(0.1, 0.3, u) * (1 - smooth(0.75, 0.95, u))
-            fold += 0.003 * side * crease(2 * .pi * (p.y - y0) / 0.045 + 1.3 * Noise.perlin(x * 6, c, seed: seed &+ 8))
+            fold += 0.0023 * side * crease(2 * .pi * (p.y - y0) / 0.058 + 1.3 * Noise.perlin(x * 6, c, seed: seed &+ 8))
             let normal = simd_normalize(SIMD3<Float>(0, s, -c))
             return p + normal * (fold + 0.0012 * Noise.perlin(x * 6 + 4, th * 0.9, seed: seed &+ 4))
         }
@@ -485,7 +489,7 @@ enum JettisonBuilder {
                   .transformed(by: IG.translation(bk + SIMD3(0, 0, -0.005)) * IG.rotation(-0.55, SIMD3(1, 0, 0))), m.aluminium)
         }
         // Heel pull tab: a folded webbing loop stitched to the back of the collar.
-        let heelTop = grid(1, nv / 2)
+        let heelTop = grid(2, nv / 2)
         b.add(IG.tint(Soft.box(SIMD3(heelTop.x - 0.006, heelTop.y - 0.04, -0.011), SIMD3(heelTop.x + 0.003, heelTop.y + 0.014, 0.011),
                                radius: 0.003, arc: 2), M.dustyWhiteDeep), m.webbing)
         return b

@@ -291,11 +291,12 @@ enum ItemTextures {
 
     // MARK: Chromel-R
 
-    /// One chromel texture repeat covers `chromelUVScale` m of cloth: 24 basket-weave cells of
-    /// two yarns over two under, so a yarn is ~2 mm wide (a flat bundle of fine wires; a finer
-    /// weave fell under a pixel in the gallery's close-up and shimmered into moiré).
+    /// One chromel texture repeat covers `chromelUVScale` m of cloth: 14 basket-weave cells of
+    /// two yarns over two under, so a yarn is ~3.6 mm wide (a flat bundle of fine wires; a finer
+    /// weave fell under a pixel in the gallery's close-up and shimmered into moiré, and at 2 mm
+    /// it filtered away to flat white once its gloss and relief were tamed).
     static let chromelUVScale: Float = 0.1
-    static let chromelCells: Float = 24
+    static let chromelCells: Float = 14
 
     /// Height of the basket weave in [0, 1] at chromel uv (one repeat per unit).
     static func chromelWeave(_ u: Float, _ v: Float) -> Float {
@@ -319,8 +320,8 @@ enum ItemTextures {
             let w = chromelWeave(u, v)
             // Bright wire on the crowns, darker in the interstices where dust sits; a slow sheen
             // variation between the yarn bundles.
-            let bundle = Noise.tileable(u * 24, v * 24, period: 24, seed: 521)
-            let k: Float = 0.54 + 0.14 * w + 0.06 * (bundle - 0.5)
+            let bundle = Noise.tileable(u * 14, v * 14, period: 14, seed: 521)
+            let k: Float = 0.5 + 0.2 * w + 0.06 * (bundle - 0.5)
             return SIMD4(SIMD3(k, k, k * 0.985), 1)
         }
     }
@@ -329,15 +330,17 @@ enum ItemTextures {
         TextureGen.orm(name: "items.chromel.orm", width: 512) { u, v in
             let w = chromelWeave(u, v)
             // Satin on the crowns of the wires, rough in the dusty gaps; metal throughout but where dust fills the gaps.
-            // Dust-dulled: at 0.34 on the crowns the folds mirrored the black sky in wavy streaks
-            // that read as moiré.
-            return SIMD3(1, 0.72 - 0.2 * w, 0.55 + 0.4 * w)
+            // Dust-dulled, and nearly even across the yarns: a few texels a yarn at the gallery's
+            // distance, a glossier crown (0.34, then 0.52) beat against the folds' tilt and drew
+            // wavy streaks of mirrored sky that read as moiré. The weave shows in the albedo.
+            return SIMD3(1, 0.76 - 0.12 * w, 0.55 + 0.4 * w)
         }
     }
 
     static func chromelNormal() -> TextureAsset {
         TextureGen.normalMap(name: "items.chromel.normal", width: 1024, texelSize: chromelUVScale / 1024, strength: 1) { u, v in
-            chromelWeave(u, v) * 0.00015
+            // Shallow, for the same reason: steeper yarn slopes made the same streaks.
+            chromelWeave(u, v) * 0.00008
         }
     }
 
