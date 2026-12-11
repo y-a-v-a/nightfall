@@ -1,4 +1,4 @@
-import DemoKit
+@testable import DemoKit
 import Nightfall
 import simd
 @testable import Tranquility
@@ -410,6 +410,28 @@ final class TerrainTests: XCTestCase {
                           "wear removes more stone at fracture boundaries")
     }
 
+    /// Worn fragments lose the box corners as real curved mass, rather than
+    /// merely smoothing the normals of an otherwise planar slab.
+    func testWornRockCornersLoseStone() {
+        var shape = RockMeshes.shape(0)
+        shape.planes = [SIMD4(1, 0, 0, 0.5), SIMD4(-1, 0, 0, 0.5),
+                        SIMD4(0, 1, 0, 0.5), SIMD4(0, -1, 0, 0.5),
+                        SIMD4(0, 0, 1, 0.5), SIMD4(0, 0, -1, 0.5)]
+        shape.rounding = 0
+        shape.pits = []; shape.scoops = []
+        let direction = simd_normalize(SIMD3<Float>(1, 1, 1))
+        func support(_ s: RockMeshes.Shape) -> Float {
+            RockMeshes.geometry(s, subdivisions: 4, kind: .basalt, colorScale: 0.25)
+                .vertices.map { simd_dot($0.position, direction) }.max()!
+        }
+        shape.angular = true
+        let angular = support(shape)
+        shape.angular = false
+        let worn = support(shape)
+        XCTAssertLessThan(worn, angular - 0.025, "rounded corners remove actual geometry")
+        XCTAssertGreaterThan(worn, 0.7, "retain the block's bulk")
+    }
+
     /// Mesh generation stays seeded and within the existing icosphere budget, including the
     /// coarse meshes used for thousands of merged fragments. No extra tessellation for chips.
     func testRockGeometryBudgetAndDeterminism() {
@@ -575,7 +597,9 @@ final class TerrainTests: XCTestCase {
                     let creases = normals.values.filter { ns in
                         ns.contains { a in ns.contains { simd_dot(a, $0) < 0.8 } }
                     }.count
-                    XCTAssertGreaterThan(creases, 3, "exposed rocky shoulders: shape \(index), \(kind), boulder \(boulder)")
+                    if shape.angular {
+                        XCTAssertGreaterThan(creases, 3, "exposed rocky shoulders: shape \(index), \(kind), boulder \(boulder)")
+                    }
                 }
             }
         }
@@ -784,6 +808,69 @@ final class TerrainTests: XCTestCase {
         let median = deviations[deviations.count / 2]
         XCTAssertEqual(median, 0.002, accuracy: 0.002 * TerrainDetail.meshScale, "lifted 2 mm")
         XCTAssertGreaterThan(deviations[deviations.count / 20], -0.006 * TerrainDetail.meshScale, "rarely below the shadow map's bias")
+    }
+
+    /// Distinguish the low-sun shadow grid from degenerate terrain at the two
+    /// reported craters. This uses the film camera and the place's shadow settings.
+    func testCraterMeshAndShadowSampling() throws {
+        let tree = TerrainQuadtree(rootLevel: TerrainDetail.rootLevel, quads: TerrainDetail.quads,
+                                  baseCell: TerrainDetail.baseCell) { lo, hi in
+            1.25 * TerrainDetail.fociCell(lo: lo, hi: hi)
+        }
+        let generator = TerrainMeshGenerator(terrain: terrain, tree: tree, cellAt: { TerrainDetail.fociCell($0) })
+        for p in [SIMD2<Float>(84, -3), SIMD2(-14.5, -24.5)] {
+            let tile = try XCTUnwrap(tree.leaf(atLattice: Int(floor(p.x / tree.baseCell)) + tree.half,
+                                             Int(floor(p.y / tree.baseCell)) + tree.half))
+            let g = generator.build(tile, skirts: false).geometry
+            for k in stride(from: 0, to: g.indices.count, by: 3) {
+                let a = g.vertices[Int(g.indices[k])].position
+                let b = g.vertices[Int(g.indices[k + 1])].position
+                let c = g.vertices[Int(g.indices[k + 2])].position
+                let cross = simd_cross(b - a, c - a)
+                XCTAssertGreaterThan(cross.y, 0)
+                XCTAssertTrue(cross.x.isFinite && cross.z.isFinite)
+            }
+            print("Crater mesh at \(p): cells no larger than \(tree.cellSize(tile.level)) m")
+        }
+        let fly = Flythrough.camera(keys: TranquilityCameras.flythrough,
+                                    start: TranquilityCameras.all["hero"]!, at: 51)
+        for crater in terrain.mappedCraters where crater.diameter < 20 {
+            let p = terrain.point(x: crater.centre.x, z: crater.centre.y)
+            let clip = fly.projectionMatrix(aspect: 16 / 9) * fly.viewMatrix * SIMD4(p, 1)
+            if clip.w > 0 {
+                let x = (0.5 + 0.5 * clip.x / clip.w) * 1280
+                let y = (0.5 - 0.5 * clip.y / clip.w) * 720
+                if x > -1000 && x < 2280 && y > -400 && y < 1200 {
+                    print("Fly 51 crater \(crater.name): pixel (\(x), \(y))")
+                }
+            }
+        }
+        let camera = try XCTUnwrap(TranquilityCameras.all["ground.lroc"])
+        var settings = RenderSettings.preset(.film)
+        SkyBuilder.configure(settings: &settings, config: TranquilityConfig())
+        let sun = TranquilityConfig().sunDirection
+        let theta = try XCTUnwrap(terrain.mappedCraters.first { $0.name == "θ" })
+        let floor = terrain.point(x: theta.centre.x, z: theta.centre.y) + SIMD3<Float>(0, 0.03, 0)
+        let blocker = stride(from: Float(0.1), through: 6, by: 0.05).first { distance in
+            let ray = floor + sun * distance
+            return terrain.sample(SIMD2(ray.x, ray.z), footprint: 0.02, prints: false, fillets: false).height > ray.y
+        }
+        XCTAssertNotNil(blocker, "the theta floor is shadowed by its own wall without rocks or fillets")
+        if let blocker {
+            XCTAssertGreaterThan(blocker, 0.5)
+            XCTAssertLessThan(blocker, 3.2)
+            print("Theta floor sun ray meets its own wall after \(blocker) m")
+        }
+        let cascades = CascadeFitting.fit(cameraView: camera.viewMatrix,
+            tanHalfFovY: tan(camera.verticalFOV(aspect: 16 / 9) * 0.5), aspect: 16 / 9,
+            near: camera.nearPlane, maxDistance: settings.shadows.maxDistance,
+            count: settings.shadows.cascadeCount, resolution: settings.shadows.cascadeResolution,
+            towardsLight: sun, casterBounds: AABB(min: SIMD3(repeating: -14000), max: SIMD3(repeating: 14000)),
+            splitLambda: settings.shadows.splitLambda)
+        let cascade = try XCTUnwrap(cascades.first { $0.splitFar >= 100 })
+        let alongGround = cascade.texelWorldSize / sun.y
+        print("LROC shadow texel: \(cascade.texelWorldSize) m across, \(alongGround) m along low-sun ground")
+        XCTAssertGreaterThan(alongGround, 0.3)
     }
 
     func testFarReliefBreaksHorizonWithoutChangingLandingArea() {

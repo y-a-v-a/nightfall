@@ -106,7 +106,7 @@ enum RockScatter {
         split("gt8", 14.1, 6.4, 2.0, 0.4, 0.7, yaw: 0.3, gap: 0.12, shape: 1, burial: 0.48, boulder: true)
         rock("gt9", 5.8, 13.4, 0.7, 0.3, 0.5, yaw: 1.1, shape: 3, kind: .vesicular)
         rock("gt10", 6.9, 14.9, 1.0, 0.4, 0.7, yaw: -0.5, shape: 4)
-        split("gt11", -0.4, 25.9, 0.8, 0.35, 0.5, yaw: 0.9, gap: 0.08, shape: 5)
+        split("gt11", -0.4, 25.9, 0.8, 0.35, 0.5, yaw: 0.9, gap: 0.08, shape: 3)
         split("gt2", 10.8, -24.4, 1.05, 0.4, 0.5, yaw: -0.7, gap: 0.06, shape: 7)
         rock("f", -25.3, -18.4, 0.5, 0.3, 0.4, yaw: 0.2, shape: 9, kind: .speckled)
         rock("r1", 21.9, 21.6, 0.5, 0.3, 0.4, yaw: 0.8, shape: 10)
