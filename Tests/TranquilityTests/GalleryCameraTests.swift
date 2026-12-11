@@ -49,9 +49,12 @@ final class GalleryCameraTests: XCTestCase {
 
     /// The earthrise has the descent stage under the Earth: the Earth stands 59° up, so the camera is
     /// low and within ~3 m of the stage, looking along the Earth's azimuth, with the Earth centred
-    /// across the frame and in its upper part, right above the north leg's sunlit primary strut where
+    /// across the frame and in its upper part, above the north leg's sunlit primary strut where
     /// it meets the stage (the close-up blanket bundles on the deck's corners that filled the lower
     /// half from beside the east face were the complaint before; three quarters black sky before that).
+    /// Nothing of the body nearer than 2.4 m: the NE quad's foil, 2 m off at the frame's left edge,
+    /// read as smeared and low-resolution. Keeping it out puts the strut's top half a frame-width
+    /// left of the Earth (0.5 of the half-width, where it was within 0.3).
     func testEarthriseHasTheStageUnderTheEarth() throws {
         let c = try camera("earthrise")
         let earth = try XCTUnwrap(frame(c, c.position + TranquilityConfig().earthDirection * 1000))
@@ -68,7 +71,21 @@ final class GalleryCameraTests: XCTestCase {
         let s = try XCTUnwrap(frame(c, top), "the strut's top is behind the camera")
         XCTAssertLessThan(max(abs(s.x), abs(s.y)), 0.6, "the strut's top is at \(s), not near the middle")
         XCTAssertLessThan(s.y, earth.y - 0.4, "the strut's top is not under the Earth: \(s) vs \(earth)")
-        XCTAssertLessThan(abs(s.x - earth.x), 0.3, "the strut's top is not under the Earth: \(s) vs \(earth)")
+        XCTAssertLessThan(abs(s.x - earth.x), 0.65, "the strut's top is not under the Earth: \(s) vs \(earth)")
+        // The body's faces (sides from the lower deck to the upper) that are in frame are 1.5 m off or more.
+        let octagon = LanderLayout.octagon
+        for k in 0..<8 {
+            let a = octagon[k], b = octagon[(k + 1) % 8]
+            for i in 0...12 {
+                for j in 0...8 {
+                    let q = a + (b - a) * (Float(i) / 12)
+                    let y = LanderLayout.lowerDeck + (LanderLayout.upperDeck - LanderLayout.lowerDeck) * Float(j) / 8
+                    let p = Site.world(lander: SIMD3(q.x, y, q.y))
+                    guard let f = frame(c, p), abs(f.x) < 1, abs(f.y) < 1 else { continue }
+                    XCTAssertGreaterThan(simd_distance(p, c.position), 2.4, "face \(k) at \(f) is too close")
+                }
+            }
+        }
     }
 
     // MARK: Framings

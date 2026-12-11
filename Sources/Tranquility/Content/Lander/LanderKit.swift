@@ -227,7 +227,10 @@ struct LanderKit {
     /// Irregular and angular-soft (`BlanketBundle`): a rounded box pressed flat on a few sides, a few
     /// fold lines across it, a loose tape belt round its girth and a strip over it. (Radial pleats
     /// round an ellipsoid read as gourds and pumpkins.)
-    mutating func bundle(_ c: Cover, centre: SIMD3<Float>, radii r: SIMD3<Float>, axis: SIMD3<Float> = SIMD3(0, 1, 0)) {
+    /// `cell`: the mesh's spacing (m); finer where a bundle stands against the sky close to a
+    /// camera (the outriggers' under the earthrise), where 1.6 cm showed as a faceted outline.
+    mutating func bundle(_ c: Cover, centre: SIMD3<Float>, radii r: SIMD3<Float>, axis: SIMD3<Float> = SIMD3(0, 1, 0),
+                         cell: Float = 0.016) {
         // Seeded from the place, not the kit's stream: the rest of the stage keeps its sheets.
         let seed = UInt64(truncatingIfNeeded: Int(abs(centre.x * 1009 + centre.y * 7919 + centre.z * 104_729)))
         let b = BlanketBundle(centre: centre, radii: r, axis: axis, seed: seed)
@@ -241,7 +244,7 @@ struct LanderKit {
         s.pin = 0.001
         s.standoff = 0
         s.hem = 0
-        s.cell = 0.016
+        s.cell = cell
         s.facetTint = 0.02
         sheet(c, size: b.size, style: s, pinned: [], wrapU: true, base: b.surface(out: 0))
         // The tapes: a belt round the girth and a strip over the top, lying on the blanket. (On
@@ -253,7 +256,7 @@ struct LanderKit {
         ts.slope = 0.001...0.002
         ts.billow = 0.002
         ts.lumps = 0.0015
-        ts.cell = 0.016
+        ts.cell = max(cell, 0.008)
         let belt = b.size.y * b.belt
         let beltBase = b.surface(out: 0.003)
         sheet(.tape, size: SIMD2(b.size.x, b.tapeWidth), style: ts, pinned: [], wrapU: true,
