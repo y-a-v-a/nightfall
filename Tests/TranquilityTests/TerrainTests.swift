@@ -285,6 +285,30 @@ final class TerrainTests: XCTestCase {
 
     // MARK: Rocks
 
+    /// Secondary relief varies within a fracture face and chips its boundary, while keeping
+    /// the primary fracture planes. Coarse meshes do not alias detail they cannot resolve.
+    func testRockSecondaryRelief() {
+        var s = RockMeshes.shape(0)
+        s.planes = [SIMD4(1, 0, 0, 0.5), SIMD4(-1, 0, 0, 0.5),
+                    SIMD4(0, 1, 0, 0.5), SIMD4(0, -1, 0, 0.5),
+                    SIMD4(0, 0, 1, 0.5), SIMD4(0, 0, -1, 0.5)]
+        var face: [Float] = [], edge: [Float] = []
+        for i in 0...40 {
+            let x = Float(i) / 40 - 0.5
+            let p = SIMD3<Float>(x, 0.5, 0)
+            let a = RockMeshes.surfaceRelief(s, at: p, step: 0.033)
+            XCTAssertEqual(a, RockMeshes.surfaceRelief(s, at: p, step: 0.033))
+            XCTAssertLessThan(abs(a), 0.04, "millimetres to centimetres, not a new silhouette")
+            XCTAssertEqual(RockMeshes.surfaceRelief(s, at: p, step: 0.263), 0)
+            if abs(x) < 0.3 { face.append(a) }
+            edge.append(RockMeshes.surfaceRelief(s, at: SIMD3(x, 0.5, 0.5), step: 0.033))
+        }
+        XCTAssertGreaterThan(face.max()! - face.min()!, 0.002, "relief across the face")
+        XCTAssertGreaterThan(edge.max()! - edge.min()!, 0.003, "varying chips along the edge")
+        XCTAssertLessThan(edge.reduce(0, +) / Float(edge.count), face.reduce(0, +) / Float(face.count) - 0.003,
+                          "wear removes more stone at fracture boundaries")
+    }
+
     /// Mesh generation stays seeded and within the existing icosphere budget, including the
     /// coarse meshes used for thousands of merged fragments. No extra tessellation for chips.
     func testRockGeometryBudgetAndDeterminism() {
@@ -294,7 +318,7 @@ final class TerrainTests: XCTestCase {
             let again = RockMeshes.shape(index)
             XCTAssertEqual(s.planes, again.planes)
             XCTAssertEqual(s.scoops, again.scoops)
-            for sub in 0...3 {
+            for sub in 0...(index < 3 ? 5 : 3) {
                 let a = RockMeshes.geometry(s, subdivisions: sub, kind: .basalt, colorScale: 0.25)
                 let b = RockMeshes.geometry(again, subdivisions: sub, kind: .basalt, colorScale: 0.25)
                 XCTAssertEqual(a.indices, b.indices)
@@ -311,7 +335,20 @@ final class TerrainTests: XCTestCase {
                 triangles += a.indices.count / 3
             }
         }
-        print("Rock shape library, subdivisions 0...3: \(triangles) triangles")
+        print("Rock shape library, including close LOD samples: \(triangles) triangles")
+    }
+
+    /// Exercise the actual builder, including shared LOD-0 meshes, merged pebbles and banks.
+    /// The baseline had 2,915,395 triangles here, within the roughly 14.9 M triangle scene.
+    func testRockSceneTriangleBudget() {
+        let scene = Scene()
+        let materials = TerrainBuilder.Materials(scene: scene, textures: RegolithTextures.make(size: 64))
+        var stats = TerrainBuilder.Stats()
+        TerrainBuilder.buildRocks(scene: scene, terrain: terrain, materials: materials, stats: &stats)
+        let triangles = stats.rockMeshTriangles + stats.pebbleTriangles
+        print("Rock scene LOD 0: \(triangles) triangles, delta \(triangles - 2_915_395)")
+        XCTAssertLessThan(triangles, 3_000_000, "less than 85 k extra triangles for rock relief and soil contacts")
+        XCTAssertGreaterThan(stats.rockInstances, 600)
     }
 
     /// The mapped rocks are present, resting on the ground and partly buried.
@@ -455,19 +492,32 @@ final class TerrainTests: XCTestCase {
         var checked = 0
         for r in rocks.prefix(40) {
             let m = RockMeshes.transform(r, terrain: terrain)
-            let unit = RockMeshes.geometry(RockMeshes.shape(r.shape % RockScatter.shapeCount), subdivisions: 3, kind: r.kind, colorScale: 0.25)
+            let unit = RockMeshes.geometry(RockMeshes.shape(r.shape % RockScatter.shapeCount), subdivisions: RockFillet.subdivisions(r), kind: r.kind, colorScale: 0.25)
             guard let g = RockFillet.ring(r, rock: unit, transform: m, terrain: terrain) else { continue }
             checked += 1
             let n = RockFillet.segments(r)
-            XCTAssertEqual(g.vertices.count, 3 * n)
-            XCTAssertEqual(g.indices.count, 12 * n)
+            XCTAssertEqual(g.vertices.count, 4 * n)
+            XCTAssertEqual(g.indices.count, 18 * n)
+            if checked == 1 {
+                let again = RockFillet.ring(r, rock: unit, transform: m, terrain: terrain)!
+                XCTAssertEqual(g.vertices.map(\.position), again.vertices.map(\.position))
+                XCTAssertEqual(g.vertices.map(\.normal), again.vertices.map(\.normal))
+                XCTAssertEqual(g.vertices.map(\.color), again.vertices.map(\.color))
+                let heights = g.vertices.prefix(n).map { $0.position.y }
+                XCTAssertGreaterThan(heights.max()! - heights.min()!, r.filletHeight * 0.02,
+                                     "a noisy contact line, not a level collar")
+            }
             let bed = terrain.bedHeight(x: r.position.x, z: r.position.y, footprint: max(0.01, r.radius * 0.3))
             for k in 0..<n {
-                let inner = g.vertices[k].position, outer = g.vertices[2 * n + k].position
+                let inner = g.vertices[k].position, outer = g.vertices[3 * n + k].position
                 XCTAssertGreaterThan(inner.y, bed, "inner edge up the rock's side")
                 XCTAssertLessThan(inner.y, bed + 0.5 * r.size.y, "never over the rock")
                 XCTAssertLessThan(outer.y, terrain.height(x: outer.x, z: outer.z), "outer edge under the ground")
                 XCTAssertLessThan(simd_distance(SIMD2(outer.x, outer.z), r.position), 1.6 * r.diameter + 0.1, "stays near the rock")
+                let p = g.vertices[k]
+                let albedo = Float(p.color & 0xFF) / 255 * TerrainMeshGenerator.albedoScale
+                XCTAssertEqual(albedo, 0.78 * terrain.albedo(x: p.position.x, z: p.position.z).x,
+                               accuracy: TerrainMeshGenerator.albedoScale / 255, "darker tucked soil")
             }
             for t in stride(from: 0, to: g.indices.count, by: 3) {
                 let a = g.vertices[Int(g.indices[t])].position, b = g.vertices[Int(g.indices[t + 1])].position
@@ -476,6 +526,8 @@ final class TerrainTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(checked, 30)
+        let budget = layout.rocks.filter { RockFillet.wanted($0) }.reduce(0) { $0 + 6 * RockFillet.segments($1) }
+        XCTAssertLessThan(budget, 140_000, "all contact banks together stay below one percent of scene triangles")
     }
 
     /// Broad facets can cross the soil with no vertices anywhere near it. The skirt must follow
@@ -489,7 +541,7 @@ final class TerrainTests: XCTestCase {
         for y: Float in [-0.5, 0.5] {
             for z: Float in [-0.1, 0.1] {
                 for x: Float in [-0.2, 0.2] {
-                    rock.vertices.append(Vertex(position: SIMD3(x, y, z), normal: SIMD3(0, 1, 0),
+                    rock.vertices.append(Vertex(position: SIMD3(x * (1 - 0.4 * y), y, z), normal: SIMD3(0, 1, 0),
                                                 tangent: SIMD4(1, 0, 0, 1), uv0: .zero))
                 }
             }
@@ -501,10 +553,19 @@ final class TerrainTests: XCTestCase {
         let n = RockFillet.segments(r)
         for k in 0..<n {
             let a = Float(k) / Float(n) * 2 * .pi
-            let reach = min(0.2 * r.size.x / max(abs(cos(a)), 1e-6),
-                            0.1 * r.size.z / max(abs(sin(a)), 1e-6))
             let p = ring.vertices[k].position
-            XCTAssertEqual(simd_distance(SIMD2(p.x, p.z), r.position), 0.86 * reach, accuracy: 1e-5)
+            let localY = (p.y - m.columns.3.y) / r.size.y
+            let reach = min(0.2 * (1 - 0.4 * localY) * r.size.x / max(abs(cos(a)), 1e-6),
+                            0.1 * r.size.z / max(abs(sin(a)), 1e-6))
+            XCTAssertEqual(simd_distance(SIMD2(p.x, p.z), r.position), 0.97 * reach, accuracy: 1e-5)
+            for row in 1...2 {
+                let p = ring.vertices[row * n + k].position
+                let localY = (p.y - m.columns.3.y) / r.size.y
+                let lowerReach = min(0.2 * (1 - 0.4 * localY) * r.size.x / max(abs(cos(a)), 1e-6),
+                                     0.1 * r.size.z / max(abs(sin(a)), 1e-6))
+                XCTAssertGreaterThan(simd_distance(SIMD2(p.x, p.z), r.position), lowerReach,
+                                     "the bank emerges outside a base that flares below the upper contact")
+            }
         }
         // With the same broad facets entirely off the contact plane, there is no skirt.
         // In particular a buried rock must not leave a little artificial soil cone behind.

@@ -300,7 +300,9 @@ struct RockFillets: Sendable {
             let f: Float = dist <= 0 ? 1 : exp(-dist / w)
             // Down to zero by the edge of the rock's grid reach (no step at a bucket boundary).
             let edge = 1 - TMath.smoothstep(0.5, 1, dist / (0.15 * r.radius + 3 * w))
-            h = max(h, r.filletHeight * f * edge * fade)
+            // A low supporting drift only. The mesh-fitted RockFillet carries the higher,
+            // irregular contact; a full-height ellipse here would bury that contact line.
+            h = max(h, 0.75 * r.filletHeight * f * edge * fade)
         }
         return h
     }

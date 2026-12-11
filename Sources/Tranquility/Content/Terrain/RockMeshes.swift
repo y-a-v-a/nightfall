@@ -214,6 +214,30 @@ enum RockMeshes {
     /// Radial distance to the polytope along unit direction d.
     static func radius(_ s: Shape, _ d: SIMD3<Float>) -> Float { hardSurface(s, d).radius }
 
+    /// Wear in unit-rock coordinates, sampled in space rather than per vertex so shared
+    /// edges and different LODs agree. The second closest fracture plane identifies edges;
+    /// face interiors only get shallow, mid-frequency relief. Fade below the mesh resolution.
+    static func surfaceRelief(_ s: Shape, at p: SIMD3<Float>, step: Float) -> Float {
+        let resolved = 1 - TMath.smoothstep(0.06, 0.23, step)
+        guard resolved > 0 else { return 0 }
+        var first = Float.greatestFiniteMagnitude, second = first
+        for plane in s.planes {
+            let distance = abs(plane.w - simd_dot(p, SIMD3(plane.x, plane.y, plane.z)))
+            if distance < first { second = first; first = distance }
+            else if distance < second { second = distance }
+        }
+        func noise(_ frequency: Float, _ seed: UInt32) -> Float {
+            let q = p * frequency
+            return (Noise.perlin(q.x + q.z * 0.63, q.y - q.z * 0.77, seed: seed)
+                    + Noise.perlin(q.z - q.y * 0.51, q.x + q.y * 0.86, seed: seed &+ 1)) * 0.5
+        }
+        let chip = TMath.smoothstep(-0.2, 0.35, noise(19, s.seed &+ 107))
+        let width: Float = 0.05 + 0.035 * chip
+        let edge = 1 - TMath.smoothstep(0, width, second)
+        let face = 0.022 * noise(9, s.seed &+ 101) + 0.005 * noise(21, s.seed &+ 103)
+        return resolved * (face - edge * (0.007 + 0.009 * chip))
+    }
+
     /// The point nearest `p` on every plane in `ids` (least squares, pulled a little towards `p`
     /// so near-parallel planes stay well posed).
     static func snap(_ p: SIMD3<Float>, planes: [SIMD4<Float>], ids: [Int]) -> SIMD3<Float> {
@@ -328,7 +352,28 @@ enum RockMeshes {
                 nz += knobs * (Noise.perlin(k.x + k.z * 0.6, k.y - k.z * 0.5, seed: s.seed &+ 43)
                                + 0.45 * Noise.perlin(k.x * 2.3 + k.z * 0.4, k.y * 2.3 - k.z * 1.2, seed: s.seed &+ 44))
             }
-            pts[i] *= (1 - pitAt[i]) * (1 + nz)
+            let relief = kind == .glass ? 0 : surfaceRelief(s, at: pts[i], step: step)
+            pts[i] = d * max(0.2, simd_length(pts[i]) * (1 - pitAt[i]) * (1 + nz) + relief)
+        }
+        // A small positive smoothing pass gives the chipped shoulders an actual bevel,
+        // including the near-coincident vertices left by the fracture snap. Do not inflate
+        // them again: that made the smallest chips into sharp little teeth. Interiors keep
+        // their relief, since the averaging radius is only one existing mesh edge.
+        if sub >= 3 && kind != .glass {
+            let passes = min(4, pow(0.028 / step, 2) / 0.25)
+            for pass in 0..<Int(ceil(passes)) {
+                var worn = pts
+                let weight = min(1, passes - Float(pass))
+                for i in pts.indices {
+                    var average = SIMD3<Float>.zero
+                    for j in nbrs[i] { average += pts[j] }
+                    average /= Float(nbrs[i].count)
+                    let p = pts[i] * 13
+                    let wear = (0.25 + 0.06 * Noise.perlin(p.x + p.z, p.y - p.z, seed: s.seed &+ 109)) * weight
+                    worn[i] += (average - pts[i]) * wear
+                }
+                pts = worn
+            }
         }
         // 6. Into the unit box.
         var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude), hi = -lo
@@ -527,110 +572,5 @@ enum RockMeshes {
         let centre = m.columns.3.y
         let half = 0.5 * r.size.y
         return (centre - half, centre + half, terrain.bedHeight(x: r.position.x, z: r.position.y, footprint: max(0.01, r.radius * 0.3)))
-    }
-}
-
-/// The soil banked against a rock, as a ring of its own (raster only, in the terrain's material):
-/// from inside the rock's outline at the ground line, a little up its side, down to just under the
-/// ground about two and a half fillet widths out. The outline is the rock's real reach round its
-/// base, per azimuth, from its mesh. Heights stay under the terrain's own fillet profile, so where
-/// the terrain mesh resolves that (near, for the larger rocks) it covers the ring; farther out, where
-/// it fades, the ring carries the fillet: a soft soil skirt instead of a stone set on the ground.
-enum RockFillet {
-    static func wanted(_ r: RockPlacement) -> Bool {
-        r.kind != .glass && r.diameter >= 0.08 && simd_length(r.position) < 150
-    }
-
-    static func segments(_ r: RockPlacement) -> Int { r.diameter < 0.2 ? 8 : (r.diameter < 0.5 ? 12 : 16) }
-
-    static func ring(_ r: RockPlacement, rock: MeshGeometry, transform m: simd_float4x4, terrain: LunarTerrain) -> MeshGeometry? {
-        let n = segments(r)
-        let c = r.position
-        let bed = terrain.bedHeight(x: c.x, z: c.y, footprint: max(0.01, r.radius * 0.3))
-        let fh = min(r.filletHeight, 0.4 * (1 - r.burial) * r.size.y)
-        guard fh > 0.002 else { return nil }
-        // Intersect the actual triangles with the soil contact plane. Sampling only vertices
-        // misses broad fracture faces and falls back to an oversized ellipse, exposing a soil
-        // apron beside an angular rock. A horizontal slice works even on the coarsest mesh.
-        let contactY = bed + 0.7 * fh
-        let points = rock.vertices.map { v -> SIMD3<Float> in
-            let p = m * SIMD4(v.position, 1)
-            return SIMD3(p.x - c.x, p.y, p.z - c.y)
-        }
-        var reach = [Float](repeating: 0, count: n)
-        let directions = (0..<n).map { k -> SIMD2<Float> in
-            let a = Float(k) / Float(n) * 2 * .pi
-            return SIMD2(cos(a), sin(a))
-        }
-        func cross(_ a: SIMD2<Float>, _ b: SIMD2<Float>) -> Float { a.x * b.y - a.y * b.x }
-        for t in stride(from: 0, to: rock.indices.count, by: 3) {
-            let tri = (0..<3).map { points[Int(rock.indices[t + $0])] }
-            var hits: [SIMD2<Float>] = []
-            for k in 0..<3 {
-                let a = tri[k], b = tri[(k + 1) % 3]
-                guard (a.y <= contactY && b.y > contactY) || (b.y <= contactY && a.y > contactY) else { continue }
-                let p = a + (b - a) * ((contactY - a.y) / (b.y - a.y))
-                hits.append(SIMD2(p.x, p.z))
-            }
-            guard hits.count == 2 else { continue }
-            let a = hits[0], edge = hits[1] - a
-            for k in 0..<n {
-                let dir = directions[k]
-                let det = cross(dir, edge)
-                guard abs(det) > 1e-8 else { continue }
-                let rad = cross(a, edge) / det, u = cross(a, dir) / det
-                if rad > 0 && u >= -1e-4 && u <= 1.0001 { reach[k] = max(reach[k], rad) }
-            }
-        }
-        // A rock fully below the soil (or above this contact plane on uneven terrain)
-        // has no outline here. Do not invent a small mound at its centre.
-        guard reach.contains(where: { $0 > 0 }) else { return nil }
-        // A heavily tilted rock can have no contact in one direction. Keep that sector tucked
-        // inside its neighbours instead of inventing a full-size footprint ellipse.
-        let measured = reach
-        for k in 0..<n where reach[k] == 0 {
-            reach[k] = max(0.01, min(measured[(k + n - 1) % n], measured[(k + 1) % n]))
-        }
-        let w = r.filletWidth
-        let sink = 0.004 + 0.03 * w
-        func ground(_ p: SIMD2<Float>) -> Float {
-            terrain.sample(p, footprint: 0.02, prints: true, fillets: false).height
-        }
-        // Rings: inside the rock and up its side, one fillet width out, and under the ground.
-        let radii: [(Float, Float)] = [(0.86, 0), (1, 1), (1, 2.5)]   // (× reach, + × width)
-        let lift: [Float] = [0.7 * fh, 0.2 * fh, -sink]
-        var g = MeshGeometry()
-        g.vertices.reserveCapacity(3 * n)
-        for ringIndex in 0..<3 {
-            for k in 0..<n {
-                let dir = directions[k]
-                let rad = reach[k] * radii[ringIndex].0 + w * radii[ringIndex].1
-                let p = c + dir * rad
-                let y = (ringIndex == 0 ? bed : ground(p)) + lift[ringIndex]
-                // Normal: the skirt's radial slope at the inner rings, the flat ground at the outer.
-                var nrm = SIMD3<Float>(0, 1, 0)
-                if ringIndex < 2 {
-                    let r1 = reach[k] * radii[ringIndex + 1].0 + w * radii[ringIndex + 1].1
-                    let slope = (lift[ringIndex] - lift[ringIndex + 1]) / max(r1 - rad, 1e-4)
-                    nrm = simd_normalize(SIMD3(dir.x * slope, 1, dir.y * slope))
-                }
-                let tangent = simd_normalize(SIMD3<Float>(1, 0, 0) - nrm * nrm.x)
-                let col = simd_clamp(terrain.albedo(x: p.x, z: p.y) / TerrainMeshGenerator.albedoScale,
-                                     SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1))
-                g.vertices.append(Vertex(position: SIMD3(p.x, y, p.y), normal: nrm, tangent: SIMD4(tangent, -1),
-                                         uv0: p * 0.5, color: ColorMath.packRGBA8(SIMD4(col, 1))))
-            }
-        }
-        for ringIndex in 0..<2 {
-            for k in 0..<n {
-                let a = UInt32(ringIndex * n + k), b = UInt32(ringIndex * n + (k + 1) % n)
-                let d = a + UInt32(n), e = b + UInt32(n)
-                for t in [(a, b, e), (a, e, d)] {
-                    let pa = g.vertices[Int(t.0)].position, pb = g.vertices[Int(t.1)].position, pc = g.vertices[Int(t.2)].position
-                    if simd_cross(pb - pa, pc - pa).y >= 0 { g.indices += [t.0, t.1, t.2] } else { g.indices += [t.0, t.2, t.1] }
-                }
-            }
-        }
-        return g
     }
 }

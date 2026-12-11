@@ -282,8 +282,8 @@ enum TerrainBuilder {
             return CellKey(i: Int(floor(p.x / cs)), j: Int(floor(p.y / cs)), big: far)
         }
         // Soil fillets: a ring of soil banked against each rock of 8 cm or more within 150 m, in the
-        // terrain's own material and albedo, so it reads at any distance (the terrain mesh only
-        // carries the fillets where its cells resolve them, and there it covers this ring).
+        // terrain's own material and albedo. The ground carries a low supporting drift;
+        // these fitted banks carry the irregular contact above it.
         var fillets = [MeshGeometry?](repeating: nil, count: rocks.count)
         let candidates = rocks.indices.filter { RockFillet.wanted(rocks[$0]) }
         fillets.withUnsafeMutableBufferPointer { buf in
@@ -293,7 +293,7 @@ enum TerrainBuilder {
                     let i = candidates[k], r = rocks[i]
                     let small = !isInstanced(r)
                     let shape = r.boulder ? RockMeshes.boulder(shapes[r.shape % shapes.count]) : shapes[r.shape % shapes.count]
-                    let unit = RockMeshes.geometry(shape, subdivisions: 3, kind: r.kind,
+                    let unit = RockMeshes.geometry(shape, subdivisions: RockFillet.subdivisions(r), kind: r.kind,
                                                    colorScale: Materials.rockColorScale,
                                                    erosion: small ? RockLook.smallErosion[r.shape % 3] : 0,
                                                    lumps: small ? RockLook.smallLumps : (r.boulder ? RockLook.boulderLumps : RockLook.blockLumps),
