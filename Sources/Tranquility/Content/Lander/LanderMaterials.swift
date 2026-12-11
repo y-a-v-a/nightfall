@@ -59,7 +59,9 @@ struct LanderMaterials {
         // The roughness is in the ORM texture (0.05-0.11 where the crinkle is resolved, wider in
         // its distant mips: `LanderTextures.foilMaps`), so the material's is a scale.
         func foil(_ name: String, _ color: SIMD3<Float>, roughness: Float = 1) -> MaterialID {
-            var m = Material(name: name, baseColor: color, metallic: 1, roughness: roughness)
+            // Kapton is a tinted film over the aluminium, not bare metal: a tenth of diffuse body
+            // keeps the facets that mirror the black sky from going fully black in shade.
+            var m = Material(name: name, baseColor: color, metallic: 0.9, roughness: roughness)
             m.baseColorTexture = foilAlbedo
             m.normalTexture = foilNormal
             m.ormTexture = foilORM
