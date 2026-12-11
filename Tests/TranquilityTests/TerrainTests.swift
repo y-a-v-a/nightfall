@@ -469,8 +469,8 @@ final class TerrainTests: XCTestCase {
         var stats = TerrainBuilder.Stats()
         TerrainBuilder.buildRocks(scene: scene, terrain: terrain, materials: materials, stats: &stats)
         let triangles = stats.rockMeshTriangles + stats.pebbleTriangles
-        print("Rock scene LOD 0: \(triangles) triangles, delta \(triangles - 2_915_395)")
-        XCTAssertLessThan(triangles, 3_050_000, "rock detail and ejecta use less than 135 k over the original rock allocation")
+        print("Rock scene LOD 0: \(triangles) triangles, delta \(triangles - 3_019_433)")
+        XCTAssertLessThan(triangles, 3_200_000, "round soil banks add less than 181 k to the baseline rock allocation")
         XCTAssertGreaterThan(stats.rockInstances, 600)
     }
 
@@ -637,12 +637,12 @@ final class TerrainTests: XCTestCase {
                 let inner = g.vertices[k].position, outer = g.vertices[3 * n + k].position
                 XCTAssertGreaterThan(inner.y, bed, "inner edge up the rock's side")
                 XCTAssertLessThan(inner.y, bed + 0.5 * r.size.y, "never over the rock")
-                XCTAssertLessThan(outer.y, terrain.height(x: outer.x, z: outer.z), "outer edge under the ground")
+                XCTAssertLessThan(outer.y, terrain.height(x: outer.x, z: outer.z, footprint: 0.02), "outer edge under the rendered ground")
                 XCTAssertLessThan(simd_distance(SIMD2(outer.x, outer.z), r.position), 1.6 * r.diameter + 0.1, "stays near the rock")
                 let p = g.vertices[k]
                 let albedo = Float(p.color & 0xFF) / 255 * TerrainMeshGenerator.albedoScale
-                XCTAssertEqual(albedo, 0.78 * terrain.albedo(x: p.position.x, z: p.position.z).x,
-                               accuracy: TerrainMeshGenerator.albedoScale / 255, "darker tucked soil")
+                XCTAssertEqual(albedo, terrain.albedo(x: p.position.x, z: p.position.z).x,
+                               accuracy: TerrainMeshGenerator.albedoScale / 255, "same soil albedo")
             }
             for t in stride(from: 0, to: g.indices.count, by: 3) {
                 let a = g.vertices[Int(g.indices[t])].position, b = g.vertices[Int(g.indices[t + 1])].position
@@ -652,7 +652,27 @@ final class TerrainTests: XCTestCase {
         }
         XCTAssertGreaterThan(checked, 30)
         let budget = layout.rocks.filter { RockFillet.wanted($0) }.reduce(0) { $0 + 6 * RockFillet.segments($1) }
-        XCTAssertLessThan(budget, 140_000, "all contact banks together stay below one percent of scene triangles")
+        XCTAssertLessThan(budget, 300_000, "all contact banks together stay below two percent of scene triangles")
+    }
+
+    func testFilletRimBlendsIntoSoil() throws {
+        let r = try XCTUnwrap(layout.rocks.first { RockFillet.wanted($0) && $0.diameter < 0.2 })
+        XCTAssertGreaterThanOrEqual(RockFillet.segments(r), 24)
+        let rock = RockMeshes.geometry(RockMeshes.shape(r.shape % RockScatter.shapeCount),
+                                      subdivisions: RockFillet.subdivisions(r), kind: r.kind, colorScale: 0.25)
+        let g = try XCTUnwrap(RockFillet.ring(r, rock: rock, transform: RockMeshes.transform(r, terrain: terrain), terrain: terrain))
+        for v in g.vertices.suffix(RockFillet.segments(r)) {
+            let p = SIMD2(v.position.x, v.position.z)
+            XCTAssertEqual(v.position.y, terrain.sample(p, footprint: 0.02).height - 0.0005, accuracy: 1e-5)
+            let e: Float = 0.02
+            let n = simd_normalize(SIMD3<Float>(
+                terrain.sample(p - SIMD2(e, 0), footprint: e).height - terrain.sample(p + SIMD2(e, 0), footprint: e).height,
+                2 * e,
+                terrain.sample(p - SIMD2(0, e), footprint: e).height - terrain.sample(p + SIMD2(0, e), footprint: e).height))
+            XCTAssertGreaterThan(simd_dot(v.normal, n), 0.999)
+            XCTAssertEqual(Float(v.color & 255) / 255 * TerrainMeshGenerator.albedoScale,
+                           terrain.albedo(x: p.x, z: p.y).x, accuracy: TerrainMeshGenerator.albedoScale / 255)
+        }
     }
 
     /// Broad facets can cross the soil with no vertices anywhere near it. The skirt must follow
