@@ -351,6 +351,7 @@ struct LunarTerrain: Sendable {
 struct TerrainLayout: Sendable {
     let prints: [Bootprint]
     let paths: [WalkPath]
+    let treadFoci: [TerrainDetail.Focus]
     let rocks: [RockPlacement]
     let disturbanceMap: DisturbanceMap
     let features = SiteFeatures()
@@ -374,6 +375,7 @@ struct TerrainLayout: Sendable {
         let walks = Traverses.generate(seed: seed, softRim: softRim)
         prints = walks.prints
         paths = walks.paths
+        treadFoci = TerrainDetail.treadFoci(prints: walks.prints)
         disturbanceMap = DisturbanceMap(prints: walks.prints)
         var keepOut: [(SIMD2<Float>, Float)] = LunarTerrain.exclusionDiscs().map { ($0.centre, $0.radius) }
         keepOut.append((Traverses.famousPrint, 0.3))

@@ -42,7 +42,7 @@ enum TerrainBuilder {
         for t in tree.leaves { perLevel[t.level] += 1 }
         contentLog("  tiles per level: " + perLevel.enumerated().filter { $0.1 > 0 }.map { "L\($0.0) (\(String(format: "%.3g", tree.cellSize($0.0))) m): \($0.1)" }.joined(separator: ", "))
         let generator = TerrainMeshGenerator(terrain: terrain, tree: tree, cellAt: { TerrainDetail.cell($0, layout: layout) })
-        let groups = timed("  ground mesh") { generator.buildMeshes(treads: true) }
+        let groups = timed("  ground mesh") { generator.buildMeshes() }
         for g in groups {
             var parts: [(MeshGeometry, MaterialID)] = []
             if !g.near.indices.isEmpty { parts.append((g.near, materials.near)) }
@@ -80,6 +80,7 @@ enum TerrainBuilder {
         if let path = config.debugPath("terrain-sitemap.png") {
             writeSiteMap(terrain: terrain, to: path)
         }
+        contentLog("  terrain triangles: ground=\(stats.renderTriangles), proxy=\(stats.proxyTriangles), rocks=\(stats.rockMeshTriangles + stats.pebbleTriangles)")
         contentLog(String(format: "  terrain: %d tiles, %.2f M render triangles, %.0f k proxy, %d rock instances (%.2f M tris in their meshes, LOD 0), %d merged rocks (%.2f M tris)",
                           stats.tiles, Double(stats.renderTriangles) / 1e6, Double(stats.proxyTriangles) / 1e3,
                           stats.rockInstances, Double(stats.rockMeshTriangles) / 1e6, stats.rocksMerged, Double(stats.pebbleTriangles) / 1e6))
@@ -119,12 +120,13 @@ enum TerrainBuilder {
     }
 
     /// The render quadtree for a layout.
-    static func renderQuadtree(layout: TerrainLayout) -> TerrainQuadtree {
+    static func renderQuadtree(layout: TerrainLayout, meshScale: Float = TerrainDetail.meshScale) -> TerrainQuadtree {
         let trample = TrampleMinimum(layout: layout)
         return TerrainQuadtree(rootLevel: TerrainDetail.rootLevel, quads: TerrainDetail.quads, baseCell: TerrainDetail.baseCell) { lo, hi in
             // A tile may be up to 25 % coarser than asked at its nearest point (the mesh footprint is
             // twice the asked cell, so features stay at least ~1.6 cells wide).
-            1.25 * TerrainDetail.meshScale * min(TerrainDetail.fociCell(lo: lo, hi: hi), trample.minimum(lo, hi))
+            1.25 * meshScale * min(TerrainDetail.fociCell(lo: lo, hi: hi), trample.minimum(lo, hi),
+                                                   TerrainDetail.treadCell(lo: lo, hi: hi, layout: layout))
         }
     }
 

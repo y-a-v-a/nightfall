@@ -88,7 +88,42 @@ enum TerrainDetail {
     /// Desired mesh cell size at p.
     @inline(__always)
     static func cell(_ p: SIMD2<Float>, layout: TerrainLayout) -> Float {
-        meshScale * min(fociCell(p), trampledCell(p, layout: layout))
+        meshScale * min(fociCell(p), trampledCell(p, layout: layout), treadCell(p, layout: layout))
+    }
+
+    /// Small patches of genuinely fine terrain retain a few legible soles, rather
+    /// than floating tread stamps on a coarse depression. Bound the total cost.
+    static func treadFoci(prints: [Bootprint]) -> [Focus] {
+        let field = PrintField(prints: prints)
+        var chosen: [Focus] = []
+        for pr in prints.filter({ !$0.pristine && $0.treadClarity > 0.45 }).sorted(by: { $0.random > $1.random }) {
+            if chosen.contains(where: { simd_distance($0.centre, pr.centre) < 0.6 }) { continue }
+            let own = pr.evaluate(pr.centre, footprint: 0.008)
+            if own.cut > field.evaluate(pr.centre, footprint: 0.008).height + 0.001 { continue }
+            chosen.append(Focus(centre: pr.centre, radius: 0.1, cell: 0.00625, slope: 0.4))
+            if chosen.count == 8 { break }
+        }
+        return chosen
+    }
+
+    static func treadCell(_ p: SIMD2<Float>, layout: TerrainLayout) -> Float {
+        var g = Float.greatestFiniteMagnitude
+        for f in layout.treadFoci {
+            let d = p - f.centre
+            // Outside this box the ordinary ground is already finer.
+            if abs(d.x) < 0.5 && abs(d.y) < 0.5 { g = min(g, f.cell(atDistance: simd_length(d))) }
+        }
+        return g
+    }
+
+    static func treadCell(lo: SIMD2<Float>, hi: SIMD2<Float>, layout: TerrainLayout) -> Float {
+        var g = Float.greatestFiniteMagnitude
+        for f in layout.treadFoci {
+            let p = simd_clamp(f.centre, lo, hi)
+            let d = p - f.centre
+            if abs(d.x) < 0.5 && abs(d.y) < 0.5 { g = min(g, f.cell(atDistance: simd_length(d))) }
+        }
+        return g
     }
 
     /// Smallest rock worth placing at p: below this a pebble is a pixel or less from

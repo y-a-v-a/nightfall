@@ -39,6 +39,26 @@ struct Bootprint: Sendable {
     /// Sole margin width (m).
     static let margin: Float = 0.014
 
+    /// The isolated soil-mechanics impression retains its unabraded sole detail.
+    var pristine: Bool = false
+    /// Abrasion by later traffic, independent of the depression depth.
+    var treadWear: Float = 0
+
+    /// Most walked soil has lost its small ribs to scuffing and subsequent traffic.
+    /// A seeded minority of firmly loaded, little-blurred prints retain clear relief.
+    var treadClarity: Float {
+        pristine ? 1 : TMath.smoothstep(0.74, 0.96, random)
+            * TMath.smoothstep(0.007, 0.017, depth) * pow(1 - softening, 2) * (1 - treadWear)
+    }
+
+    /// Exactly the same local sole coordinates for both depression and tread.
+    func soleCoordinates(_ p: SIMD2<Float>) -> SIMD2<Float> {
+        var q = local(p)
+        q.x *= 1 + 0.035 * sin(random * 31)
+        q.y *= 1 + 0.055 * cos(random * 47)
+        return q
+    }
+
     /// Influence radius round the centre (print, crumbled rim, scuff).
     var influence: Float { 0.17 + 0.14 + scuff }
 
@@ -90,14 +110,14 @@ struct Bootprint: Sendable {
         case .apollo:
             // Ribs across the sole inside the smooth margin.
             let pitch = Self.ribPitch
-            let fade = 1 - TMath.smoothstep(0.25 * pitch, 0.6 * pitch, footprint)
+            let fade = 1 - TMath.smoothstep(0.25 * pitch, 0.9 * pitch, footprint)
             guard fade > 0 else { return 0 }
             let inner = TMath.smoothstep(-Self.margin, -Self.margin - 0.006, s)
             guard inner > 0 else { return 0 }
             let w = cos(2 * Float.pi * (q.x - phase) / pitch)
-            // Flat-topped bars with steep sides.
-            let bar = TMath.smoothstep(-0.25, 0.35, w)
-            return bar * inner * fade
+            // Rounded compressed-powder ribs with broad bevels.
+            let bar = TMath.smoothstep(-0.65, 0.8, w)
+            return bar * inner * fade * treadClarity
         case .modern:
             let fade = 1 - TMath.smoothstep(0.004, 0.012, footprint)
             guard fade > 0 else { return 0 }
@@ -119,7 +139,7 @@ struct Bootprint: Sendable {
             } else {
                 v = 0.6   // the smooth waist
             }
-            return v * inner * fade
+            return v * inner * fade * treadClarity
         }
     }
 
@@ -127,9 +147,7 @@ struct Bootprint: Sendable {
     /// round it (≥ 0), and how far inside the print the point is (0-1).
     @inline(__always)
     func evaluate(_ p: SIMD2<Float>, footprint: Float) -> (cut: Float, raised: Float, inside: Float) {
-        var q = local(p)
-        q.x *= 1 + 0.035 * sin(random * 31)
-        q.y *= 1 + 0.055 * cos(random * 47)
+        let q = soleCoordinates(p)
         let edgeWear = 0.0012 * sin(q.x * 173 + random * 83) * sin(q.y * 219 + random * 41)
         let s = outline(q) + edgeWear
         let soft = softening
@@ -140,9 +158,9 @@ struct Bootprint: Sendable {
         var cut: Float = 0, raised: Float = 0, inside: Float = 0
         if s < wall {
             inside = TMath.smoothstep(wall, -wall * 0.15, s)
-            // Ribs squeeze soil up to ~6 mm (about 0.4 of the depth, 2-7.5 mm): enough relief that they read as
-            // ribs through the powder grain.
-            let ribHeight = min(max(0.38 * floorDepth, 0.002), 0.0075) * (1 - soft)
+            // Ordinary ribs rise only a few mm inside the floor. The famous
+            // isolated impression keeps its deeper photographic detail.
+            let ribHeight = (pristine ? min(0.38 * floorDepth, 0.0075) : min(0.16 * floorDepth, 0.0025)) * (1 - soft)
             let relief = tread(q, s, footprint: footprint) * ribHeight
             cut = -(floorDepth - relief) * inside
         }

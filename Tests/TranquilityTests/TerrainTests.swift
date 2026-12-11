@@ -245,26 +245,57 @@ final class TerrainTests: XCTestCase {
         }
     }
 
-    func testMidDistanceTreadFitsGround() throws {
-        let pr = try XCTUnwrap(layout.prints.first { simd_distance($0.centre, Traverses.famousPrint) < 0.01 })
-        let tree = TerrainQuadtree(rootLevel: 12, quads: 32, baseCell: TerrainDetail.baseCell) { lo, hi in
-            simd_distance(simd_clamp(pr.centre, lo, hi), pr.centre) < 0.5 ? 0.025 : 10
+    func testTreadIsSoleMaskedAndSparse() throws {
+        let hero = try XCTUnwrap(layout.prints.first { $0.pristine })
+        XCTAssertEqual(hero.treadClarity, 1)
+        XCTAssertEqual(layout.treadFoci.count, 8)
+        for f in layout.treadFoci {
+            XCTAssertEqual(TerrainDetail.cell(f.centre, layout: layout), f.cell * TerrainDetail.meshScale, accuracy: 0.0001)
         }
-        let ix = Int(floor(pr.centre.x / tree.baseCell)) + tree.half
-        let iz = Int(floor(pr.centre.y / tree.baseCell)) + tree.half
-        let tile = try XCTUnwrap(tree.leaf(atLattice: ix, iz))
+        let clear = layout.prints.filter { $0.treadClarity > 0.35 }.count
+        let fraction = Float(clear) / Float(layout.prints.count)
+        XCTAssertGreaterThan(fraction, 0.015)
+        XCTAssertLessThan(fraction, 0.2, "churned soil retains only a minority of clear soles")
+        for heading: Float in [0, 0.7, 2.4, -1.6] {
+            var pr = hero
+            pr.centre = SIMD2(3.2, -7.1)
+            pr.heading = heading
+            for x in -22...22 {
+                for y in -15...15 {
+                    let p = pr.centre + SIMD2<Float>(Float(x), Float(y)) * 0.01
+                    let q = pr.soleCoordinates(p)
+                    let s = pr.outline(q)
+                    let rib = pr.tread(q, s, footprint: 0.003)
+                    if s >= -Bootprint.margin { XCTAssertEqual(rib, 0) }
+                    if rib > 0 { XCTAssertGreaterThan(pr.evaluate(p, footprint: 0.003).inside, 0.99) }
+                }
+            }
+        }
+        var overlapping = [hero, hero]
+        overlapping[0].pristine = false
+        overlapping[1].pristine = false
+        Traverses.wearTreads(&overlapping)
+        XCTAssertGreaterThan(overlapping[0].treadWear, overlapping[1].treadWear + 0.4)
+        var old = hero
+        old.pristine = false
+        old.softening = 0.9
+        XCTAssertLessThan(old.treadClarity, 0.01)
+        old.softening = 0
+        old.depth = 0.005
+        XCTAssertEqual(old.treadClarity, 0)
+        print("Terrain prints: \(layout.prints.count), clear tread: \(clear) (\(fraction))")
+    }
+
+    /// Tread belongs to the terrain itself; no disconnected stamps above coarse triangles.
+    func testNoDetachedTreadStamps() throws {
+        let pr = try XCTUnwrap(layout.prints.first { $0.pristine })
+        let tree = TerrainQuadtree(rootLevel: 12, quads: 32, baseCell: TerrainDetail.baseCell) { _, _ in 0.025 }
+        let tile = try XCTUnwrap(tree.leaf(atLattice: Int(floor(pr.centre.x / tree.baseCell)) + tree.half,
+                                         Int(floor(pr.centre.y / tree.baseCell)) + tree.half))
         let gen = TerrainMeshGenerator(terrain: terrain, tree: tree, cellAt: { _ in 0.025 })
-        let plain = gen.build(tile, skirts: false)
-        let detail = gen.build(tile, skirts: false, treadPrints: [pr])
-        XCTAssertGreaterThan(detail.geometry.indices.count, plain.geometry.indices.count, "transverse bars survive mesh filtering")
-        XCTAssertLessThanOrEqual(detail.geometry.indices.count - plain.geometry.indices.count, 11 * 8 * 3)
-        let bounds = tree.bounds(tile)
-        XCTAssertTrue(detail.geometry.vertices.dropFirst(plain.geometry.vertices.count).contains {
-            $0.position.x < bounds.0.x || $0.position.x > bounds.1.x || $0.position.z < bounds.0.y || $0.position.z > bounds.1.y
-        }, "a print straddling a tile boundary retains its bars on both sides")
-        for v in detail.geometry.vertices.dropFirst(plain.geometry.vertices.count) {
-            XCTAssertGreaterThan(v.normal.y, 0)
-        }
+        let mesh = gen.build(tile, skirts: false)
+        XCTAssertEqual(mesh.geometry.vertices.count, mesh.surfaceCount)
+        XCTAssertEqual(mesh.geometry.indices.count, tree.quads * tree.quads * 6)
     }
 
     /// Walking steps of 0.39 ± 0.08 m alternate feet; the lope's strides are about a metre.
@@ -719,6 +750,15 @@ final class TerrainTests: XCTestCase {
         XCTAssertLessThan(triangles, 11_000_000, "ground triangle budget")
         XCTAssertLessThan(tree.cellSize(tree.leaves.map(\.level).min()!), 0.004 * TerrainDetail.meshScale, "millimetre cells at the famous print")
         XCTAssertLessThanOrEqual(TerrainDetail.cell(SIMD2(-4, -3), layout: layout), 0.026 * TerrainDetail.meshScale, "2.5 cm cells in the trampled core")
+    }
+
+    func testReleaseTerrainTriangleBudget() {
+        let tree = TerrainBuilder.renderQuadtree(layout: layout, meshScale: 1)
+        // Two triangles per quad plus two per skirt segment, exactly as built.
+        let triangles = tree.leaves.count * (2 * tree.quads * tree.quads + 8 * tree.quads)
+        print("Release ground allocation: \(triangles) triangles, \(tree.leaves.count) tiles")
+        // Previous ground was ~10.65 M; reserve less than the scene's +2% allowance.
+        XCTAssertLessThan(triangles, 10_940_000)
     }
 
     /// The fine ray-tracing ground round the companion (what his visor reflects) follows the rendered
