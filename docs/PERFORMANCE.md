@@ -521,5 +521,6 @@ The engine changes made for the Moon (airless sky, the planet, regolith with
 its opposition peaks, `Shadows.rayHitBias`, the exposure-relative firefly
 clamp) leave the Stahl scenes as they were. The whole Stahl gallery, rendered
 again with `Scripts/render-gallery.sh`, differs from the pictures in
-`docs/gallery/` by 0.05 to 0.9 levels on average; no film still has a pixel
-more than 16 levels off.
+`docs/gallery/` by 0.06 to 1.1 levels on average (mean absolute difference
+per channel); on the film stills at most 0.03 % of the pixels are more than
+16 levels off.
