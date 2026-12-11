@@ -115,7 +115,8 @@ final class VisitorsTests: XCTestCase {
                              "the photographer shows beside the companion in the visor close-up")
     }
 
-    /// The photographer holds a camera at his chest, in front of him.
+    /// The photographer holds a camera at his chest, in front of him, about where the Hasselblad rode
+    /// on its chest bracket (1.1-1.4 m up; his figure's wrists put it at about 1.17 m).
     func testPhotographerHoldsACameraAtHisChest() throws {
         let scene = Scene()
         let m = VisitorMaterials(scene: scene, config: config(.day), lampNits: 1, panelNits: 1)
@@ -124,7 +125,7 @@ final class VisitorsTests: XCTestCase {
         let cam = try XCTUnwrap(figure.camera)
         let w = place.transformPoint(cam)
         let ground = LunarTerrain.shared.height(x: w.x, z: w.z)
-        XCTAssertEqual(w.y - ground, VisitorLayout.photographerCameraHeight, accuracy: 0.15)
+        XCTAssertEqual(w.y - ground, 1.25, accuracy: 0.15)
         XCTAssertGreaterThan(cam.z, 0.2, "the camera is not in front of the chest")
     }
 
@@ -248,7 +249,9 @@ final class VisitorsTests: XCTestCase {
             let tris = scene.meshes.reduce(0) { $0 + $1.triangleCount }
             XCTAssertLessThan(tris, 300_000, "\(time): \(tris) triangles")
             let draws = scene.instances.reduce(0) { $0 + scene.meshes[$1.mesh.index].submeshes.count }
-            XCTAssertLessThanOrEqual(draws, 20, "\(time): \(draws) draws")
+            // 21: the photographer is a second full figure now (one draw per material, as the
+            // companion), not a one-draw shadow caster.
+            XCTAssertLessThanOrEqual(draws, 21, "\(time): \(draws) draws")
             XCTAssertLessThanOrEqual(scene.instances.count, 4)
         }
     }
