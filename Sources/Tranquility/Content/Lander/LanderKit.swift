@@ -222,7 +222,35 @@ struct LanderKit {
         var s = style
         s.billow = 0
         s.pin = 0.02
-        sheet(c, size: SIMD2(circ, len), style: s, pinned: [.v0, .v1], wrapU: true, base: base)
+        s.cell = min(s.cell, 0.016)
+        // Seeded from the place, not the kit's stream: the rest of the stage keeps its sheets.
+        let seed = UInt32(truncatingIfNeeded: Int(abs(centre.x * 1009 + centre.y * 7919 + centre.z * 104_729)))
+        let pleats = Self.bagPleats(circumference: circ, length: len, depth: 0.22 * min(r.x, r.y), seed: seed)
+        sheet(c, size: SIMD2(circ, len), style: s, pinned: [.v0, .v1], wrapU: true, base: base, extra: pleats)
+    }
+
+    /// The gathers of a blanket bunched over a corner: 7-11 soft pleats running from where it is
+    /// tied (the poles) out over the bulge, deepest round its middle, each a little crooked and of
+    /// its own depth, and a crumple over them. Without them a bag was a plain grey ball.
+    /// Displacement (m) at sheet (u round, v along), outward; never into the bag.
+    static func bagPleats(circumference circ: Float, length len: Float, depth: Float, seed: UInt32) -> (Float, Float) -> Float {
+        var rng = ContentRNG(seed: UInt64(seed) | 1)
+        let count = 7 + rng.int(5)
+        let phase = rng.range(0, 2 * .pi)
+        let amps = (0..<count).map { _ in rng.range(0.5, 1.0) }
+        return { u, v in
+            let th = u / circ * 2 * .pi
+            let t = min(max(v / len, 0), 1)
+            let belly = sin(.pi * t)
+            // Crooked pleats: the angle wanders with the height.
+            let a = th * Float(count) / (2 * .pi) + 0.35 * Noise.fbm(t * 2.5, Float(seed % 97), octaves: 2, seed: seed) + phase
+            let i = Int(floor(a)), f = a - floor(a)
+            let k = amps[((i % count) + count) % count]
+            // A rounded ridge between two narrow valleys.
+            let ridge = pow(sin(.pi * f), 0.7)
+            let crumple = 0.25 * Noise.fbm(th * 2.2, t * 4, octaves: 3, seed: seed &+ 5)
+            return depth * belly * max(0, k * ridge + crumple)
+        }
     }
 
     /// Plain geometry helpers.
