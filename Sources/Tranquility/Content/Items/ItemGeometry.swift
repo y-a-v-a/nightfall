@@ -116,6 +116,62 @@ enum IG {
         return translation(SIMD3(0, -c.min - sink, 0)) * transform
     }
 
+    /// Rests a rigid object on the soil as it would come to lie: placed with `transform`, tipped up to
+    /// `tilt` degrees about the two horizontal axes through its middle to the pose in which its middle
+    /// sits lowest once its lowest point touches the ground (it rolls off a bump onto its other edges,
+    /// so it rests on three points instead of balancing on one with the rest of it in the air), then
+    /// lowered `sink` m into the loose soil. Returns the final transform (local → world).
+    ///
+    /// A part held clear of the soil by a gap of a few centimetres (a shaft propped up on a T grip
+    /// stood on end) is the worst case for the sun's screen-space contact shadows: every pixel of
+    /// soil between the part and its real shadow marches into it and darkens, a grey stippled band
+    /// the width of the gap's shadow.
+    static func restTransform(_ local: MeshBatch, _ transform: simd_float4x4, sink: Float, tilt: Float = 12,
+                              _ terrain: LunarTerrain) -> simd_float4x4 {
+        var placed = MeshBatch()
+        placed.add(local, transform: transform)
+        var pts: [SIMD3<Float>] = []
+        for k in placed.order { pts += placed.parts[k]!.vertices.map(\.position) }
+        guard !pts.isEmpty else { return transform }
+        let stride = max(1, pts.count / 1500)
+        pts = Swift.stride(from: 0, to: pts.count, by: stride).map { pts[$0] }
+        let pivot = pts.reduce(SIMD3<Float>.zero, +) / Float(pts.count)
+        // Heights under the untipped points: a few degrees moves them sideways by millimetres.
+        let ground = pts.map { terrain.height(x: $0.x, z: $0.z) }
+        func lowest(_ r: simd_float3x3) -> Float {
+            var lo = Float.infinity
+            for i in pts.indices { lo = min(lo, pivot.y + (r * (pts[i] - pivot)).y - ground[i]) }
+            return lo
+        }
+        func rot(_ a: SIMD2<Float>) -> simd_float3x3 {
+            simd_float3x3(simd_quatf(angle: deg(a.x), axis: SIMD3(1, 0, 0)) * simd_quatf(angle: deg(a.y), axis: SIMD3(0, 0, 1)))
+        }
+        // The pivot keeps its height under a rotation about it, so the pose whose lowest point is
+        // highest above the ground is the one whose middle ends lowest. Coarse grid, then finer.
+        var best = SIMD2<Float>.zero, bestLow = lowest(rot(best))
+        for step in [Float(3), 0.75, 0.2] {
+            let centre = best
+            for i in -4...4 {
+                for j in -4...4 {
+                    let a = centre + SIMD2(Float(i), Float(j)) * step
+                    guard abs(a.x) <= tilt && abs(a.y) <= tilt else { continue }
+                    let l = lowest(rot(a))
+                    if l > bestLow + 1e-6 { bestLow = l; best = a }
+                }
+            }
+        }
+        let r = rot(best)
+        let tip = translation(pivot) * simd_float4x4(simd_quatf(r)) * translation(-pivot)
+        return settleTransform(local, tip * transform, sink: sink, terrain)
+    }
+
+    /// `restTransform` applied: the object in world space.
+    static func rest(_ local: MeshBatch, _ transform: simd_float4x4, sink: Float, tilt: Float = 12, _ terrain: LunarTerrain) -> MeshBatch {
+        var out = MeshBatch()
+        out.add(local, transform: restTransform(local, transform, sink: sink, tilt: tilt, terrain))
+        return out
+    }
+
     /// A flat strap (webbing) swept along a 3D path: `width` across, `thickness` through,
     /// lying flat relative to `up` where it can. Smooth normals; uvs in metres.
     /// `roll` (radians per path point, optional) turns the strap about its length.

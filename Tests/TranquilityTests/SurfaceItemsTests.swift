@@ -411,6 +411,33 @@ final class SurfaceItemsTests: XCTestCase {
         }
     }
 
+    /// What was thrown down has settled into the soil, 0.5–2 cm (a little more where a soft bag slumps
+    /// into a hollow), so nothing floats on it.
+    func testJettisonedThingsAreBeddedInTheSoil() throws {
+        let names = ["overshoe.1a", "overshoe.1b", "overshoe.2a", "overshoe.2b", "lioh.1", "lioh.2", "lioh.container",
+                     "bag.trash.1", "bag.trash.2", "bag.jettison", "tool.tongs", "tool.hammer", "tool.extension", "tool.scoop"]
+        for name in names {
+            let c = IG.clearance(try piece(name).batch, terrain)
+            XCTAssertLessThan(c.min, -0.004, "\(name) sits on the soil, not in it")
+            XCTAssertGreaterThan(c.min, -0.04, "\(name) is buried \(-c.min) m deep")
+        }
+    }
+
+    /// The tongs and the hammer lie flat: along their whole length the shaft is on the soil. Propped
+    /// on the T grip or the head, a shaft 6–8 cm up drew a grey stippled band (the screen-space contact
+    /// shadow) on the soil under it.
+    func testToolsLieFlatOnTheSoil() throws {
+        for name in ["tool.tongs", "tool.hammer"] {
+            var lowest: [SIMD2<Int32>: Float] = [:]
+            for v in vertices(try piece(name)) {
+                let k = SIMD2<Int32>((SIMD2(v.x, v.z) / 0.05).rounded(.down))
+                lowest[k] = min(lowest[k] ?? .infinity, v.y - terrain.height(x: v.x, z: v.z))
+            }
+            let high = lowest.filter { $0.value > 0.03 }.count
+            XCTAssertLessThan(Float(high), 0.1 * Float(lowest.count), "\(name): \(high) of \(lowest.count) 5 cm cells hang over the soil")
+        }
+    }
+
     /// The LRRR's carrying fitting lies across the sun, so it shows its own shadow, and is pressed into the soil.
     func testHockeyStickLiesAcrossTheSunInTheSoil() throws {
         var angle = abs(EASEPBuilder.hockeyStickBearing - 88.84).truncatingRemainder(dividingBy: 180)
