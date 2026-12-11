@@ -26,12 +26,19 @@ enum TranquilityCameras {
         var cams: [String: Camera] = [:]
         cams["hero"] = aimed(x: 9, z: 12, bearing: 323, pitch: -3)
         // The Earth through a 400 mm lens (its 1.9° fill two thirds of the frame's height), exposed for
-        // its sunlit clouds, aimed a little above its centre so the lit gibbous (the top) sits in the middle.
-        cams["earth"] = aimed(x: 6, z: -1, bearing: 272.96, pitch: 59.09 + 0.3, focal: 400, aperture: 11, focus: 1000)
-        // The Earth above the deck of the descent stage (the AS11-40-5924 view), from low by the east pad
-        // through a 105 mm lens: the Earth a sixth of the frame's height, the tanks and the foil of the
-        // deck across the bottom (a 20 mm lens made it a speck).
-        cams["earthrise"] = aimed(x: 4.6, z: 0, height: 0.5, bearing: 273, pitch: 56.5, focal: 105, focus: 1000)
+        // its sunlit clouds with the brightest tops just short of white (f/8 at 1/320 s; at f/11 the
+        // last third of the day side sank into the black and the terminator read as a fade), aimed a
+        // little above its centre so the lit gibbous (the top) sits in the middle.
+        cams["earth"] = aimed(x: 6, z: -1, bearing: 272.96, pitch: 59.09 + 0.3, focal: 400, aperture: 8, shutter: 1.0 / 320,
+                              focus: 1000)
+        // The Earth above the descent stage (after AS11-40-5924, which has the ascent stage under it; that
+        // left in 1969). The Earth stands 59° up, so the stage can only be under it from within ~3 m:
+        // low beside the east face through a 100 mm lens, the Earth (a sixth of the frame's height) over
+        // the gap between two of the deck's blanketed quads, the sunlit gold foil of the face, the deck's
+        // edge and the east leg's strut across the lower third. Exposed for the sunlit foil, which is
+        // also right for the Earth's clouds. (Before: 105 mm from beside the pad, three quarters black
+        // sky, two quads filling the foreground and the Earth over one of them.)
+        cams["earthrise"] = aimed(x: 4.7, z: -0.07, height: 0.25, bearing: 273, pitch: 55.3, focal: 100, focus: 1000)
         cams["overview"] = aimed(x: 45, z: 45, height: 30, bearing: 315, pitch: -25)
         cams.merge(regraded) { current, _ in current }
         cams.merge(ItemCameras.all) { current, _ in current }
