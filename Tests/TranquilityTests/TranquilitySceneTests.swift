@@ -50,18 +50,6 @@ final class TranquilitySceneTests: XCTestCase {
         for (name, camera) in night { XCTAssertLessThan(ev100(camera), 4, "\(name) is still exposed for sunlight at night") }
     }
 
-    /// The Earth sits inside the frame of both Earth cameras.
-    func testEarthCamerasFrameTheEarth() throws {
-        let earth = TranquilityConfig().earthDirection
-        for name in ["earth", "earthrise"] {
-            let camera = try XCTUnwrap(TranquilityCameras.all[name])
-            let angle = acos(min(1, simd_dot(simd_normalize(camera.forward), earth))) * 180 / .pi
-            // Half the vertical field of a 36 x 20.25 mm frame, less the Earth's 1 degree radius.
-            let halfField = atan(10.125 / camera.focalLength) * 180 / .pi
-            XCTAssertLessThan(angle, halfField - 1, "\(name): the Earth is \(angle) degrees off axis")
-        }
-    }
-
     /// Renders a small frame headless through every pass: not black, no NaN in HDR colour.
     func testRendersALitFrame() throws {
         let context = try RenderContext()

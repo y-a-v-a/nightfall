@@ -32,10 +32,14 @@ enum VisitorCameras {
         let eye = SIMD3(v.x, helmet.y, v.y)
         cams["visitor-visor"] = aimed(eye: eye, target: helmet, focal: 70, aperture: 11)
 
-        // Down-Sun from where the photographer stands: our own long shadow on the ground ahead.
+        // Down-Sun from where the photographer stands: our own long shadow on the ground ahead, the camera at
+        // eye height so the antisolar point (where the regolith's opposition surge peaks) lies on the head's
+        // shadow, 3° above the middle of a 28 mm frame. The surge here is broad, not a tight halo: in the
+        // picture (8-bit values) the soil 3° from that point is ~8 % brighter than 7° out and half as bright
+        // again as 23° out, so with room round it the head sits in a soft glow fading towards the edges.
         let p = VisitorLayout.photographer
         cams["visitor-shadow"] = TranquilityCameras.aimed(x: p.x, z: p.y, height: VisitorLayout.photographerCameraHeight + 0.25,
-                                                          bearing: 271, pitch: -20, focal: 35, aperture: 11, focus: 5)
+                                                          bearing: shadowBearing, pitch: -17, focal: 28, aperture: 11, focus: 6)
 
         // Night: the stage under the work lights and the earthlight, from the east, exposed at about EV100 2
         // (f/2.8, 1/2 s, ISO 400).
@@ -43,6 +47,9 @@ enum VisitorCameras {
                                                          aperture: 2.8, shutter: 0.5, iso: 400, focus: 12)
         return cams
     }
+
+    /// Straight down-sun: the sun's azimuth (`TranquilityConfig.sunDirection`) plus 180°.
+    static let shadowBearing: Float = 268.84
 
     /// A camera at `eye` looking at `target`, through `TranquilityCameras.aimed` (so it shares its optics and exposure).
     static func aimed(eye: SIMD3<Float>, target: SIMD3<Float>, focal: Float, aperture: Float) -> Camera {

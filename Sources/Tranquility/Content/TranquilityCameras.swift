@@ -25,16 +25,41 @@ enum TranquilityCameras {
     static var all: [String: Camera] {
         var cams: [String: Camera] = [:]
         cams["hero"] = aimed(x: 9, z: 12, bearing: 323, pitch: -3)
-        // The Earth through a 250 mm lens, exposed for its sunlit clouds.
-        cams["earth"] = aimed(x: 6, z: -1, bearing: 272.96, pitch: 59.09, focal: 250, aperture: 11)
-        // The Earth above the deck of the descent stage (the AS11-40-5924 view).
-        cams["earthrise"] = aimed(x: 4.6, z: -0.6, height: 0.5, bearing: 273, pitch: 43, focal: 20)
+        // The Earth through a 400 mm lens (its 1.9° fill two thirds of the frame's height), exposed for
+        // its sunlit clouds, aimed a little above its centre so the lit gibbous (the top) sits in the middle.
+        cams["earth"] = aimed(x: 6, z: -1, bearing: 272.96, pitch: 59.09 + 0.3, focal: 400, aperture: 11, focus: 1000)
+        // The Earth above the deck of the descent stage (the AS11-40-5924 view), from low by the east pad
+        // through a 105 mm lens: the Earth a sixth of the frame's height, the tanks and the foil of the
+        // deck across the bottom (a 20 mm lens made it a speck).
+        cams["earthrise"] = aimed(x: 4.6, z: 0, height: 0.5, bearing: 273, pitch: 56.5, focal: 105, focus: 1000)
         cams["overview"] = aimed(x: 45, z: 45, height: 30, bearing: 315, pitch: -25)
+        cams.merge(regraded) { current, _ in current }
         cams.merge(ItemCameras.all) { current, _ in current }
         cams.merge(LanderCameras.all) { a, _ in a }
         cams.merge(VisitorCameras.all) { current, _ in current }
         cams.merge(TerrainCameras.all) { current, _ in current }
         return cams
+    }
+
+    /// Gallery views of the ground, re-framed and re-exposed from `TerrainCameras` (these win the merge).
+    /// The eye-level stations, round which `TerrainDetail` puts its finest mesh, are unchanged; the
+    /// orbital view only moves its centre.
+    static var regraded: [String: Camera] {
+        var c: [String: Camera] = [:]
+        // Up-sun over the trampled core, the horizon in the frame and the sun just above the frame: the stage's
+        // leg and pad against the light, their long shadows and those of every print and clod running at
+        // us. Into the sun nothing is lit face-on, so it gets two stops over the f/5.6 at 1/250 s it had.
+        c["ground.upsun"] = aimed(x: -8.8, z: -3.9, bearing: 88, pitch: -9, focal: 35, aperture: 4, shutter: 1.0 / 125, focus: 6)
+        // AS11-40-5961's station on Little West's rim, back to the site through a 100 mm lens. The hero
+        // stop's photographer is drawn only as a shadow (`VisitorsBuilder`); from out here it would lie on
+        // the ground beside the camera case with nobody casting it, a black cut-out. This framing keeps it
+        // out: it ends 1° beyond the left edge, the companion 3° inside it.
+        c["ground.littlewest"] = aimed(x: 56.1, z: 8.6, height: 1.3, bearing: 280.5, pitch: -0.6, focal: 100, aperture: 11, focus: 56)
+        // The site from 100 m, nearly vertical, as the Lunar Reconnaissance Orbiter sees it: the stage, the
+        // traverses and the experiments in the left half, Little West filling the right; exposed for the
+        // sunlit mare (a stop and a third over 1/250 s, so it is not a dim grey).
+        c["ground.lroc"] = aimed(x: 22, z: 8, height: 100, bearing: 0, pitch: -89, focal: 35, aperture: 8, shutter: 1.0 / 100, focus: 100)
+        return c
     }
 
     /// The cameras for a time of day. At night every daylight camera is re-exposed for
