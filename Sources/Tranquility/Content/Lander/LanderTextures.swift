@@ -40,11 +40,15 @@ enum LanderTextures {
                     let u = (Float(x) + 0.5) / Float(n)
                     let calm = Noise.tileableFBM(u * 5 + 0.7, v * 5, period: 5, octaves: 3, seed: 24)
                     let k: Float = 0.75 + 0.25 * CrinkleField.smooth((calm - 0.38) / 0.24)
-                    base[y * n + x] = k * (fine.height(SIMD2(u, v)) + mid.height(SIMD2(u, v)))
+                    // The facets are not flat: a soft undulation over them (~1.5 cm, a few degrees).
+                    let warp = 0.0012 * (Noise.tileableFBM(u * 32 + 0.3, v * 32, period: 32, octaves: 3, seed: 25) - 0.5)
+                    base[y * n + x] = k * (fine.height(SIMD2(u, v)) + mid.height(SIMD2(u, v))) + warp
                 }
             }
         }
-        return h
+        // Creases rounded over a millimetre or so: dead-straight creases between flat facets read,
+        // close up, as glass shards rather than film.
+        return boxBlur(h, n: n, radius: max(1, n / 512), passes: 2)
     }
 
     /// Crease slopes of the foil's normal map: the 3-12 mm crinkles and the 0.7-3.5 cm facets
