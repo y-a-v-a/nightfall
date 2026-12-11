@@ -25,10 +25,13 @@ enum VisitorCameras {
                                                             bearing: VisitorLayout.bearing(from: f, to: c), pitch: -3,
                                                             focal: 35, aperture: 11, focus: 4.8)
 
-        // The visor from 1.4 m, nearly in front of him: the stage, the ground and our stake in the gold,
-        // and the sun's glint at its right edge (the sun is behind his right shoulder).
+        // The visor from 1.4 m, nearly in front of him: the stage, the ground, our stake and his own long
+        // shadow in the gold, and the sun's glint at its right edge (the sun is behind his right
+        // shoulder). The camera stands on the line from the photographer through his helmet, so the
+        // photographer, 5.5 m behind him, is hidden by him rather than peering round his shoulder. (He
+        // cannot be in the reflection: the visor shows what lies in front of the companion.)
         let helmet = VisitorsBuilder.companionHelmet
-        let v = at(facing + 12, 1.4)
+        let v = at(VisitorLayout.bearing(from: VisitorLayout.photographerStand, to: c), 1.4)
         let eye = SIMD3(v.x, helmet.y, v.y)
         cams["visitor-visor"] = aimed(eye: eye, target: helmet, focal: 70, aperture: 11)
 
@@ -37,7 +40,12 @@ enum VisitorCameras {
         // shadow, 3° above the middle of a 28 mm frame. The surge here is broad, not a tight halo: in the
         // picture (8-bit values) the soil 3° from that point is ~8 % brighter than 7° out and half as bright
         // again as 23° out, so with room round it the head sits in a soft glow fading towards the edges.
-        let p = VisitorLayout.photographer
+        // The photographer is drawn now, so the camera is not in his head but a hand's breadth in front of
+        // his visor, straight down-Sun of the helmet: the head's shadow still falls on the antisolar point
+        // (the camera is 0.26 m nearer it than the helmet's centre, along the light), and nothing of him is
+        // in front of the lens (his left shoulder and the arms at the chest are behind it and below the frame).
+        let h = VisitorsBuilder.photographerHelmet
+        let p = SIMD2(h.x, h.z) + Site.position(bearing: shadowBearing, distance: 0.26)
         cams["visitor-shadow"] = TranquilityCameras.aimed(x: p.x, z: p.y, height: VisitorLayout.photographerCameraHeight + 0.25,
                                                           bearing: shadowBearing, pitch: -17, focal: 28, aperture: 11, focus: 6)
 

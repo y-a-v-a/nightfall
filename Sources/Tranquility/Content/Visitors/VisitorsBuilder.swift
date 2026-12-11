@@ -13,6 +13,13 @@ enum VisitorLayout {
     static let photographerBearing: Float = 323
     /// The photographer's camera, held at the chest (m above the ground).
     static let photographerCameraHeight: Float = 1.32
+    /// The photographer's figure stands this far behind `photographer` (along the bearing), so the
+    /// hero camera at eye height is a hand's breadth in front of the visor, not inside the helmet.
+    static let photographerStandBack: Float = 0.36
+    /// Where the photographer's figure stands (its frame's origin, between the boots).
+    static var photographerStand: SIMD2<Float> {
+        photographer - Site.position(bearing: photographerBearing, distance: photographerStandBack)
+    }
 
     /// The companion: in the right of the hero frame, 5.5 m from the photographer,
     /// looking at the descent stage.
@@ -45,19 +52,17 @@ enum VisitorLayout {
 ///
 ///   - A companion in a modern surface suit, standing a few metres off and
 ///     looking at the descent stage (`SuitFigure`, posed from `SuitPose.looking`).
-///   - The photographer, never drawn: a coarse figure of the same build under the
-///     hero camera that only casts its shadow, as in the Apollo down-Sun pictures.
+///   - The photographer, whose view the hero camera is: the companion's figure in
+///     the same suit (blue stripes), feet apart, a camera held in both hands at the
+///     chest, standing just behind the hero camera so that it looks out from in front
+///     of the visor. Wide views see him with his long shadow; the down-Sun picture
+///     (`visitor-shadow`) is taken from in front of his visor, his shadow ahead.
 ///   - Two tripod work lights (lit at night), the companion's helmet lamps
 ///     (lit at night), a camera case and a survey stake (`VisitorGear`).
 ///
-/// The photographer's flags are `[.castsShadow, .isStatic]`: no `.visible`, so the
-/// rasteriser never draws it; no `.rayTraced`, so its TLAS entry gets instance
-/// mask 0 (`SceneGPU.instanceDescriptor`) and no GI, reflection or ray-traced
-/// shadow query ever hits it. ShadowPass draws it into the sun's cascades
-/// (shadows follow `.castsShadow` alone), and ray hits that a shadow map covers
-/// look their light visibility up in those maps (`HitLighting.h`), so the
-/// shadow it casts also shows in reflections and bounce light. It is not in the
-/// depth buffer, so the screen-space contact shadows do not see it.
+/// (Before, the photographer was a shadow-only stand-in, never drawn: from the
+/// overview, the orbital view and the film's walk his long shadow lay on the soil
+/// with nobody casting it.)
 ///
 /// Night photometry (`config.time == .night`):
 ///   - Work lights: an LED panel of 0.30 × 0.20 m, 6,000 lm, 5,000 K, as a
@@ -107,12 +112,10 @@ enum VisitorsBuilder {
         let figure = SuitFigure.build(sk, detail: .full, m: m, seed: seed)
         figure.batch.addInstance(to: scene, name: "visitor companion", transform: companion)
 
-        // The photographer: shadow only.
-        let photographer = placement(at: VisitorLayout.photographer, bearing: VisitorLayout.photographerBearing, terrain: terrain)
-        let psk = skeleton(pose: .photographing, placement: photographer, terrain: terrain)
-        let stand = SuitFigure.build(psk, detail: .shadow, m: m)
-        stand.batch.addInstance(to: scene, name: "visitor photographer (shadow only)", transform: photographer,
-                                flags: photographerFlags)
+        // The photographer.
+        let (psk, photographer) = photographerSkeleton(terrain: terrain)
+        let stand = SuitFigure.build(psk, detail: .full, m: m, accents: .photographer, seed: seed &+ 7, camera: true)
+        stand.batch.addInstance(to: scene, name: "visitor photographer", transform: photographer)
 
         // Gear.
         var gear = MeshBatch()
@@ -140,8 +143,17 @@ enum VisitorsBuilder {
         }
     }
 
-    /// Never drawn, never hit by rays, casts into the shadow maps.
-    static let photographerFlags: InstanceFlags = [.castsShadow, .isStatic]
+    /// The photographer's posed skeleton in his figure frame, and that frame in the world.
+    static func photographerSkeleton(terrain: LunarTerrain = .shared) -> (SuitSkeleton, simd_float4x4) {
+        let place = placement(at: VisitorLayout.photographerStand, bearing: VisitorLayout.photographerBearing, terrain: terrain)
+        return (skeleton(pose: .photographing, placement: place, terrain: terrain), place)
+    }
+
+    /// World centre of the photographer's helmet.
+    static var photographerHelmet: SIMD3<Float> {
+        let (sk, place) = photographerSkeleton()
+        return place.transformPoint(sk.helmetCentre)
+    }
 
     /// Figure frame → world: on the ground at `p`, facing `bearing`.
     static func placement(at p: SIMD2<Float>, bearing: Float, terrain: LunarTerrain) -> simd_float4x4 {

@@ -4,7 +4,7 @@ import simd
 @testable import Tranquility
 import XCTest
 
-/// The visitors: the companion's build and footing, the hidden photographer,
+/// The visitors: the companion's build and footing, the photographer out of his own pictures,
 /// the night lights, the distances kept from the 1969 site, budgets.
 final class VisitorsTests: XCTestCase {
     private func config(_ time: SiteTime) -> TranquilityConfig {
@@ -75,21 +75,57 @@ final class VisitorsTests: XCTestCase {
 
     // MARK: The photographer
 
-    func testPhotographerOnlyCastsAShadowAndStandsUnderTheHeroCamera() throws {
+    /// The photographer is drawn (a shadow with nobody casting it lay across the wide views), standing
+    /// just behind the hero camera, and neither of the pictures taken from where he stands (the hero
+    /// and the down-Sun shadow picture) sees any of him: both cameras are outside his helmet, and no
+    /// vertex of his figure falls in their frames.
+    func testPhotographerIsDrawnButOutOfHisOwnPictures() throws {
         let scene = visitorsScene(.day)
-        let p = try instance(scene, named: "visitor photographer (shadow only)")
-        XCTAssertEqual(p.flags, [.castsShadow, .isStatic])
-        XCTAssertFalse(p.flags.contains(.visible), "the photographer must never be drawn")
-        XCTAssertFalse(p.flags.contains(.rayTraced), "rays must not see the photographer")
-        let hero = try XCTUnwrap(TranquilityCameras.all["hero"])
-        XCTAssertEqual(hero.position.x, VisitorLayout.photographer.x, accuracy: 1e-4)
-        XCTAssertEqual(hero.position.z, VisitorLayout.photographer.y, accuracy: 1e-4)
+        let p = try instance(scene, named: "visitor photographer")
+        XCTAssertEqual(p.flags, .default, "drawn, in the shadow maps and seen by rays (the visor)")
         let b = worldBounds(scene, p)
         let centre = 0.5 * (b.min + b.max)
-        XCTAssertLessThan(simd_distance(SIMD2(centre.x, centre.z), VisitorLayout.photographer), 0.35)
-        // The camera is above the photographer's chest, not floating off to the side.
-        XCTAssertGreaterThan(hero.position.y, b.min.y + 1.4)
-        XCTAssertLessThan(hero.position.y, b.max.y + 0.1)
+        XCTAssertLessThan(simd_distance(SIMD2(centre.x, centre.z), VisitorLayout.photographer), 0.6)
+        let ground = LunarTerrain.shared.height(x: VisitorLayout.photographerStand.x, z: VisitorLayout.photographerStand.y)
+        XCTAssertEqual(b.max.y - ground, 1.9, accuracy: 0.08, "a standing suited figure")
+        let mesh = scene.meshes[p.mesh.index]
+        let helmet = VisitorsBuilder.photographerHelmet
+        for name in ["hero", "visitor-shadow"] {
+            let c = try XCTUnwrap(TranquilityCameras.all[name])
+            XCTAssertGreaterThan(simd_distance(c.position, helmet), SuitBody.standard.helmetRadius + 0.05,
+                                 "\(name): the camera is in the photographer's helmet")
+            var seen = 0
+            for v in mesh.vertices {
+                let w = p.transform.transformPoint(v.position)
+                let d = w - c.position
+                let z = simd_dot(d, c.forward)
+                guard z > c.nearPlane else { continue }
+                let f = SIMD2(simd_dot(d, c.right) / z / (18 / c.focalLength), simd_dot(d, c.up) / z / (10.125 / c.focalLength))
+                if max(abs(f.x), abs(f.y)) < 1.02 { seen += 1 }
+            }
+            XCTAssertEqual(seen, 0, "\(name) sees \(seen) vertices of the photographer")
+        }
+        // The visor close-up looks along the line from the photographer through the companion's
+        // helmet, so the companion hides him (he stood peering round the companion's shoulder).
+        let visor = try XCTUnwrap(TranquilityCameras.all["visitor-visor"])
+        let toCompanion = simd_normalize(SIMD2(VisitorsBuilder.companionHelmet.x, VisitorsBuilder.companionHelmet.z)
+                                         - SIMD2(visor.position.x, visor.position.z))
+        let toPhotographer = simd_normalize(SIMD2(helmet.x, helmet.z) - SIMD2(visor.position.x, visor.position.z))
+        XCTAssertGreaterThan(simd_dot(toCompanion, toPhotographer), cos(2 * Float.pi / 180),
+                             "the photographer shows beside the companion in the visor close-up")
+    }
+
+    /// The photographer holds a camera at his chest, in front of him.
+    func testPhotographerHoldsACameraAtHisChest() throws {
+        let scene = Scene()
+        let m = VisitorMaterials(scene: scene, config: config(.day), lampNits: 1, panelNits: 1)
+        let (sk, place) = VisitorsBuilder.photographerSkeleton()
+        let figure = SuitFigure.build(sk, detail: .full, m: m, camera: true)
+        let cam = try XCTUnwrap(figure.camera)
+        let w = place.transformPoint(cam)
+        let ground = LunarTerrain.shared.height(x: w.x, z: w.z)
+        XCTAssertEqual(w.y - ground, VisitorLayout.photographerCameraHeight, accuracy: 0.15)
+        XCTAssertGreaterThan(cam.z, 0.2, "the camera is not in front of the chest")
     }
 
     // MARK: Lights
@@ -156,7 +192,7 @@ final class VisitorsTests: XCTestCase {
     /// Where we put things, with the radius of what stands there.
     private var placements: [(String, SIMD2<Float>, Float)] {
         var p: [(String, SIMD2<Float>, Float)] = [
-            ("companion", VisitorLayout.companion, 0.4), ("photographer", VisitorLayout.photographer, 0.4),
+            ("companion", VisitorLayout.companion, 0.4), ("photographer", VisitorLayout.photographerStand, 0.4),
             ("camera case", VisitorLayout.cameraCase, 0.3), ("stake", VisitorLayout.stake, 0.2),
         ]
         for (i, l) in VisitorLayout.workLights.enumerated() { p.append(("work light \(i)", l, 0.65)) }

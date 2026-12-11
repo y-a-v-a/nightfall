@@ -27,7 +27,7 @@ enum SuitFigure {
         var lamps: [(position: SIMD3<Float>, direction: SIMD3<Float>)] = []
         /// Lowest point of each boot sole (figure frame), left then right.
         var soles: [SIMD3<Float>] = []
-        /// The hand-held camera's centre (shadow figure only).
+        /// The hand-held camera's centre (the photographer).
         var camera: SIMD3<Float>?
     }
 
@@ -41,14 +41,42 @@ enum SuitFigure {
 
         static let companion = Accents(stripe: SIMD3(0.42, 0.05, 0.04),
                                        leftWrist: SIMD3(0.30, 0.42, 0.80), rightWrist: SIMD3(0.80, 0.30, 0.25))
+        /// The photographer: blue stripes, so the two read apart.
+        static let photographer = Accents(stripe: SIMD3(0.05, 0.11, 0.36),
+                                          leftWrist: SIMD3(0.30, 0.42, 0.80), rightWrist: SIMD3(0.80, 0.30, 0.25))
     }
 
+    /// `camera`: a camera held in both hands in front of the chest (the photographer).
     static func build(_ sk: SuitSkeleton, detail: Detail, m: VisitorMaterials, accents: Accents = .companion,
-                      seed: UInt32 = 1) -> Built {
+                      seed: UInt32 = 1, camera: Bool = false) -> Built {
         switch detail {
-        case .full: return buildFull(sk, m: m, accents: accents, seed: seed)
+        case .full:
+            var out = buildFull(sk, m: m, accents: accents, seed: seed)
+            if camera {
+                let (frame, parts) = heldCamera(sk, m: m)
+                for (g, mat) in parts { out.batch.add(g, mat, transform: frame) }
+                out.camera = frame.transformPoint(.zero)
+            }
+            return out
         case .shadow: return buildShadow(sk, m: m)
         }
+    }
+
+    /// A mirrorless camera with a short zoom held in both hands at the chest: its frame (centre of
+    /// the body, +Z along the lens, axes of the chest) and its parts in that frame.
+    static func heldCamera(_ sk: SuitSkeleton, m: VisitorMaterials) -> (simd_float4x4, [(MeshGeometry, MaterialID)]) {
+        let chest = sk.chest
+        let cam = 0.5 * (sk.leftArm.wrist + sk.rightArm.wrist) + chest.transformDirection(SIMD3(0, -0.04, 0.06))
+        let frame = simd_float4x4(translation: cam) * simd_float4x4(simd_quatf(chest.upperLeft3x3))
+        var parts: [(MeshGeometry, MaterialID)] = []
+        // Body in a white thermal jacket (it lives outside), the lens barrel and hood black.
+        parts.append((Soft.box(SIMD3(-0.07, -0.05, -0.05), SIMD3(0.07, 0.05, 0.05), radius: 0.012, arc: 2), m.hard))
+        parts.append((Soft.box(SIMD3(0.02, 0.05, -0.03), SIMD3(0.06, 0.062, 0.02), radius: 0.004, arc: 1), m.dark))
+        parts.append((Shapes.cylinder(from: SIMD3(0, 0, 0.05), to: SIMD3(0, 0, 0.12), radius: 0.035, segments: 28), m.dark))
+        parts.append((Shapes.cylinder(from: SIMD3(0, 0, 0.075), to: SIMD3(0, 0, 0.09), radius: 0.037, segments: 28), m.metal))
+        parts.append((Shapes.cylinder(from: SIMD3(0, 0, 0.12), to: SIMD3(0, 0, 0.15), radius: 0.042, segments: 28, capped: false), m.dark))
+        parts.append((Shapes.cylinder(from: SIMD3(0, 0, 0.118), to: SIMD3(0, 0, 0.121), radius: 0.03, segments: 28), m.dark))
+        return (frame, parts)
     }
 
     // MARK: Dust
