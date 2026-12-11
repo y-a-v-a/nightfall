@@ -146,7 +146,34 @@ enum FlagBuilder {
                 let hoistGap: Float = 0.016
                 let p2 = top2 + C * (along + hoistGap) - P * down
                 h += lifted
-                g.vertices.append(Vertex(position: SIMD3(p2.x, h, p2.y), normal: SIMD3(0, 1, 0), uv0: uv))
+                // The low folds have sunk into the loose soil over the years: along the fly and bottom
+                // edges and in the deepest valleys the cloth lies a few millimetres down in it, so the
+                // soil closes over it in patches; the crests, and the cloth by the folded-back flap
+                // (lifted over it), stay clear.
+                let low = 1 - ItemWeather.smooth(0.002, 0.009, h)
+                let edge = min(W - s, H - t, s + 0.03) // the hoist is under the staff
+                let nearEdge = 1 - ItemWeather.smooth(0.01, Settle.edgeWidth, edge)
+                let patchy = ItemWeather.smooth(-0.35, 0.45, Noise.perlin(s * 9 + 4, t * 9 - 1, seed: seed &+ 12)
+                                       + 0.5 * Noise.perlin(s * 31, t * 31 + 3, seed: seed &+ 13))
+                let clearOfFlap = lifted > 0 ? 0 : ItemWeather.smooth(0.03, 0.08, abs(side))
+                let lumpy = max(0, Noise.perlin(s * 5 + 2, t * 5, seed: seed &+ 11) + 0.3)
+                h -= Settle.sunk * max(low * Settle.valley, nearEdge * Settle.edge) * clearOfFlap * (0.4 + 0.6 * lumpy)
+                // Dust, in the albedo: fine soil settled in the fold valleys and along the edges the
+                // cloth lies on, and drifted onto the folded-back flap's crease; uneven, in patches.
+                var dust = Dust.valley * low * (ripple < -0.3 ? 1 : 0.6)
+                dust = max(dust, Dust.edge * (1 - ItemWeather.smooth(0.0, Dust.edgeWidth, edge)))
+                if lifted > 0 && side == 0 { dust = max(dust, Dust.edge * 0.8) }
+                dust = min(1, dust * (0.4 + 0.8 * patchy) + Dust.film * patchy)
+                // Vertex colour multiplies the cloth's texture, channel by channel: it takes the design's
+                // colour at this point most of the way to the soil's grey (a red stripe greys, it does not
+                // just darken), so the dust reads as soil on white, red and blue, not as a shadow.
+                let d = ItemTextures.flagDesign(x: uv.x * W, y: uv.y * H, texel: 0.01)
+                let design = simd_mix(simd_mix(ItemTextures.flagWhite, ItemTextures.flagRed, SIMD3(repeating: d.red)),
+                                      ItemTextures.flagBlue, SIMD3(repeating: d.blue))
+                let soil = simd_min(SIMD3(repeating: 1), SIMD3(repeating: Dust.albedo) / simd_max(design, SIMD3(repeating: 0.05)))
+                let mul = simd_mix(SIMD3(repeating: 1), soil, SIMD3(repeating: dust * Dust.strength))
+                g.vertices.append(Vertex(position: SIMD3(p2.x, h, p2.y), normal: SIMD3(0, 1, 0), uv0: uv,
+                                         color: ColorMath.packRGBA8(SIMD4(mul, 1))))
             }
         }
         let row = UInt32(ns + 1)
@@ -183,6 +210,21 @@ enum FlagBuilder {
             if simd_dot(fnrm, vn) < 0 { g.indices.swapAt(t + 1, t + 2) }
         }
         return g
+    }
+
+    /// How far the cloth's low folds have sunk into the soil (m, before its 4 mm rest above the support).
+    /// The valleys sink up to `sunk × valley`, the cloth within `edgeWidth` m of the fly and bottom edges
+    /// up to `sunk × edge` (deeper, so the soil closes over the hem in places).
+    enum Settle {
+        static let sunk: Float = 0.007, valley: Float = 0.7, edge: Float = 1.3, edgeWidth: Float = 0.06
+    }
+
+    /// The dusting of the cloth: `valley` in the fold valleys, `edge` within `edgeWidth` m of the fly and
+    /// bottom edges, a thin `film` in patches everywhere; at full cover the design is taken `strength` of
+    /// the way to the soil's grey `albedo`.
+    enum Dust {
+        static let valley: Float = 1, edge: Float = 1, edgeWidth: Float = 0.05, film: Float = 0.15
+        static let albedo: Float = 0.24, strength: Float = 0.9
     }
 
     /// Height a sheet of cloth rests at over each point of a grid of ground positions (row-major,
