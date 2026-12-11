@@ -212,55 +212,46 @@ struct LanderKit {
         add(g, material(c))
     }
 
-    /// A crumpled bag (blanket bunched over a corner or a fitting): an ellipsoid of radii `r` about `centre`.
-    mutating func bag(_ c: Cover, centre: SIMD3<Float>, radii r: SIMD3<Float>, axis: SIMD3<Float> = SIMD3(0, 1, 0),
-                      style: Blanket.Style = .black) {
-        let z = simd_normalize(axis)
-        let (x, y) = Shapes.basis(z)
-        let len = 2 * r.z
-        let circ = 2 * .pi * max(r.x, r.y)
-        let base: Blanket.Base = { u, v in
-            let th = u / circ * 2 * .pi
-            let ph = v / len * .pi
-            let s = sin(ph)
-            let n0 = x * cos(th) * s + y * sin(th) * s + z * (-cos(ph))
-            let p = centre + x * (cos(th) * s * r.x) + y * (sin(th) * s * r.y) + z * (-cos(ph) * r.z)
-            // Ellipsoid normal.
-            let n = simd_normalize(SIMD3(simd_dot(n0, x) / r.x, simd_dot(n0, y) / r.y, simd_dot(n0, z) / r.z))
-            return (p, simd_normalize(x * n.x + y * n.y + z * n.z))
-        }
-        var s = style
-        s.billow = 0
-        s.pin = 0.02
-        s.cell = min(s.cell, 0.016)
+    /// A blanket bundle: black blanket wrapped loosely round whatever sits under it (the RCS
+    /// plume and landing-gear deployment fittings and the tank bulges at the stage's corners, a
+    /// strut's collar) and taped, about `radii` across about `centre`, its long axis `axis`.
+    /// Irregular and angular-soft (`BlanketBundle`): a rounded box pressed flat on a few sides, a few
+    /// fold lines across it, a loose tape belt round its girth and a strip over it. (Radial pleats
+    /// round an ellipsoid read as gourds and pumpkins.)
+    mutating func bundle(_ c: Cover, centre: SIMD3<Float>, radii r: SIMD3<Float>, axis: SIMD3<Float> = SIMD3(0, 1, 0)) {
         // Seeded from the place, not the kit's stream: the rest of the stage keeps its sheets.
-        let seed = UInt32(truncatingIfNeeded: Int(abs(centre.x * 1009 + centre.y * 7919 + centre.z * 104_729)))
-        let pleats = Self.bagPleats(circumference: circ, length: len, depth: 0.22 * min(r.x, r.y), seed: seed)
-        sheet(c, size: SIMD2(circ, len), style: s, pinned: [.v0, .v1], wrapU: true, base: base, extra: pleats)
-    }
-
-    /// The gathers of a blanket bunched over a corner: 7-11 soft pleats running from where it is
-    /// tied (the poles) out over the bulge, deepest round its middle, each a little crooked and of
-    /// its own depth, and a crumple over them. Without them a bag was a plain grey ball.
-    /// Displacement (m) at sheet (u round, v along), outward; never into the bag.
-    static func bagPleats(circumference circ: Float, length len: Float, depth: Float, seed: UInt32) -> (Float, Float) -> Float {
-        var rng = ContentRNG(seed: UInt64(seed) | 1)
-        let count = 7 + rng.int(5)
-        let phase = rng.range(0, 2 * .pi)
-        let amps = (0..<count).map { _ in rng.range(0.5, 1.0) }
-        return { u, v in
-            let th = u / circ * 2 * .pi
-            let t = min(max(v / len, 0), 1)
-            let belly = sin(.pi * t)
-            // Crooked pleats: the angle wanders with the height.
-            let a = th * Float(count) / (2 * .pi) + 0.35 * Noise.fbm(t * 2.5, Float(seed % 97), octaves: 2, seed: seed) + phase
-            let i = Int(floor(a)), f = a - floor(a)
-            let k = amps[((i % count) + count) % count]
-            // A rounded ridge between two narrow valleys.
-            let ridge = pow(sin(.pi * f), 0.7)
-            let crumple = 0.25 * Noise.fbm(th * 2.2, t * 4, octaves: 3, seed: seed &+ 5)
-            return depth * belly * max(0, k * ridge + crumple)
-        }
+        let seed = UInt64(truncatingIfNeeded: Int(abs(centre.x * 1009 + centre.y * 7919 + centre.z * 104_729)))
+        let b = BlanketBundle(centre: centre, radii: r, axis: axis, seed: seed)
+        // The shape is all in the surface: the sheet adds no creases, billow or pinning of its own.
+        var s = Blanket.Style.black
+        s.density = 0.01
+        s.slope = 0.001...0.002
+        s.billow = 0
+        s.lumps = 0
+        s.borderLift = 0
+        s.pin = 0.001
+        s.standoff = 0
+        s.hem = 0
+        s.cell = 0.016
+        s.facetTint = 0.02
+        sheet(c, size: b.size, style: s, pinned: [], wrapU: true, base: b.surface(out: 0))
+        // The tapes: a belt round the girth and a strip over the top, lying on the blanket. (On
+        // their own draws: the stage's later sheets keep theirs.)
+        let saved = rng
+        defer { rng = saved }
+        var ts = Blanket.Style.taut
+        ts.density = 0.01
+        ts.slope = 0.001...0.002
+        ts.billow = 0.002
+        ts.lumps = 0.0015
+        ts.cell = 0.016
+        let belt = b.size.y * b.belt
+        let beltBase = b.surface(out: 0.003)
+        sheet(.tape, size: SIMD2(b.size.x, b.tapeWidth), style: ts, pinned: [], wrapU: true,
+              base: { u, t in beltBase(u, belt - b.tapeWidth / 2 + t) }, tint: SIMD3(repeating: rng.range(0.03, 0.04)))
+        let strip = b.size.x * b.strip
+        sheet(.tape, size: SIMD2(b.tapeWidth, b.size.y * 0.84), style: ts, pinned: [],
+              base: { t, v in beltBase(strip - b.tapeWidth / 2 + t, b.size.y * 0.08 + v) }, tint: SIMD3(repeating: rng.range(0.03, 0.04)))
     }
 
     /// Plain geometry helpers.

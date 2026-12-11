@@ -270,6 +270,136 @@ struct Pillows {
     }
 }
 
+/// A bundle of black blanket wrapped loosely round a fitting and taped (`LanderKit.bundle`): a
+/// rounded box (superellipsoid, exponent 2.6-3.4) of its own proportions, leaning a little to one
+/// side, pressed flat on 3-5 sides where it lies against the structure or was pressed by hand
+/// (planes cutting 10-28 % into it, blended over ~1.5 cm), with 2-4 fold lines across it (soft
+/// tent creases, ridges and valleys, 2-4 cm wide) and a faint crumple. The sheet over it runs u
+/// round its girth (0…`size.x`) and v from the bottom pole to the top (0…`size.y`).
+struct BlanketBundle {
+    let centre: SIMD3<Float>
+    let axes: (x: SIMD3<Float>, y: SIMD3<Float>, z: SIMD3<Float>)
+    let radii: SIMD3<Float>
+    let size: SIMD2<Float>
+    /// Where the tape belt runs (fraction of v) and the tape strip over it (fraction of u).
+    let belt: Float, strip: Float
+    let tapeWidth: Float = 0.03
+    private let exponent: Float
+    private let lean: SIMD3<Float>
+    private let planes: [(n: SIMD3<Float>, d: Float)]
+    private let folds: [(m: SIMD3<Float>, e: SIMD3<Float>, halfAngle: Float, width: Float, amp: Float)]
+    private let seed: UInt32
+    /// How far the tape belt pulls the girth in (m), and how many gathers it makes round it.
+    private let cinch: Float, gathers: Int
+
+    init(centre: SIMD3<Float>, radii r: SIMD3<Float>, axis: SIMD3<Float>, seed: UInt64) {
+        var rng = ContentRNG(seed: seed | 1)
+        self.centre = centre
+        let z = simd_normalize(axis)
+        let (x0, y0) = Shapes.basis(z)
+        let spin = rng.range(0, 2 * .pi)
+        let x = x0 * cos(spin) + y0 * sin(spin), y = simd_cross(z, x)
+        axes = (x, y, z)
+        radii = r * SIMD3(rng.range(0.9, 1.1), rng.range(0.85, 1.05), rng.range(0.85, 1.0))
+        exponent = rng.range(3.0, 4.0)
+        let la = rng.range(0, 2 * .pi)
+        lean = SIMD3(cos(la), sin(la), rng.range(-0.3, 0.3)) * rng.range(0.06, 0.14)
+        var ps: [(n: SIMD3<Float>, d: Float)] = []
+        for _ in 0..<(4 + rng.int(3)) {
+            // Mostly round the sides and over the top; the bottom sits in the structure.
+            let a = rng.range(0, 2 * .pi), el = rng.range(-0.35, 0.95)
+            let n = simd_normalize(SIMD3(cos(a) * cos(el), sin(a) * cos(el), sin(el)))
+            ps.append((n, rng.range(0.68, 0.88)))
+        }
+        planes = ps
+        var fs: [(m: SIMD3<Float>, e: SIMD3<Float>, halfAngle: Float, width: Float, amp: Float)] = []
+        for _ in 0..<(3 + rng.int(3)) {
+            let e = simd_normalize(SIMD3(rng.range(-1, 1), rng.range(-1, 1), rng.range(-0.4, 1)))
+            var m = simd_cross(e, simd_normalize(SIMD3(rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 1))))
+            if simd_length_squared(m) < 1e-4 { m = Shapes.basis(e).0 }
+            m = simd_normalize(m)
+            fs.append((m, e, rng.range(0.5, 1.2), rng.range(0.1, 0.2), (rng.chance(0.6) ? 1 : -1) * rng.range(0.008, 0.016)))
+        }
+        folds = fs
+        belt = rng.range(0.4, 0.55)
+        strip = rng.unit()
+        self.seed = UInt32(truncatingIfNeeded: rng.next())
+        cinch = rng.range(0.008, 0.014)
+        gathers = 11 + rng.int(6)
+        let rm = max(radii.x, radii.y)
+        size = SIMD2(2 * .pi * rm, .pi * radii.z)
+    }
+
+    /// The direction (local axes) of sheet point (u, v).
+    func direction(_ u: Float, _ v: Float) -> SIMD3<Float> {
+        let th = u / size.x * 2 * .pi, ph = min(max(v / size.y, 0), 1) * .pi
+        return SIMD3(cos(th) * sin(ph), sin(th) * sin(ph), -cos(ph))
+    }
+
+    /// Distance from the centre along local direction `d` (unit).
+    func radius(_ d: SIMD3<Float>) -> Float {
+        let p = exponent
+        let q = pow(abs(d.x) / radii.x, p) + pow(abs(d.y) / radii.y, p) + pow(abs(d.z) / radii.z, p)
+        var r = pow(max(q, 1e-12), -1 / p) * (1 + simd_dot(d, lean))
+        // Pressed flat: each plane at `d` × its own radius cuts the box, blended over ~1.5 cm.
+        for pl in planes {
+            let c = simd_dot(pl.n, d)
+            guard c > 0.05 else { continue }
+            let t = pl.d * (pow(max(pow(abs(pl.n.x) / radii.x, p) + pow(abs(pl.n.y) / radii.y, p) + pow(abs(pl.n.z) / radii.z, p), 1e-12),
+                                -1 / p)) / c
+            let k: Float = 0.012
+            let h = max(k - abs(r - t), 0) / k
+            r = min(r, t) - h * h * k / 4
+        }
+        // Fold lines: soft tents across the bundle, faded towards their ends.
+        for f in folds {
+            let s = simd_dot(d, f.m)
+            guard abs(s) < f.width else { continue }
+            let onPlane = d - f.m * s
+            let l = simd_length(onPlane)
+            guard l > 1e-4 else { continue }
+            let along = acos(min(max(simd_dot(onPlane / l, f.e), -1), 1)) / f.halfAngle
+            guard along < 1 else { continue }
+            let w = along < 0.5 ? 1 : 1 - CrinkleField.smooth((along - 0.5) / 0.5)
+            r += f.amp * (1 - abs(s) / f.width) * w
+        }
+        // The tape belt cinches the girth in, and the blanket gathers in short creases either side.
+        let frac = acos(min(max(-d.z, -1), 1)) / .pi
+        let near = (frac - belt) / 0.05
+        let th = atan2(d.y, d.x)
+        let gather = pow(abs(sin(th * Float(gathers) * 0.5 + 0.8 * Noise.fbm(th * 1.7, 0.3, octaves: 2, seed: seed &+ 3))), 0.6)
+        r -= cinch * exp(-near * near)
+        r += 0.005 * gather * exp(-abs(frac - belt) / 0.07) * min(1, abs(near))
+        r += 0.002 * Noise.fbm(d.x * 3 + d.z, d.y * 3 - d.z * 2, octaves: 3, seed: seed)
+        return r
+    }
+
+    /// The point of the bundle's surface at sheet (u, v).
+    func point(_ u: Float, _ v: Float) -> SIMD3<Float> {
+        let d = direction(u, v)
+        let p = d * radius(d)
+        return centre + axes.x * p.x + axes.y * p.y + axes.z * p.z
+    }
+
+    /// The surface as a sheet base, lifted `out` along its normal (finite differences; the
+    /// radial direction at the poles).
+    func surface(out: Float) -> Blanket.Base {
+        let me = self
+        return { u, v in
+            let p = me.point(u, v)
+            let e: Float = 0.004
+            let du = me.point(u + e, v) - me.point(u - e, v)
+            let dv = me.point(u, min(v + e, me.size.y)) - me.point(u, max(v - e, 0))
+            var n = simd_cross(du, dv)
+            let radial = p - me.centre
+            if simd_length_squared(n) < 1e-12 { n = radial }
+            n = simd_normalize(n)
+            if simd_dot(n, radial) < 0 { n = -n }
+            return (p + n * out, n)
+        }
+    }
+}
+
 /// Builds crinkled blanket geometry: sheets over a parametric base surface,
 /// displaced along its normal by creases, billows and lifted edges, and
 /// flat-shaded so every facet catches the sun on its own.
