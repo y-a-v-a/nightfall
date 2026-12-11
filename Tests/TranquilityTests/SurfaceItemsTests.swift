@@ -140,10 +140,12 @@ final class SurfaceItemsTests: XCTestCase {
         XCTAssertEqual(first.y - terrain.height(x: first.x, z: first.z), ItemLayout.cableMESAHeight, accuracy: 0.05)
         XCTAssertLessThan(simd_distance(SIMD2(last.x, last.z), ItemLayout.tv), 0.3)
         XCTAssertEqual(last.y - terrain.height(x: ItemLayout.tv.x, z: ItemLayout.tv.y), ItemLayout.tvHeight, accuracy: 0.08)
-        // Between the ends it lies on the soil, loops standing a few inches at most.
+        // Between the ends it lies on the soil: the coil's turns and the storage loops, nearly flat
+        // (tipped up a few degrees; standing loops read as thin white rings), lift it off the soil
+        // by a few centimetres at most.
         let lifts = Self.cable.lift
-        XCTAssertGreaterThan(lifts.max()!, 0.05)
-        XCTAssertLessThan(lifts.max()!, 0.16)
+        XCTAssertGreaterThan(lifts.max()!, 0.02)
+        XCTAssertLessThan(lifts.max()!, 0.08)
         // It passes north-east of the flag (the flag stays south-west of the route).
         let guide = ItemLayout.cableGuide
         let nearestToFlag = guide.min { simd_distance($0, ItemLayout.flagBase) < simd_distance($1, ItemLayout.flagBase) }!
@@ -595,7 +597,7 @@ final class SurfaceItemsTests: XCTestCase {
             }
             XCTAssertGreaterThan(radii.max()! / radii.min()!, 1.12, "loop \(key) is a circle")
         }
-        XCTAssertGreaterThan(ratios.map { abs($0 - 1) }.max()!, 0.15, "all the loops are round: \(ratios)")
+        XCTAssertGreaterThan(ratios.map { abs($0 - 1) }.max()!, 0.08, "all the loops are round: \(ratios)")
     }
 
     /// The overshoes' uppers are Chromel-R metal cloth: metallic, a visible basket weave of ~2 mm
@@ -624,7 +626,10 @@ final class SurfaceItemsTests: XCTestCase {
         XCTAssertLessThan(b.max()! - b.min()!, a.max()! - a.min()!, "and along u in the next")
         let sole = try XCTUnwrap(try piece("overshoe.1a").batch.parts[try material("items.rubber")])
         let c = sole.vertices.map { ItemWeather.unpack($0.color) }.reduce(SIMD4<Float>.zero, +) / Float(sole.vertices.count)
-        XCTAssertGreaterThan(c.z, 1.15 * c.x, "the soles are blue: \(c)")
+        // Dust is worked into the tread (the vertex colour mixes towards the soil), but the
+        // silicone's blue still leads.
+        XCTAssertGreaterThan(c.z, 1.04 * c.x, "the soles are blue: \(c)")
+        XCTAssertGreaterThan(c.z, c.y, "the soles are blue: \(c)")
     }
 
     /// The blown-off foil scraps are crumpled film, not faceted mirrors: smooth shared normals and

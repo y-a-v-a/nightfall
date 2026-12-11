@@ -279,7 +279,7 @@ enum EarthTexture {
         // so the decks read as crisp white shapes rather than a soft fog of noise.
         let tufts = fractal(SIMD3(p.x, p.y * zonal * 0.8, p.z) * 90 + warp * 2.2, seed: seed &+ 503, octaves: 3)
         let edged = density + 0.07 * tufts + 0.03 * cells
-        var cover = smooth(0.06, 0.15, edged) * (0.72 + 0.28 * smooth(0.12, 0.42, density))
+        var cover = smooth(0.05, 0.14, edged) * (0.72 + 0.28 * smooth(0.12, 0.42, density))
         cover *= 1 - eye
         return cover
     }
