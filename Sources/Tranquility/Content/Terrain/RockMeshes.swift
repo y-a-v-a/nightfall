@@ -83,7 +83,7 @@ enum RockMeshes {
 
     static func shape(_ index: Int) -> Shape {
         var rng = SplitMix(seed: UInt64(index) &* 0x9E37_79B9 ^ 0x0C0B)
-        let angular = index % 10 != 4 && index % 10 != 7 && index % 10 != 9   // three in ten sub-rounded
+        let angular = index % 10 != 3 && index % 10 != 4 && index % 10 != 7 && index % 10 != 9   // four in ten sub-rounded
         let count = angular ? 4 + Int(rng.unit() * 5) : 7 + Int(rng.unit() * 4)
         var planes: [SIMD4<Float>] = []
         if angular {
@@ -176,8 +176,8 @@ enum RockMeshes {
         }
         // Zap pits on every rock; vesicular rocks get vesicles on top (in `geometry`).
         var pits: [SIMD4<Float>] = []
-        for _ in 0..<(2 + Int(rng.unit() * 4)) {
-            pits.append(SIMD4(randomDirection(&rng), 0.04 + 0.03 * rng.unit()))
+        for _ in 0..<(7 + Int(rng.unit() * 7)) {
+            pits.append(SIMD4(randomDirection(&rng), 0.045 + 0.045 * rng.unit()))
         }
         var fresh: [SIMD3<Float>] = []
         for _ in 0..<(1 + Int(rng.unit() * 2)) {
@@ -185,7 +185,7 @@ enum RockMeshes {
             let r = sqrt(max(0, 1 - z * z))
             fresh.append(SIMD3(r * cos(a), z, r * sin(a)))
         }
-        return Shape(planes: planes, rounding: angular ? 0.006 + 0.024 * rng.unit() : 0.025 + 0.025 * rng.unit(),
+        return Shape(planes: planes, rounding: angular ? 0.035 + 0.02 * rng.unit() : 0.055 + 0.02 * rng.unit(),
                      angular: angular, pits: pits, scoops: scoops, fresh: fresh, seed: UInt32(index))
     }
 
@@ -234,7 +234,7 @@ enum RockMeshes {
         let chip = TMath.smoothstep(-0.2, 0.35, noise(19, s.seed &+ 107))
         let width: Float = 0.05 + 0.035 * chip
         let edge = 1 - TMath.smoothstep(0, width, second)
-        let face = 0.022 * noise(9, s.seed &+ 101) + 0.005 * noise(21, s.seed &+ 103)
+        let face = 0.038 * noise(9, s.seed &+ 101) + 0.009 * noise(21, s.seed &+ 103)
         return resolved * (face - edge * (0.007 + 0.009 * chip))
     }
 
@@ -274,7 +274,19 @@ enum RockMeshes {
         for (i, d) in dirs.enumerated() {
             let h = hardSurface(s, d)
             plane[i] = h.plane
-            pts[i] = d * h.radius
+            if s.angular {
+                pts[i] = d * h.radius
+            } else {
+                // Blend the supporting planes of worn fragments. Snapping these
+                // back to a hard polytope made even "rounded" rocks planar slabs.
+                var support: Float = 0
+                for p in s.planes {
+                    let v = max(0, simd_dot(d, SIMD3(p.x, p.y, p.z))) / p.w
+                    let v2 = v * v, v4 = v2 * v2
+                    support += v4 * v4
+                }
+                pts[i] = d * pow(max(support, 0.001), -0.125)
+            }
         }
         // 2. Snap the vertices round each fracture edge and corner onto it.
         var snapped = pts
@@ -284,7 +296,7 @@ enum RockMeshes {
             // Coarse samples cannot support snapping several neighbours onto a
             // common apex: that collapses the fragment into a little pyramid.
             // Preserve its sampled shoulders until there are enough vertices.
-            guard sub >= 2, ids.count > 1 else { continue }
+            guard s.angular, sub >= 2, ids.count > 1 else { continue }
             var x = snap(pts[i], planes: s.planes, ids: ids)
             guard simd_distance(x, pts[i]) < 2.5 * step * simd_length(pts[i]) else { continue }
             // Never outside the polytope (a corner of more than three planes is a compromise).
@@ -363,7 +375,7 @@ enum RockMeshes {
         // them again: that made the smallest chips into sharp little teeth. Interiors keep
         // their relief, since the averaging radius is only one existing mesh edge.
         if sub >= 3 && kind != .glass {
-            let passes = min(4, pow(0.028 / step, 2) / 0.25)
+            let passes = min(8, pow(0.05 / step, 2) / 0.25)
             for pass in 0..<Int(ceil(passes)) {
                 var worn = pts
                 let weight = min(1, passes - Float(pass))

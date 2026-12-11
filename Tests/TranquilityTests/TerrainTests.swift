@@ -1,4 +1,4 @@
-import DemoKit
+@testable import DemoKit
 import Nightfall
 import simd
 @testable import Tranquility
@@ -245,26 +245,57 @@ final class TerrainTests: XCTestCase {
         }
     }
 
-    func testMidDistanceTreadFitsGround() throws {
-        let pr = try XCTUnwrap(layout.prints.first { simd_distance($0.centre, Traverses.famousPrint) < 0.01 })
-        let tree = TerrainQuadtree(rootLevel: 12, quads: 32, baseCell: TerrainDetail.baseCell) { lo, hi in
-            simd_distance(simd_clamp(pr.centre, lo, hi), pr.centre) < 0.5 ? 0.025 : 10
+    func testTreadIsSoleMaskedAndSparse() throws {
+        let hero = try XCTUnwrap(layout.prints.first { $0.pristine })
+        XCTAssertEqual(hero.treadClarity, 1)
+        XCTAssertEqual(layout.treadFoci.count, 8)
+        for f in layout.treadFoci {
+            XCTAssertEqual(TerrainDetail.cell(f.centre, layout: layout), f.cell * TerrainDetail.meshScale, accuracy: 0.0001)
         }
-        let ix = Int(floor(pr.centre.x / tree.baseCell)) + tree.half
-        let iz = Int(floor(pr.centre.y / tree.baseCell)) + tree.half
-        let tile = try XCTUnwrap(tree.leaf(atLattice: ix, iz))
+        let clear = layout.prints.filter { $0.treadClarity > 0.35 }.count
+        let fraction = Float(clear) / Float(layout.prints.count)
+        XCTAssertGreaterThan(fraction, 0.015)
+        XCTAssertLessThan(fraction, 0.2, "churned soil retains only a minority of clear soles")
+        for heading: Float in [0, 0.7, 2.4, -1.6] {
+            var pr = hero
+            pr.centre = SIMD2(3.2, -7.1)
+            pr.heading = heading
+            for x in -22...22 {
+                for y in -15...15 {
+                    let p = pr.centre + SIMD2<Float>(Float(x), Float(y)) * 0.01
+                    let q = pr.soleCoordinates(p)
+                    let s = pr.outline(q)
+                    let rib = pr.tread(q, s, footprint: 0.003)
+                    if s >= -Bootprint.margin { XCTAssertEqual(rib, 0) }
+                    if rib > 0 { XCTAssertGreaterThan(pr.evaluate(p, footprint: 0.003).inside, 0.99) }
+                }
+            }
+        }
+        var overlapping = [hero, hero]
+        overlapping[0].pristine = false
+        overlapping[1].pristine = false
+        Traverses.wearTreads(&overlapping)
+        XCTAssertGreaterThan(overlapping[0].treadWear, overlapping[1].treadWear + 0.4)
+        var old = hero
+        old.pristine = false
+        old.softening = 0.9
+        XCTAssertLessThan(old.treadClarity, 0.01)
+        old.softening = 0
+        old.depth = 0.005
+        XCTAssertEqual(old.treadClarity, 0)
+        print("Terrain prints: \(layout.prints.count), clear tread: \(clear) (\(fraction))")
+    }
+
+    /// Tread belongs to the terrain itself; no disconnected stamps above coarse triangles.
+    func testNoDetachedTreadStamps() throws {
+        let pr = try XCTUnwrap(layout.prints.first { $0.pristine })
+        let tree = TerrainQuadtree(rootLevel: 12, quads: 32, baseCell: TerrainDetail.baseCell) { _, _ in 0.025 }
+        let tile = try XCTUnwrap(tree.leaf(atLattice: Int(floor(pr.centre.x / tree.baseCell)) + tree.half,
+                                         Int(floor(pr.centre.y / tree.baseCell)) + tree.half))
         let gen = TerrainMeshGenerator(terrain: terrain, tree: tree, cellAt: { _ in 0.025 })
-        let plain = gen.build(tile, skirts: false)
-        let detail = gen.build(tile, skirts: false, treadPrints: [pr])
-        XCTAssertGreaterThan(detail.geometry.indices.count, plain.geometry.indices.count, "transverse bars survive mesh filtering")
-        XCTAssertLessThanOrEqual(detail.geometry.indices.count - plain.geometry.indices.count, 11 * 8 * 3)
-        let bounds = tree.bounds(tile)
-        XCTAssertTrue(detail.geometry.vertices.dropFirst(plain.geometry.vertices.count).contains {
-            $0.position.x < bounds.0.x || $0.position.x > bounds.1.x || $0.position.z < bounds.0.y || $0.position.z > bounds.1.y
-        }, "a print straddling a tile boundary retains its bars on both sides")
-        for v in detail.geometry.vertices.dropFirst(plain.geometry.vertices.count) {
-            XCTAssertGreaterThan(v.normal.y, 0)
-        }
+        let mesh = gen.build(tile, skirts: false)
+        XCTAssertEqual(mesh.geometry.vertices.count, mesh.surfaceCount)
+        XCTAssertEqual(mesh.geometry.indices.count, tree.quads * tree.quads * 6)
     }
 
     /// Walking steps of 0.39 ± 0.08 m alternate feet; the lope's strides are about a metre.
@@ -377,6 +408,28 @@ final class TerrainTests: XCTestCase {
         XCTAssertGreaterThan(edge.max()! - edge.min()!, 0.003, "varying chips along the edge")
         XCTAssertLessThan(edge.reduce(0, +) / Float(edge.count), face.reduce(0, +) / Float(face.count) - 0.003,
                           "wear removes more stone at fracture boundaries")
+    }
+
+    /// Worn fragments lose the box corners as real curved mass, rather than
+    /// merely smoothing the normals of an otherwise planar slab.
+    func testWornRockCornersLoseStone() {
+        var shape = RockMeshes.shape(0)
+        shape.planes = [SIMD4(1, 0, 0, 0.5), SIMD4(-1, 0, 0, 0.5),
+                        SIMD4(0, 1, 0, 0.5), SIMD4(0, -1, 0, 0.5),
+                        SIMD4(0, 0, 1, 0.5), SIMD4(0, 0, -1, 0.5)]
+        shape.rounding = 0
+        shape.pits = []; shape.scoops = []
+        let direction = simd_normalize(SIMD3<Float>(1, 1, 1))
+        func support(_ s: RockMeshes.Shape) -> Float {
+            RockMeshes.geometry(s, subdivisions: 4, kind: .basalt, colorScale: 0.25)
+                .vertices.map { simd_dot($0.position, direction) }.max()!
+        }
+        shape.angular = true
+        let angular = support(shape)
+        shape.angular = false
+        let worn = support(shape)
+        XCTAssertLessThan(worn, angular - 0.025, "rounded corners remove actual geometry")
+        XCTAssertGreaterThan(worn, 0.7, "retain the block's bulk")
     }
 
     /// Mesh generation stays seeded and within the existing icosphere budget, including the
@@ -544,7 +597,9 @@ final class TerrainTests: XCTestCase {
                     let creases = normals.values.filter { ns in
                         ns.contains { a in ns.contains { simd_dot(a, $0) < 0.8 } }
                     }.count
-                    XCTAssertGreaterThan(creases, 3, "exposed rocky shoulders: shape \(index), \(kind), boulder \(boulder)")
+                    if shape.angular {
+                        XCTAssertGreaterThan(creases, 3, "exposed rocky shoulders: shape \(index), \(kind), boulder \(boulder)")
+                    }
                 }
             }
         }
@@ -721,6 +776,15 @@ final class TerrainTests: XCTestCase {
         XCTAssertLessThanOrEqual(TerrainDetail.cell(SIMD2(-4, -3), layout: layout), 0.026 * TerrainDetail.meshScale, "2.5 cm cells in the trampled core")
     }
 
+    func testReleaseTerrainTriangleBudget() {
+        let tree = TerrainBuilder.renderQuadtree(layout: layout, meshScale: 1)
+        // Two triangles per quad plus two per skirt segment, exactly as built.
+        let triangles = tree.leaves.count * (2 * tree.quads * tree.quads + 8 * tree.quads)
+        print("Release ground allocation: \(triangles) triangles, \(tree.leaves.count) tiles")
+        // Previous ground was ~10.65 M; reserve less than the scene's +2% allowance.
+        XCTAssertLessThan(triangles, 10_940_000)
+    }
+
     /// The fine ray-tracing ground round the companion (what his visor reflects) follows the rendered
     /// ground closely: rays that hit it are lit through the sun's shadow map, drawn from that ground.
     func testVisorGround() {
@@ -744,6 +808,97 @@ final class TerrainTests: XCTestCase {
         let median = deviations[deviations.count / 2]
         XCTAssertEqual(median, 0.002, accuracy: 0.002 * TerrainDetail.meshScale, "lifted 2 mm")
         XCTAssertGreaterThan(deviations[deviations.count / 20], -0.006 * TerrainDetail.meshScale, "rarely below the shadow map's bias")
+    }
+
+    /// Distinguish the low-sun shadow grid from degenerate terrain at the two
+    /// reported craters. This uses the film camera and the place's shadow settings.
+    func testCraterMeshAndShadowSampling() throws {
+        let tree = TerrainQuadtree(rootLevel: TerrainDetail.rootLevel, quads: TerrainDetail.quads,
+                                  baseCell: TerrainDetail.baseCell) { lo, hi in
+            1.25 * TerrainDetail.fociCell(lo: lo, hi: hi)
+        }
+        let generator = TerrainMeshGenerator(terrain: terrain, tree: tree, cellAt: { TerrainDetail.fociCell($0) })
+        for p in [SIMD2<Float>(84, -3), SIMD2(-14.5, -24.5)] {
+            let tile = try XCTUnwrap(tree.leaf(atLattice: Int(floor(p.x / tree.baseCell)) + tree.half,
+                                             Int(floor(p.y / tree.baseCell)) + tree.half))
+            let g = generator.build(tile, skirts: false).geometry
+            for k in stride(from: 0, to: g.indices.count, by: 3) {
+                let a = g.vertices[Int(g.indices[k])].position
+                let b = g.vertices[Int(g.indices[k + 1])].position
+                let c = g.vertices[Int(g.indices[k + 2])].position
+                let cross = simd_cross(b - a, c - a)
+                XCTAssertGreaterThan(cross.y, 0)
+                XCTAssertTrue(cross.x.isFinite && cross.z.isFinite)
+            }
+            print("Crater mesh at \(p): cells no larger than \(tree.cellSize(tile.level)) m")
+        }
+        let fly = Flythrough.camera(keys: TranquilityCameras.flythrough,
+                                    start: TranquilityCameras.all["hero"]!, at: 51)
+        for crater in terrain.mappedCraters where crater.diameter < 20 {
+            let p = terrain.point(x: crater.centre.x, z: crater.centre.y)
+            let clip = fly.projectionMatrix(aspect: 16 / 9) * fly.viewMatrix * SIMD4(p, 1)
+            if clip.w > 0 {
+                let x = (0.5 + 0.5 * clip.x / clip.w) * 1280
+                let y = (0.5 - 0.5 * clip.y / clip.w) * 720
+                if x > -1000 && x < 2280 && y > -400 && y < 1200 {
+                    print("Fly 51 crater \(crater.name): pixel (\(x), \(y))")
+                }
+            }
+        }
+        let camera = try XCTUnwrap(TranquilityCameras.all["ground.lroc"])
+        var settings = RenderSettings.preset(.film)
+        SkyBuilder.configure(settings: &settings, config: TranquilityConfig())
+        let sun = TranquilityConfig().sunDirection
+        let theta = try XCTUnwrap(terrain.mappedCraters.first { $0.name == "θ" })
+        let floor = terrain.point(x: theta.centre.x, z: theta.centre.y) + SIMD3<Float>(0, 0.03, 0)
+        let blocker = stride(from: Float(0.1), through: 6, by: 0.05).first { distance in
+            let ray = floor + sun * distance
+            return terrain.sample(SIMD2(ray.x, ray.z), footprint: 0.02, prints: false, fillets: false).height > ray.y
+        }
+        XCTAssertNotNil(blocker, "the theta floor is shadowed by its own wall without rocks or fillets")
+        if let blocker {
+            XCTAssertGreaterThan(blocker, 0.5)
+            XCTAssertLessThan(blocker, 3.2)
+            print("Theta floor sun ray meets its own wall after \(blocker) m")
+        }
+        let cascades = CascadeFitting.fit(cameraView: camera.viewMatrix,
+            tanHalfFovY: tan(camera.verticalFOV(aspect: 16 / 9) * 0.5), aspect: 16 / 9,
+            near: camera.nearPlane, maxDistance: settings.shadows.maxDistance,
+            count: settings.shadows.cascadeCount, resolution: settings.shadows.cascadeResolution,
+            towardsLight: sun, casterBounds: AABB(min: SIMD3(repeating: -14000), max: SIMD3(repeating: 14000)),
+            splitLambda: settings.shadows.splitLambda)
+        let cascade = try XCTUnwrap(cascades.first { $0.splitFar >= 100 })
+        let alongGround = cascade.texelWorldSize / sun.y
+        print("LROC shadow texel: \(cascade.texelWorldSize) m across, \(alongGround) m along low-sun ground")
+        XCTAssertGreaterThan(alongGround, 0.3)
+    }
+
+    func testFarReliefBreaksHorizonWithoutChangingLandingArea() {
+        for x in stride(from: -100, through: 100, by: 10) {
+            for z in stride(from: -100, through: 100, by: 10) {
+                let p = SIMD2<Float>(Float(x), Float(z))
+                if simd_length(p) <= 120 { XCTAssertEqual(LunarTerrain.farRelief(p), 0) }
+            }
+        }
+        var elevations: [Float] = []
+        for k in 0..<72 {
+            let a = Float(k) * 2 * .pi / 72
+            let dir = SIMD2<Float>(cos(a), sin(a))
+            var elevation: Float = -.greatestFiniteMagnitude
+            for distance in stride(from: Float(140), through: 1200, by: 20) {
+                let p = dir * distance
+                let h = terrain.bedHeight(x: p.x, z: p.y, footprint: 2)
+                elevation = max(elevation, (h - 1.6) / distance)
+            }
+            elevations.append(elevation)
+        }
+        let mean = elevations.reduce(0, +) / Float(elevations.count)
+        let variance = elevations.reduce(Float(0)) { $0 + pow($1 - mean, 2) } / Float(elevations.count)
+        XCTAssertGreaterThan(variance, 0.000002, "visible, gently varying angular skyline")
+        XCTAssertLessThan(elevations.max()!, 0.06, "low mare relief, not mountains")
+        XCTAssertEqual(RockScatter.skylineBlocks().count, 7)
+        XCTAssertTrue(RockScatter.skylineBlocks().allSatisfy { simd_length($0.position) > 120 })
+        print("Horizon angular elevation range: \(elevations.min()!) ... \(elevations.max()!), variance \(variance)")
     }
 
     /// Two terrains with the same seed agree exactly.

@@ -70,6 +70,17 @@ enum RockScatter {
         return m
     }
 
+    /// Sparse blocks on distant swell crests, sharing existing instanced shapes.
+    static func skylineBlocks() -> [RockPlacement] {
+        var rng = SplitMix(seed: 0xFA4_B10C)
+        return LunarTerrain.farSwells.enumerated().filter { $0.offset % 3 == 0 }.map { k, swell in
+            let d = rng.range(2, 3.4)
+            return RockPlacement(position: swell.centre - simd_normalize(swell.centre) * swell.width * 0.25,
+                size: SIMD3(d, d * rng.range(0.65, 0.85), d * 0.8), yaw: rng.range(0, 2 * .pi),
+                shape: k % 10, burial: 0.3, kind: .basalt, name: nil)
+        }
+    }
+
     /// The mapped rocks (reference 3.5, Pietrobon's map), the split boulders as two
     /// halves, and the block pile on Little West's floor.
     static func mapped() -> [RockPlacement] {
@@ -95,7 +106,7 @@ enum RockScatter {
         split("gt8", 14.1, 6.4, 2.0, 0.4, 0.7, yaw: 0.3, gap: 0.12, shape: 1, burial: 0.48, boulder: true)
         rock("gt9", 5.8, 13.4, 0.7, 0.3, 0.5, yaw: 1.1, shape: 3, kind: .vesicular)
         rock("gt10", 6.9, 14.9, 1.0, 0.4, 0.7, yaw: -0.5, shape: 4)
-        split("gt11", -0.4, 25.9, 0.8, 0.35, 0.5, yaw: 0.9, gap: 0.08, shape: 5)
+        split("gt11", -0.4, 25.9, 0.8, 0.35, 0.5, yaw: 0.9, gap: 0.08, shape: 3)
         split("gt2", 10.8, -24.4, 1.05, 0.4, 0.5, yaw: -0.7, gap: 0.06, shape: 7)
         rock("f", -25.3, -18.4, 0.5, 0.3, 0.4, yaw: 0.2, shape: 9, kind: .speckled)
         rock("r1", 21.9, 21.6, 0.5, 0.3, 0.4, yaw: 0.8, shape: 10)

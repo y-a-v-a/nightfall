@@ -46,6 +46,9 @@ enum TerrainDetail {
     static let foci: [Focus] = [
         // The site, out to the horizon and beyond (2.5 cm under the lander, ~9 m cells at 1 km).
         Focus(centre: .zero, radius: 6, cell: 0.025, slope: 0.009, knee: 60, farSlope: 0.014),
+        // The near theta rim crosses the left of the 51-second view. Resolve
+        // its narrow crest with four cells so its self-shadow is not a single tooth.
+        Focus(centre: SIMD2(-14.5, -24.5), radius: 3.2, cell: 0.1, slope: 0.06),
         // The AS11-40-5878 print: 3 mm cells so the ribs are geometry.
         Focus(centre: Traverses.famousPrint, radius: 0.3, cell: 0.0033, slope: 0.06),
         // Camera foregrounds (TerrainCameras): 1.25 cm.
@@ -88,7 +91,42 @@ enum TerrainDetail {
     /// Desired mesh cell size at p.
     @inline(__always)
     static func cell(_ p: SIMD2<Float>, layout: TerrainLayout) -> Float {
-        meshScale * min(fociCell(p), trampledCell(p, layout: layout))
+        meshScale * min(fociCell(p), trampledCell(p, layout: layout), treadCell(p, layout: layout))
+    }
+
+    /// Small patches of genuinely fine terrain retain a few legible soles, rather
+    /// than floating tread stamps on a coarse depression. Bound the total cost.
+    static func treadFoci(prints: [Bootprint]) -> [Focus] {
+        let field = PrintField(prints: prints)
+        var chosen: [Focus] = []
+        for pr in prints.filter({ !$0.pristine && $0.treadClarity > 0.45 }).sorted(by: { $0.random > $1.random }) {
+            if chosen.contains(where: { simd_distance($0.centre, pr.centre) < 0.6 }) { continue }
+            let own = pr.evaluate(pr.centre, footprint: 0.008)
+            if own.cut > field.evaluate(pr.centre, footprint: 0.008).height + 0.001 { continue }
+            chosen.append(Focus(centre: pr.centre, radius: 0.1, cell: 0.00625, slope: 0.4))
+            if chosen.count == 8 { break }
+        }
+        return chosen
+    }
+
+    static func treadCell(_ p: SIMD2<Float>, layout: TerrainLayout) -> Float {
+        var g = Float.greatestFiniteMagnitude
+        for f in layout.treadFoci {
+            let d = p - f.centre
+            // Outside this box the ordinary ground is already finer.
+            if abs(d.x) < 0.5 && abs(d.y) < 0.5 { g = min(g, f.cell(atDistance: simd_length(d))) }
+        }
+        return g
+    }
+
+    static func treadCell(lo: SIMD2<Float>, hi: SIMD2<Float>, layout: TerrainLayout) -> Float {
+        var g = Float.greatestFiniteMagnitude
+        for f in layout.treadFoci {
+            let p = simd_clamp(f.centre, lo, hi)
+            let d = p - f.centre
+            if abs(d.x) < 0.5 && abs(d.y) < 0.5 { g = min(g, f.cell(atDistance: simd_length(d))) }
+        }
+        return g
     }
 
     /// Smallest rock worth placing at p: below this a pebble is a pixel or less from

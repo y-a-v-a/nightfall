@@ -286,7 +286,7 @@ enum Traverses {
         }
         func mill(_ name: String, _ c: SIMD2<Float>, _ r: Float, _ n: Int, facing: SIMD2<Float>? = nil, depth: Float = 0.012, sub: UInt64) {
             var s = Strider(seed: seed &+ sub &* 0xC2B2_AE3D, avoid: avoidZones)
-            s.shuffle(at: c, radius: r, count: n, facing: facing, depth: depthFn(depth))
+            s.shuffle(at: c, radius: r, count: max(1, n * 2 / 3), facing: facing, depth: depthFn(depth))
             let start = prints.count
             prints += s.prints
             paths.append(WalkPath(name: name, walker: .aldrin, gait: .walk, points: [c, c], printRange: start..<prints.count))
@@ -301,7 +301,7 @@ enum Traverses {
             for w in workSpots { u -= w.weight; if u <= 0 { return w } }
             return workSpots.last!
         }
-        for k in 0..<150 {
+        for k in 0..<85 {
             let a = pick()
             var b = pick()
             if b.name == a.name { b = pick() }
@@ -376,6 +376,7 @@ enum Traverses {
             var s = Strider(seed: seed &+ 77, avoid: avoidZones.filter { simd_distance($0.0, famousPrint) > 0.1 })
             s.walk([SIMD2(-6.8, -1.6), SIMD2(-9.0, -2.4), SIMD2(-10.2, -2.7)], gait: .walk, depth: depthFn(0.012))
             var famous = Bootprint(centre: famousPrint, heading: -Float.pi / 2 + 0.12, foot: .right, sole: .apollo, depth: 0.017)
+            famous.pristine = true
             famous.phase = 0.004
             famous.random = 0.37
             famous.tilt = 0.12
@@ -404,7 +405,37 @@ enum Traverses {
             prints += s.prints
             paths.append(WalkPath(name: "visitor", walker: .visitor, gait: .walk, points: modernPath, printRange: start..<prints.count))
         }
+        wearTreads(&prints)
         return Result(prints: prints, paths: paths)
+    }
+
+    /// Later soles smear the fine pattern in earlier impressions, even when
+    /// lightly loaded and too shallow to replace the older depression entirely.
+    static func wearTreads(_ prints: inout [Bootprint]) {
+        var buckets: [SIMD2<Int>: [Int]] = [:]
+        for i in prints.indices.reversed() {
+            let pr = prints[i]
+            let key = SIMD2<Int>(Int(floor(pr.centre.x / 0.4)), Int(floor(pr.centre.y / 0.4)))
+            if !pr.pristine {
+                let forward = SIMD2<Float>(cos(pr.heading), sin(pr.heading))
+                let side = SIMD2<Float>(sin(pr.heading), -cos(pr.heading))
+                let samples = [pr.centre, pr.centre + forward * 0.09, pr.centre - forward * 0.09,
+                               pr.centre + side * 0.04, pr.centre - side * 0.04]
+                var wear = 0.15 * Float(prints.count - 1 - i) / Float(max(1, prints.count))
+                for z in -1...1 {
+                    for x in -1...1 {
+                        for j in buckets[key &+ SIMD2(x, z)] ?? [] {
+                            let later = prints[j]
+                            if simd_distance_squared(later.centre, pr.centre) > 0.13 { continue }
+                            let covered = samples.filter { later.outline(later.soleCoordinates($0)) < 0 }.count
+                            wear += 0.45 * Float(covered) / Float(samples.count)
+                        }
+                    }
+                }
+                prints[i].treadWear = min(0.97, wear)
+            }
+            buckets[key, default: []].append(i)
+        }
     }
 
     /// Today's path: from 45 m out at bearing ~112° (east-south-east) to the hero camera.
