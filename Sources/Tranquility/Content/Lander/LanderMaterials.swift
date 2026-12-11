@@ -61,7 +61,10 @@ struct LanderMaterials {
         func foil(_ name: String, _ color: SIMD3<Float>, roughness: Float = 1) -> MaterialID {
             // Kapton is a tinted film over the aluminium, not bare metal: a tenth of diffuse body
             // keeps the facets that mirror the black sky from going fully black in shade.
-            var m = Material(name: name, baseColor: color, metallic: 0.9, roughness: roughness)
+            // Half a century of ultraviolet has dulled the film: three times the texture's
+            // roughness (0.15-0.33) lets each facet average ground and sky instead of mirroring
+            // one or the other, which in shade read as black-and-orange camouflage.
+            var m = Material(name: name, baseColor: color, metallic: 0.9, roughness: roughness * 3)
             m.baseColorTexture = foilAlbedo
             m.normalTexture = foilNormal
             m.ormTexture = foilORM
