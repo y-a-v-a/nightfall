@@ -549,11 +549,11 @@ enum LanderTextures {
         // Border line, a little inside the edge.
         ctx.setLineWidth(2)
         ctx.stroke(CGRect(x: 0, y: 0, width: w, height: h).insetBy(dx: w * 0.035, dy: h * 0.03))
-        // Hemisphere outlines (the land is added per pixel).
-        let rr = w * 0.19
-        for cx in [w * 0.30, w * 0.70] {
-            ctx.setLineWidth(2)
-            ctx.strokeEllipse(in: CGRect(x: cx - rr, y: h * 0.80 - rr, width: 2 * rr, height: 2 * rr))
+        // Hemisphere outlines (the coastlines are added per pixel: `addHemispheres`).
+        for hemi in hemispheres(width: Int(w), height: Int(h)) {
+            let rr = CGFloat(hemi.radius), cx = CGFloat(hemi.centre.x), cy = h - CGFloat(hemi.centre.y)
+            ctx.setLineWidth(1.8)
+            ctx.strokeEllipse(in: CGRect(x: cx - rr, y: cy - rr, width: 2 * rr, height: 2 * rr))
         }
         let f = font(["Futura-Medium", "Helvetica"], h * 0.034)
         let lines = ["HERE MEN FROM THE PLANET EARTH", "FIRST SET FOOT UPON THE MOON", "JULY 1969, A.D.",
@@ -605,44 +605,66 @@ enum LanderTextures {
         ctx.strokePath()
     }
 
-    /// Two hemispheres: land masses as engraved outlines plus a light hatch, from noise
-    /// shaped loosely like the Americas (west) and Europe–Africa–Asia (east).
-    private static func addHemispheres(_ mask: inout [Float], width w: Int, height h: Int) {
+    /// The plaque's two hemispheres (memory rows, top = 0): centres and radius in texels of a
+    /// `w` × `h` plaque, and the longitude each is centred on (the Americas west, Europe, Africa
+    /// and Asia east).
+    static func hemispheres(width w: Int, height h: Int) -> [(centre: SIMD2<Float>, radius: Float, longitude: Float)] {
         let rr = Float(w) * 0.19
-        let centres = [SIMD2(Float(w) * 0.30, Float(h) * 0.20), SIMD2(Float(w) * 0.70, Float(h) * 0.20)]  // memory rows: top = 0
-        func land(_ q: SIMD2<Float>, _ east: Bool) -> Float {
-            // q in [-1, 1]² inside the disc (y down).
-            var v = Noise.fbm(q.x * 2.2 + (east ? 9 : 1), q.y * 2.2, octaves: 4, seed: east ? 202 : 201)
-            if east {
-                // Africa below the middle, Eurasia across the top right.
-                v += 0.55 * exp(-pow((q.x + 0.05) / 0.35, 2) - pow((q.y - 0.2) / 0.45, 2))
-                v += 0.45 * exp(-pow((q.x - 0.3) / 0.6, 2) - pow((q.y + 0.5) / 0.3, 2))
-            } else {
-                // North America top left, South America lower right.
-                v += 0.55 * exp(-pow((q.x + 0.25) / 0.45, 2) - pow((q.y + 0.4) / 0.35, 2))
-                v += 0.5 * exp(-pow((q.x - 0.15) / 0.22, 2) - pow((q.y - 0.4) / 0.4, 2))
+        return [(SIMD2(Float(w) * 0.30, Float(h) * 0.20), rr, -85), (SIMD2(Float(w) * 0.70, Float(h) * 0.20), rr, 70)]
+    }
+
+    /// Two hemispheres as on the real plaque: the coastlines of the continents (the Earth atlas
+    /// of `EarthTexture`, seen in orthographic projection) engraved as clean lines of even width,
+    /// nothing inside them. Each texel is supersampled 4 × 4: an engraved line is where land and
+    /// sea meet within ~0.7 texel, so it comes out ~1.5 texels (0.5 mm) wide and anti-aliased.
+    /// (Noise-shaped land with a frosted fill and a graticule read as mottled noise.)
+    static func addHemispheres(_ mask: inout [Float], width w: Int, height h: Int) {
+        let ss = 4
+        for hemi in hemispheres(width: w, height: h) {
+            let c = hemi.centre, rr = hemi.radius
+            let x0 = max(0, Int(c.x - rr) - 1), x1 = min(w - 1, Int(c.x + rr) + 1)
+            let y0 = max(0, Int(c.y - rr) - 1), y1 = min(h - 1, Int(c.y + rr) + 1)
+            let sw = (x1 - x0 + 1) * ss, sh = (y1 - y0 + 1) * ss
+            // Land at every subsample (-1 outside the disc).
+            var land = [Int8](repeating: -1, count: sw * sh)
+            land.withUnsafeMutableBufferPointer { buf in
+                let base = buf.baseAddress!
+                DispatchQueue.concurrentPerform(iterations: sh) { j in
+                    for i in 0..<sw {
+                        let p = SIMD2(Float(x0) + (Float(i) + 0.5) / Float(ss), Float(y0) + (Float(j) + 0.5) / Float(ss))
+                        let q = (p - c) / rr
+                        let r2 = simd_length_squared(q)
+                        guard r2 < 0.985 else { continue }
+                        let z = sqrt(1 - r2)
+                        let lat = asin(-q.y) * 180 / .pi
+                        let lon = hemi.longitude + atan2(q.x, z) * 180 / .pi
+                        base[j * sw + i] = EarthTexture.isLand(latitude: lat, longitude: lon) ? 1 : 0
+                    }
+                }
             }
-            return v
-        }
-        for (k, c) in centres.enumerated() {
-            let x0 = max(0, Int(c.x - rr)), x1 = min(w - 1, Int(c.x + rr))
-            let y0 = max(0, Int(c.y - rr)), y1 = min(h - 1, Int(c.y + rr))
+            // A subsample is on the line where land meets sea within `reach` subsamples.
+            let reach = 3
             for y in y0...y1 {
                 for x in x0...x1 {
-                    let q = (SIMD2(Float(x), Float(y)) - c) / rr
-                    let r2 = simd_length_squared(q)
-                    guard r2 < 0.94 else { continue }
-                    let v = land(q, k == 1)
-                    let e: Float = 0.42
-                    let dvx = land(q + SIMD2(1 / rr, 0), k == 1) - v
-                    let edge = abs(v - e) / max(abs(dvx) * rr, 0.02)
-                    var m: Float = edge < 1.1 ? 1 - edge / 1.1 : 0
-                    // Land lightly engraved (frosted), faint parallels and meridians.
-                    if v > e { m = max(m, 0.3) }
-                    let lat = abs(q.y * 6 - (q.y * 6).rounded())
-                    let lon = abs(q.x / sqrt(max(0.02, 1 - q.y * q.y)) * 6 - (q.x / sqrt(max(0.02, 1 - q.y * q.y)) * 6).rounded())
-                    if lat < 0.04 || lon < 0.04 { m = max(m, 0.25) }
-                    mask[y * w + x] = max(mask[y * w + x], m)
+                    var on = 0
+                    for sj in 0..<ss {
+                        for si in 0..<ss {
+                            let i = (x - x0) * ss + si, j = (y - y0) * ss + sj
+                            let me = land[j * sw + i]
+                            guard me == 1 else { continue }
+                            var coast = false
+                            search: for dj in -reach...reach {
+                                for di in -reach...reach where di * di + dj * dj <= reach * reach {
+                                    let ii = i + di, jj = j + dj
+                                    guard ii >= 0, ii < sw, jj >= 0, jj < sh else { continue }
+                                    if land[jj * sw + ii] == 0 { coast = true; break search }
+                                }
+                            }
+                            if coast { on += 1 }
+                        }
+                    }
+                    let m = Float(on) / Float(ss * ss)
+                    mask[y * w + x] = max(mask[y * w + x], min(1, m * 1.15))
                 }
             }
         }

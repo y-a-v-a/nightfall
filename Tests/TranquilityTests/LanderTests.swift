@@ -313,6 +313,35 @@ final class LanderTests: XCTestCase {
         XCTAssertLessThan(abs(p(0.3, 0)) + abs(p(0.3, len)), 1e-4, "gathered at the ties")
     }
 
+    /// The plaque's hemispheres are clean coastline engravings (thin lines, nothing filled in),
+    /// not mottled noise.
+    func testPlaqueHemispheresAreOutlines() {
+        let w = 512, h = 604
+        var mask = [Float](repeating: 0, count: w * h)
+        LanderTextures.addHemispheres(&mask, width: w, height: h)
+        for hemi in LanderTextures.hemispheres(width: w, height: h) {
+            var inside = 0, engraved = 0, grey = 0
+            for y in 0..<h {
+                for x in 0..<w where simd_distance(SIMD2(Float(x) + 0.5, Float(y) + 0.5), hemi.centre) < hemi.radius * 0.97 {
+                    inside += 1
+                    let m = mask[y * w + x]
+                    if m > 0.5 { engraved += 1 } else if m > 0.08 { grey += 1 }
+                }
+            }
+            let f = Float(engraved) / Float(inside)
+            XCTAssertGreaterThan(f, 0.01, "the coastlines are there")
+            XCTAssertLessThan(f, 0.12, "lines, not filled land")
+            XCTAssertLessThan(grey, engraved, "crisp lines: little half-tone")
+        }
+        // Inland Brazil (10° S, 55° W) on the western hemisphere: land, but not engraved.
+        let west = LanderTextures.hemispheres(width: w, height: h)[0]
+        let lat: Float = -10 * .pi / 180, dl = (-55 - west.longitude) * .pi / 180
+        let q = SIMD2(cos(lat) * sin(dl), -sin(lat))
+        let p = west.centre + q * west.radius
+        XCTAssertTrue(EarthTexture.isLand(latitude: -10, longitude: -55))
+        XCTAssertLessThan(mask[Int(p.y) * w + Int(p.x)], 0.05, "no fill inside the continents")
+    }
+
     // MARK: Scene
 
     func testValidatesAndBudgets() throws {
