@@ -181,12 +181,15 @@ enum TVBuilder {
         let r = ItemLayout.cableRadius
         var tube = IG.scaleUV(Soft.tube(path, radius: r, sides: 8), 1 / ItemTextures.cableUVScale)
         // The jacket was grey-white; it picked up dust wherever it touched the ground. Along its
-        // underside and where it lies in the soil it is dust-grey, the top carries a thinner film
-        // (after 57 years still more than half cover, or it reads as a clean white line on the
-        // soil), and stretches that were dragged (the scratch band) are dirtier all round.
-        // The hanging ends at the MESA and the camera stayed cleaner.
+        // underside and where it lies in the soil it is dust-grey, its sides carry a heavy film
+        // (57 years, the crew's boots and the ascent blast: a Lambert jacket even at half cover read
+        // as a clean white line on the soil), and stretches that were dragged (the scratch band)
+        // are dirtier all round. Where it lies on the soil its top is under a deposit, drawn as soil
+        // (ItemWeather's deposits, as on the LEC strap): seen up-sun it darkens with the ground
+        // round it instead of shining. The hanging ends at the MESA and the camera stayed cleaner.
         let clean = SIMD3<Float>(0.54, 0.53, 0.515)
         let dust = ItemWeather.dustAlbedo / (SIMD3(0.6, 0.59, 0.57) * 0.9)
+        var heavy = [Float](repeating: 0, count: tube.vertices.count)
         var arc: Float = 0
         let ring = 9   // sides + 1 vertices per path point
         for i in path.indices {
@@ -201,15 +204,21 @@ enum TVBuilder {
                 // Underside and soil contact: full dust within a few millimetres of the soil.
                 let contact = 1 - ItemWeather.smooth(0.0, 0.009, h)
                 let under = max(0, -v.normal.y)
-                let film = 0.62 + 0.22 * Noise.perlin(v.position.x * 23, v.position.z * 23, seed: 933)
+                let mottle = Noise.perlin(v.position.x * 23, v.position.z * 23, seed: 933)
+                let lying = 1 - ItemWeather.smooth(0.02, 0.08, hp)
+                let film = 0.62 + 0.14 * lying + 0.22 * mottle
                 let d = min(0.92, max(film + drag, max(contact * 0.9, under * 0.7 * (1 - ItemWeather.smooth(0.01, 0.06, h)))))
+                // The top of a lying stretch: a deposit, broken where the mottle runs thin.
+                heavy[vi] = ItemWeather.smooth(0.3, 0.65, v.normal.y) * lying * (0.95 + 0.6 * mottle + drag)
                 tube.vertices[vi].color = ColorMath.packRGBA8(SIMD4(simd_mix(clean, simd_min(dust, SIMD3(repeating: 1)), SIMD3(repeating: d)), 1))
             }
         }
         for vi in (path.count * ring)..<tube.vertices.count {
             tube.vertices[vi].color = ColorMath.packRGBA8(SIMD4(simd_mix(clean, simd_min(dust, SIMD3(repeating: 1)), SIMD3(repeating: 0.4)), 1))
         }
-        b.add(tube, m.cable)
+        let (jacket, deposit) = ItemWeather.splitDeposits(tube, heavy: heavy)
+        b.add(jacket, m.cable)
+        b.add(deposit, m.dust)
         // Plug shell at the MESA end.
         let p0 = path[0], p1 = path[min(3, path.count - 1)]
         b.add(Shapes.cylinder(from: p0 + simd_normalize(p0 - p1) * 0.03, to: p0, radius: 0.011, segments: 10), m.black)

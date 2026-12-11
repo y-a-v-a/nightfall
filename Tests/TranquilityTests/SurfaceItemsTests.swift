@@ -308,7 +308,7 @@ final class SurfaceItemsTests: XCTestCase {
         }
         for n in [nUp, nSide, nToward, nAway, nLow, nHigh] { XCTAssertGreaterThan(n, 300) }
         XCTAssertGreaterThan(deposits, 1000, "dust deposits drawn as soil")
-        XCTAssertGreaterThan(lowestDeposit, 0.6, "deposits lie on upward faces")
+        XCTAssertGreaterThan(lowestDeposit, ItemWeather.Deposit.upFrom, "deposits lie on upward faces")
         up /= nUp; side /= nSide
         // Clean Beta cloth is ~0.75 and the visitors' new suit fabric ~0.7: nothing old is near that.
         let visitors = Scene()
@@ -338,6 +338,57 @@ final class SurfaceItemsTests: XCTestCase {
         }
         XCTAssertLessThan(longest, 0.09)
         XCTAssertEqual(fine.indices.count / 3, 2 * 4 * 4 * 4 * 4)
+    }
+
+    /// Near the stage, where the ascent blast's dust came down, a top is under dust almost
+    /// everywhere (seen up-sun, a white top between drifts shone beside the dark soil); far out
+    /// the drifts still leave cleaner cloth between them, and sides keep their drifts everywhere.
+    func testTopsNearTheStageUnderDust() {
+        func stats(_ r: Float, _ n: SIMD3<Float>) -> (mean: Float, covered: Float) {
+            var sum: Float = 0, covered: Float = 0, count: Float = 0
+            for i in 0..<40 {
+                for j in 0..<40 {
+                    let a = Float(i) * 0.013, b = Float(j) * 0.017
+                    let x = -r + a, z = 1.5 + b
+                    let p = SIMD3(x, terrain.height(x: x, z: z) + 0.3, z)
+                    let f = ItemWeather.filmCoverage(p, n, terrain: terrain, seed: 11).film
+                    sum += f; count += 1
+                    if f > 0.85 { covered += 1 }
+                }
+            }
+            return (sum / count, covered / count)
+        }
+        let up = SIMD3<Float>(0, 1, 0), west = SIMD3<Float>(-1, 0, 0)
+        let near = stats(6, up), far = stats(26, up), side = stats(6, west)
+        XCTAssertGreaterThan(near.covered, 0.8, "a top by the stage is all but covered")
+        XCTAssertLessThan(far.covered, near.covered - 0.08, "far out, cleaner cloth between the drifts")
+        XCTAssertLessThan(side.covered, 0.8, "sides keep their drifts")
+    }
+
+    /// The TV cable has lain on the soil since 1969: where it lies on the ground its top is a
+    /// deposit drawn as soil (it read as a clean white line up-sun), only on upward faces of the
+    /// lying stretches, and its jacket is no lighter than a dusty grey.
+    func testCableTopIsADeposit() throws {
+        let cable = try piece("tv.cable")
+        let dust = try material("items.dust"), jacket = try material("items.cable")
+        let deposit = try XCTUnwrap(cable.batch.parts[dust], "a deposit on the cable")
+        let film = try XCTUnwrap(cable.batch.parts[jacket])
+        let nDeposit = deposit.indices.count / 3, nJacket = film.indices.count / 3
+        XCTAssertGreaterThan(Float(nDeposit), 0.12 * Float(nDeposit + nJacket), "the lying cable's top under dust")
+        for v in deposit.vertices {
+            XCTAssertGreaterThan(v.normal.y, 0.25, "deposits on the top")
+            let h = v.position.y - TVCable.restingGround(SIMD2(v.position.x, v.position.z), terrain)
+            XCTAssertLessThan(h, 0.1, "on the lying stretches")
+        }
+        // Where its jacket still shows on top, a lying stretch is dustier than the hanging ends.
+        var lying: Float = 0, nLying: Float = 0, hanging: Float = 0, nHanging: Float = 0
+        for v in film.vertices where v.normal.y > 0.3 {
+            let h = v.position.y - TVCable.restingGround(SIMD2(v.position.x, v.position.z), terrain)
+            let c = ItemWeather.unpack(v.color).y
+            if h < 0.02 { lying += c; nLying += 1 } else if h > 0.3 { hanging += c; nHanging += 1 }
+        }
+        XCTAssertGreaterThan(nHanging, 10)
+        if nLying > 10 { XCTAssertLessThan(lying / nLying, 0.95 * hanging / nHanging, "lying stretches dustier") }
     }
 
     // MARK: Scene, budget, determinism

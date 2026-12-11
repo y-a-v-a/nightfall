@@ -73,7 +73,7 @@ enum ItemWeather {
                 if r.film {
                     let f = filmCoverage(v.position, v.normal, terrain: terrain, seed: seed, fold: folds.isEmpty ? 0 : folds[i])
                     if !heavy.isEmpty && (rgb * r.base).max() > 0.2 {
-                        heavy[i] = f.film * smooth(0.65, 0.85, v.normal.y) * amount * r.strength
+                        heavy[i] = f.film * smooth(Deposit.upFrom, Deposit.upFull, v.normal.y) * amount * r.strength
                     }
                     // The film never lightens a darker tint (a label, a stripe): dust over it is darker still.
                     let film = simd_min(filmTarget, simd_max(rgb, target))
@@ -101,6 +101,14 @@ enum ItemWeather {
     /// Coverage above which a triangle of white cloth or paint is under a deposit of dust
     /// rather than a film over the cloth (all three corners).
     static let depositThreshold: Float = 0.8
+
+    /// Which faces hold a deposit: none below normal.y `upFrom`, all the film's cover from
+    /// `upFull`. Down to ~55° from level (a crumpled bag's folds tilted up, a box's bevels): seen
+    /// up-sun, a Lambert film there under the low sun read as a clean white top beside the dark
+    /// soil, where a deposit, shaded as the soil, darkens with it.
+    enum Deposit {
+        static let upFrom: Float = 0.45, upFull: Float = 0.72
+    }
 
     /// Splits the triangles whose corners are all under a deposit (`heavy` ≥ `depositThreshold`)
     /// into their own geometry, drawn with the regolith material (`ItemMaterials.dust`): a deposit
@@ -180,7 +188,10 @@ enum ItemWeather {
             let facing = -(n.x * out.x + n.z * out.y) / dist
             t -= Drift.blast * smooth(-0.1, 0.7, facing) * (1 - smooth(4, 45, dist))
         }
-        t = max(t, Drift.thresholdMin)        // never one even coat: cleaner cloth shows between the drifts
+        // Never one even coat on a side: cleaner cloth shows between the drifts. A top near the
+        // stage, where the ascent blast's dust came down over everything, is all but covered
+        // (`Drift.topMin`, fading out by ~20 m).
+        t = max(t, Drift.thresholdMin - Drift.topMin * smooth(0.55, 0.9, up) * (1 - smooth(Drift.nearFrom, Drift.nearTo, dist)))
         let drift = smooth(t - Drift.edge, t + Drift.edge, mottle)
         // Faces looking down stay nearly clean.
         let film = (Drift.clean + (Drift.full - Drift.clean) * drift) * smooth(-0.7, 0.1, up)
@@ -195,9 +206,12 @@ enum ItemWeather {
     /// a face looking up, `blast` on one that faced the ascent stage squarely, `fold` deep in a
     /// crease, never below `thresholdMin`; `edge` is half the width of a drift's edge in mottle
     /// units. Film cover runs from `clean` between the drifts to `full` in them.
+    /// `topMin` lowers that floor on faces looking up (normal.y 0.55 → 0.9) within `nearFrom` m
+    /// of the stage (fading out by `nearTo`), so a top there is under dust nearly everywhere.
     enum Drift {
-        static let threshold: Float = 0.55, up: Float = 0.4, blast: Float = 0.3, fold: Float = 0.35
-        static let thresholdMin: Float = 0.32, edge: Float = 0.1
+        static let threshold: Float = 0.55, up: Float = 0.4, blast: Float = 0.45, fold: Float = 0.35
+        static let thresholdMin: Float = 0.32, topMin: Float = 0.3, edge: Float = 0.1
+        static let nearFrom: Float = 9, nearTo: Float = 20
         static let clean: Float = 0.3, full: Float = 0.95
         /// Drift scale: the mottle's large noise per metre.
         static let frequency: Float = 12.6

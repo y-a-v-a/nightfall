@@ -43,6 +43,8 @@ enum LanderBuilder {
                               l.leg.name, l.ground, l.worldPadBottom.y, l.penetration * 1000, l.shift * 1000))
         }
         let tris = kit.batch.triangleCount
+        let black = ((kit.batch.parts[kit.m.black]?.indices.count ?? 0) + (kit.batch.parts[kit.m.dusty]?.indices.count ?? 0)) / 3
+        contentLog("lander: \(tris) triangles, \(black) in black blanket and dusty film")
         return Result(legs: legs, triangles: tris)
     }
 }

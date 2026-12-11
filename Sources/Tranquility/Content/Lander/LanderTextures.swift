@@ -131,14 +131,18 @@ enum LanderTextures {
         }
     }
 
-    /// The black blanket's tone (log of the albedo factor) over one repeat. The film reads buckled
-    /// by the light it loses in its folds as much as by its sheens: a dark line down each valley
-    /// crease of `blackFolds` (1-2 cm wide, the depth of the fold), a paler one along each ridge
-    /// (scuffed, catching the sky), the small crinkles' relief below/above its neighbourhood a
-    /// little darker/lighter, and slow patches of duller film. That holds whatever the light:
-    /// under the low sun behind the camera, where tilted wrinkles hardly change the shading,
-    /// and under a lamp raking the panel, where they change it a lot (the normal map is kept
-    /// gentle, so they do not blotch there).
+    /// Log-albedo weights of the folds in `blackTone`: the soft shade down a valley (`valley`, its
+    /// width `line` × the fold's, 1.5-3.5 cm) and the broader band round it, the faint lift along a
+    /// ridge. Kept soft: the pillows and seams are geometry now (`Blanket.Pillows`), the tone
+    /// only supports them; the earlier 1.1 / 0.35 lines, 1-2 cm wide, read as scratches close up.
+    static let foldTone = (valley: Float(0.45), band: Float(0.4), ridge: Float(0.1), line: Float(0.35))
+
+    /// The black blanket's tone (log of the albedo factor) over one repeat: a soft shade down each
+    /// valley crease of `blackFolds` and a faint lift along each ridge (`foldTone`), the small
+    /// crinkles' relief below/above its neighbourhood a little darker/lighter, and slow patches of
+    /// duller film. That holds whatever the light: under the low sun behind the camera, where
+    /// tilted wrinkles hardly change the shading, and under a lamp raking the panel, where they
+    /// change it a lot (the normal map is kept gentle, so they do not blotch there).
     static let blackTone: (n: Int, logk: [Float]) = {
         let r = blackRelief, n = r.n
         let local = boxBlur(r.fine, n: n, radius: n / 64, passes: 2)
@@ -147,7 +151,8 @@ enum LanderTextures {
         for i in hp.indices { hp[i] = r.fine[i] - local[i]; ss += hp[i] * hp[i] }
         let sigma = max(sqrt(ss / Float(hp.count)), 1e-6)
         // Log-albedo weights: valley line and band, ridge line, crinkles (per σ), slow patches.
-        let cv: Float = 1.1, cb: Float = 0.6, cr: Float = 0.35, cf: Float = 0.1, cl: Float = 0.3
+        let cv: Float = Self.foldTone.valley, cb: Float = Self.foldTone.band, cr: Float = Self.foldTone.ridge
+        let cf: Float = 0.1, cl: Float = 0.3
         var logk = [Float](repeating: 0, count: n * n)
         for y in 0..<n {
             for x in 0..<n {
@@ -157,7 +162,7 @@ enum LanderTextures {
                     var d = p - f.c
                     d.x -= d.x.rounded(); d.y -= d.y.rounded()
                     let across = abs(simd_dot(d, f.n)), along = abs(simd_dot(d, f.t)) / f.halfLength
-                    let w = min(max(0.2 * f.width, 0.008), 0.02)
+                    let w = min(max(Self.foldTone.line * f.width, 0.015), 0.035)
                     let bw = 0.45 * f.width
                     guard across < max(3 * w, 2.5 * bw), along < 1 else { continue }
                     let win = along < 0.55 ? 1 : 1 - CrinkleField.smooth((along - 0.55) / 0.45)
@@ -191,7 +196,7 @@ enum LanderTextures {
         return t.logk.reduce(0) { $0 + exp($1 - top) } / Float(t.logk.count)
     }()
 
-    /// Roughness multiplier, 0.8–1 (on the material's 0.95: 0.76–0.95). Matte film, rougher where dust and
+    /// Roughness multiplier, 0.8–1 (on the material's 0.85: 0.68–0.85). Matte film, rougher where dust and
     /// handling scuffed it.
     static func blackORM(size: Int = 256) -> TextureAsset {
         TextureGen.orm(name: "lander.black.orm", width: size) { u, v in
