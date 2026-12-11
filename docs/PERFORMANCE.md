@@ -490,13 +490,13 @@ the same M2, `high` preset, 2560×1440, dynamic resolution on
 
 | Camera | Still, ms | Moving, ms | Render scale (still / moving) |
 |---|---|---|---|
-| `hero` | 20.2 | 22.9 | 0.47 / 0.44 |
-| `lander.ladder` | 25.5 | 25.6 | 0.47 / 0.42 |
-| `easep` | 24.6 | 22.2 | 0.67 / 0.59 |
-| `ground.bootprint` | 23.0 | 9.2 | 0.67 / 0.67 |
-| `overview` | 26.7 | 23.2 | 0.67 / 0.42 |
+| `hero` | 20.8 | 25.1 | 0.47 / 0.40 |
+| `lander.ladder` | 25.5 | 26.1 | 0.47 / 0.40 |
+| `easep` | 24.4 | 20.5 | 0.62 / 0.44 |
+| `ground.bootprint` | 24.2 | 9.5 | 0.67 / 0.67 |
+| `overview` | 26.8 | 22.7 | 0.64 / 0.42 |
 
-The average is 22.3 ms. The worst single frames while moving are 33 to 36 ms,
+The average is 22.6 ms. The worst single frames while moving are 34 to 39 ms,
 before dynamic resolution has settled. Almost all of the time is the
 ray-traced bounce light: at full resolution `DiffuseGI` takes about 120 ms of
 a 132 ms frame on `hero`, and drawing the ground takes 3 ms.
@@ -515,7 +515,10 @@ ground.bootprint overview" Scripts/stability.sh <dir>`, 8-bit levels, whole fram
 For comparison, `shulman` in the Stahl scene is 0.039 still and 0.376 panning.
 
 `--video walk.mov --preset high --fps 30 --set autoExposure=1` renders the
-77 s walk round the site (2310 frames at 1920×1080) in 52 s.
+77 s walk round the site (2310 frames at 1920×1080) in 52 s. That is the real-time preset: it upscales from 0.4 to
+0.67 of the frame, and fine parts of the lander smear while the camera moves.
+Without `--preset high` the film is rendered with the film preset at full
+resolution, in 835 s (0.36 s a frame).
 
 The engine changes made for the Moon (airless sky, the planet, regolith with
 its opposition peaks, `Shadows.rayHitBias`, the exposure-relative firefly
