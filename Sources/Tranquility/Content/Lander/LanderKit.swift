@@ -48,6 +48,8 @@ enum Cover {
     case amber, gold, silver, black
     /// Dark grey metallic foil (nickel foil, the footpad rims).
     case darkSilver
+    /// Matte grey fabric tape over the black blankets' seams (the cloth material, darkened).
+    case tape
 }
 
 /// Shared state while building: the geometry batches, materials, randomness and ground.
@@ -71,6 +73,7 @@ struct LanderKit {
         case .gold: return m.gold
         case .silver, .darkSilver: return m.silver
         case .black: return m.black
+        case .tape: return m.cloth
         }
     }
 
@@ -81,6 +84,7 @@ struct LanderKit {
         case .silver: return LanderMaterials.Tint.silver(&rng)
         case .black: return LanderMaterials.Tint.black(&rng)
         case .darkSilver: return SIMD3(repeating: rng.range(0.26, 0.36))
+        case .tape: return SIMD3(repeating: rng.range(0.09, 0.11))
         }
     }
 
