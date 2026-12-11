@@ -327,13 +327,15 @@ enum ItemTextures {
         TextureGen.orm(name: "items.chromel.orm", width: 512) { u, v in
             let w = chromelWeave(u, v)
             // Satin on the crowns of the wires, rough in the dusty gaps; metal throughout but where dust fills the gaps.
-            return SIMD3(1, 0.58 - 0.24 * w, 0.55 + 0.4 * w)
+            // Dust-dulled: at 0.34 on the crowns the folds mirrored the black sky in wavy streaks
+            // that read as moiré.
+            return SIMD3(1, 0.72 - 0.2 * w, 0.55 + 0.4 * w)
         }
     }
 
     static func chromelNormal() -> TextureAsset {
         TextureGen.normalMap(name: "items.chromel.normal", width: 1024, texelSize: chromelUVScale / 1024, strength: 1) { u, v in
-            chromelWeave(u, v) * 0.0003
+            chromelWeave(u, v) * 0.00015
         }
     }
 
