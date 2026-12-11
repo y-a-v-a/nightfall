@@ -234,7 +234,7 @@ enum LanderBody {
 
     // MARK: Top edges
 
-    /// Black blankets draped over the upper edges, bunched into bags at the corners.
+    /// Black blankets draped over the upper edges, wrapped and taped into bundles at the corners.
     static func topEdges(_ kit: inout LanderKit) {
         let top = LanderLayout.upperDeck
         for k in 0..<8 {
@@ -279,7 +279,7 @@ enum LanderBody {
             r *= SIMD3(kit.rng.range(0.8, 1.2), kit.rng.range(0.8, 1.2), kit.rng.range(0.85, 1.25))
             let centre = SIMD3(c.x, top - 0.03, c.y) + SIMD3(n.x, 0, n.y) * 0.01
             let axis = simd_normalize(SIMD3(n.x + kit.rng.range(-0.3, 0.3), 0.7, n.y + kit.rng.range(-0.3, 0.3)))
-            kit.bag(.black, centre: centre, radii: r, axis: axis)
+            kit.bundle(.black, centre: centre, radii: r, axis: axis)
         }
     }
 
@@ -442,6 +442,6 @@ enum LanderBody {
         kit.skin(.black, faceL0, faceL1, tipL0, tipL1, inside: inside, style: s)
         kit.skin(.black, faceU0, faceL0, tipU0, tipL0, inside: inside, style: s)
         kit.skin(.black, faceU1, faceL1, tipU1, tipL1, inside: inside, style: s)
-        kit.bag(.black, centre: top + r * 0.02 + SIMD3(0, 0.02, 0), radii: SIMD3(0.12, 0.12, 0.13), axis: simd_normalize(r + SIMD3(0, 0.3, 0)))
+        kit.bundle(.black, centre: top + r * 0.02 + SIMD3(0, 0.02, 0), radii: SIMD3(0.12, 0.12, 0.13), axis: simd_normalize(r + SIMD3(0, 0.3, 0)))
     }
 }

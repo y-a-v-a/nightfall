@@ -5,7 +5,7 @@ import simd
 
 /// Materials of the descent stage (reference 4.6). Foils are rough-ish metals:
 /// the base colour is the reflectance of the aluminium seen through the film,
-/// roughness 0.17–0.29 from a texture, so the crinkled facets of the normal map throw
+/// roughness 0.05–0.11 from a texture, so the facets and crinkles of the normal map throw
 /// broken glints of the sun and mirror the grey ground and the black sky. Per-sheet
 /// colour variation rides on vertex colours (multiplied with the base colour), so each
 /// family stays one draw.
@@ -14,6 +14,7 @@ struct LanderMaterials {
     let gold: MaterialID        // gold-yellow Kapton: struts, pads, bay frame
     let silver: MaterialID      // aluminised Mylar, nickel foil, bare foil (dark tints: the pad rims)
     let black: MaterialID       // black Kapton / painted Inconel blankets, secondary struts
+    let quilt: MaterialID       // the quilted black blankets: stitched diamonds, tie-down buttons
     let aluminium: MaterialID   // ladder, porch, MESA frame, tubes
     let darkMetal: MaterialID   // fittings, bolts, mechanisms
     let bell: MaterialID        // descent engine nozzle extension
@@ -22,6 +23,7 @@ struct LanderMaterials {
     let core: MaterialID        // the hidden body under the blankets
     let dusty: MaterialID       // facets of film coated with settled regolith
     let satin: MaterialID       // MESA pallet structure
+    let mylar: MaterialID       // MESA covers: aluminised Mylar blanket, satin
 
     /// Vertex tints (multiplied with the base colours above).
     enum Tint {
@@ -54,7 +56,7 @@ struct LanderMaterials {
         let foilORM = scene.add(foilMaps.orm)
         let foilAlbedo = scene.add(LanderTextures.foilAlbedo())
 
-        // The roughness is in the ORM texture (0.19-0.29 where the crinkle is resolved, wider in
+        // The roughness is in the ORM texture (0.05-0.11 where the crinkle is resolved, wider in
         // its distant mips: `LanderTextures.foilMaps`), so the material's is a scale.
         func foil(_ name: String, _ color: SIMD3<Float>, roughness: Float = 1) -> MaterialID {
             var m = Material(name: name, baseColor: color, metallic: 1, roughness: roughness)
@@ -101,6 +103,18 @@ struct LanderMaterials {
         m.ormTexture = scene.add(LanderTextures.blackORM())
         black = scene.add(m)
 
+        // The quilted panels: the same film, stitched. The texture carries the whole look (film,
+        // thread, buttons: `LanderTextures.quiltMaps`), laid on the quilt's lattice so the
+        // stitching meets the standoffs; a satin sheen (0.8: at 0.62 the night lamp lit every
+        // cushion's flank, std/mean 0.8-1.3 within a strip) on the film.
+        let quiltMaps = LanderTextures.quiltMaps()
+        m = Material(name: "lander.blanket.quilt", baseColor: SIMD3(1, 1, 1), metallic: 1, roughness: 1)
+        m.baseColorTexture = scene.add(quiltMaps.albedo)
+        m.normalTexture = scene.add(quiltMaps.normal)
+        m.ormTexture = scene.add(quiltMaps.orm)
+        m.normalScale = 1
+        quilt = scene.add(m)
+
         let aluNormal = scene.add(LanderTextures.brushedNormal())
         m = Material(name: "lander.aluminium", baseColor: SIMD3(0.83, 0.83, 0.84), metallic: 1, roughness: 0.34)
         m.normalTexture = aluNormal
@@ -123,7 +137,8 @@ struct LanderMaterials {
         labels = scene.add(m)
 
         m = Material(name: "lander.cloth", baseColor: SIMD3(0.56, 0.53, 0.47), roughness: 0.88)
-        m.normalTexture = scene.add(LanderTextures.clothNormal())
+        let clothNormal = scene.add(LanderTextures.clothNormal())
+        m.normalTexture = clothNormal
         cloth = scene.add(m)
 
         core = scene.add(Material(name: "lander.core", baseColor: SIMD3(repeating: 0.02), roughness: 0.9))
@@ -138,5 +153,11 @@ struct LanderMaterials {
         m = Material(name: "lander.alu.satin", baseColor: SIMD3(0.55, 0.55, 0.54), metallic: 0.25, roughness: 0.55)
         m.normalTexture = aluNormal
         satin = scene.add(m)
+
+        // The MESA's thermal-blanket covers: aluminised Mylar, embossed and handled to a satin
+        // finish: it shows the light and the shapes under it, not a mirror image of the rocks.
+        m = Material(name: "lander.mesa.mylar", baseColor: SIMD3(0.74, 0.74, 0.76), metallic: 1, roughness: 0.42)
+        m.normalTexture = clothNormal
+        mylar = scene.add(m)
     }
 }

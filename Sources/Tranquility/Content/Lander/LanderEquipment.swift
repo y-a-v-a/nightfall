@@ -119,54 +119,42 @@ enum LanderEquipment {
         }
         // Lip rails on the working face.
         for a in [-sz.x / 2, sz.x / 2] { kit.rod(P(a, 0, sz.z), P(a, sz.y, sz.z), radius: 0.012, alu) }
-        // The outer sides keep their foil: silver over the lower part, gold tape at the edges.
+        // The outer sides: white beta-cloth thermal blanket, nearly flat over the side walls. (A
+        // crinkled mirror foil there mirrored the ground's rocks: "a photo of rocks".)
         for a in [-sz.x / 2 - 0.012, sz.x / 2 + 0.012] {
-            var st = Blanket.Style.foil
-            st.billow = 0.012
-            kit.skin(.silver, P(a, 0.02, 0.02), P(a, sz.y - 0.02, 0.02), P(a, 0.02, sz.z - 0.02), P(a, sz.y - 0.02, sz.z - 0.02),
-                     inside: P(0, sz.y / 2, sz.z / 2), style: st)
+            var st = Blanket.Style.taut
+            st.billow = 0.006
+            st.cell = 0.03
+            kit.skin(.tape, P(a, 0.02, 0.02), P(a, sz.y - 0.02, 0.02), P(a, 0.02, sz.z - 0.02), P(a, sz.y - 0.02, sz.z - 0.02),
+                     inside: P(0, sz.y / 2, sz.z / 2), style: st, tint: SIMD3(repeating: kit.rng.range(1.1, 1.25)))
         }
         // Hinge.
         kit.rod(P(-sz.x / 2 - 0.05, 0, 0), P(sz.x / 2 + 0.05, 0, 0), radius: 0.02, kit.m.darkMetal, sides: 12)
 
-        // Bay 1 (next to the hinge): TV lens case, empty tripod clamps, cable bag.
-        kit.box(centre: P(-0.25, 0.2, 0.09), axes: axes, size: SIMD3(0.16, 0.14, 0.14), kit.m.black, chamfer: 0.01)
-        kit.rod(P(-0.25, 0.2, 0.16), P(-0.25, 0.2, 0.2), radius: 0.035, kit.m.darkMetal, sides: 16)
-        kit.rod(P(-0.25, 0.2, 0.2), P(-0.25, 0.2, 0.205), radius: 0.03, kit.m.labels, sides: 16)
-        for l in [Float(0.12), 0.34] {
-            kit.add(Soft.tube([P(0.02, l, 0.02), P(0.02, l, 0.12), P(0.14, l, 0.12), P(0.14, l, 0.02)], radius: 0.008, bend: 0.03, sides: 8), alu)
+        // The working face: each of the three bays under a thermal-blanket cover tucked in at the
+        // frame (white beta cloth, the middle one aluminised Mylar, satin), what is stowed under
+        // it showing as outlines (`mesaStowage`), strapped down.
+        let bays: [ClosedRange<Float>] = [0.012...(sz.y * 0.36), (sz.y * 0.36)...(sz.y * 0.68), (sz.y * 0.68)...(sz.y - 0.012)]
+        let half = sz.x / 2 - 0.012
+        let face = sz.z + 0.004
+        for (k, bay) in bays.enumerated() {
+            let l0 = bay.lowerBound + 0.008, l1 = bay.upperBound - 0.008
+            let items = mesaStowage.filter { $0.l > l0 && $0.l < l1 }
+            let height: (Float, Float) -> Float = { a, l in mesaCover(a, l, items: items) }
+            var st = Blanket.Style.taut
+            st.billow = 0.008
+            st.cell = 0.022
+            st.lumps = 0.003
+            let base: Blanket.Base = { s, t in (P(-half + s, l0 + t, face), up) }
+            kit.sheet(k == 1 ? .mylar : .tape, size: SIMD2(2 * half, l1 - l0), style: st, base: base,
+                      extra: { s, t in height(-half + s, l0 + t) }, tint: k == 1 ? nil : SIMD3(repeating: kit.rng.range(1.15, 1.3)))
+            // Two straps across the cover, buckled near one side.
+            for f in [Float(0.3), 0.72] {
+                let l = l0 + (l1 - l0) * f
+                strap(&kit, from: P(-half - 0.02, l, face), to: P(half + 0.02, l, face), up: up, along: ax,
+                      height: { a in height(a, l) + 0.013 }, buckleAt: kit.rng.range(0.2, 0.35))
+            }
         }
-        bag(&kit, centre: P(0.27, 0.25, 0.15), axes: axes, size: SIMD3(0.3, 0.34, 0.26))
-        bag(&kit, centre: P(-0.22, 0.36, 0.13), axes: axes, size: SIMD3(0.28, 0.18, 0.2))
-        // Bay 2: the empty rock-box cradles, white packing blocks.
-        for a in [Float(-0.2), 0.2] {
-            kit.box(centre: P(a, 0.68, 0.035), axes: axes, size: SIMD3(0.36, 0.4, 0.03), alu, chamfer: 0.004)
-            kit.box(centre: P(a - 0.17, 0.68, 0.08), axes: axes, size: SIMD3(0.015, 0.4, 0.08), alu)
-            kit.box(centre: P(a + 0.17, 0.68, 0.08), axes: axes, size: SIMD3(0.015, 0.4, 0.08), alu)
-        }
-        for k in 0..<7 {
-            let a = kit.rng.range(-0.36, 0.36), l = kit.rng.range(0.52, 0.86)
-            let hgt = kit.rng.range(0.08, 0.3)
-            kit.box(centre: P(a, l, 0.03 + hgt / 2), axes: axes, size: SIMD3(kit.rng.range(0.06, 0.16), kit.rng.range(0.05, 0.14), hgt),
-                    k % 3 == 0 ? kit.m.silver : kit.m.cloth, chamfer: 0.012)
-        }
-        // Stowage straps across the bays.
-        for l in [Float(0.24), 0.7, 1.12] {
-            kit.box(centre: P(0, l, sz.z - 0.01), axes: axes, size: SIMD3(sz.x, 0.025, 0.004), kit.m.cloth)
-        }
-        // Bay 3: tools left behind: extension handle, scoop, tongs, hammer, gnomon.
-        kit.rod(P(-0.4, 1.05, 0.06), P(0.38, 1.12, 0.07), radius: 0.016, alu, sides: 10)
-        kit.rod(P(-0.32, 1.2, 0.06), P(0.05, 1.18, 0.06), radius: 0.012, alu, sides: 8)
-        kit.box(centre: P(0.12, 1.18, 0.07), axes: axes, size: SIMD3(0.13, 0.09, 0.05), alu, chamfer: 0.008)
-        kit.rod(P(-0.38, 1.27, 0.05), P(0.25, 1.3, 0.05), radius: 0.006, alu, sides: 6)
-        kit.rod(P(-0.38, 1.29, 0.05), P(0.25, 1.26, 0.05), radius: 0.006, alu, sides: 6)
-        kit.rod(P(0.1, 0.98, 0.05), P(0.42, 1.0, 0.05), radius: 0.012, kit.m.darkMetal, sides: 8)
-        kit.box(centre: P(0.42, 1.0, 0.05), axes: axes, size: SIMD3(0.04, 0.12, 0.04), kit.m.darkMetal, chamfer: 0.006)
-        for k in 0..<3 {
-            let a = Float(k) * 2.1
-            kit.rod(P(-0.15, 1.3, 0.04), P(-0.15 + 0.12 * cos(a), 1.3 + 0.12 * sin(a), 0.02), radius: 0.004, alu, sides: 6)
-        }
-        kit.rod(P(-0.15, 1.3, 0.04), P(-0.15, 1.3, 0.26), radius: 0.005, kit.m.darkMetal, sides: 6)
 
         // Blanket shreds left on the frame, hanging under it.
         for _ in 0..<7 {
@@ -185,13 +173,66 @@ enum LanderEquipment {
         }
     }
 
-    /// A soft white bag (beta cloth), bulging.
-    static func bag(_ kit: inout LanderKit, centre: SIMD3<Float>, axes: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>), size: SIMD3<Float>) {
-        let g = Soft.box(-size / 2, size / 2, radius: 0.03, bulge: SIMD3(0.01, 0.01, 0.02), arc: 3, middle: 3)
-        let m = simd_float4x4(columns: (SIMD4(axes.0, 0), SIMD4(axes.1, 0), SIMD4(axes.2, 0), SIMD4(centre, 1)))
-        var t = g.transformed(by: m)
-        for i in t.vertices.indices { t.vertices[i].uv0 *= 4 }
-        kit.add(t, kit.m.cloth)
+    /// What stays stowed under the MESA's covers, in pallet coordinates (across, along from the
+    /// hinge; metres): the TV camera's case and its cable reel, the tripod, the two rock-box
+    /// cradles, the hand-tool carrier and the sample bags. Each shows through its cover as a soft
+    /// raised outline `height` high.
+    static let mesaStowage: [(a: Float, l: Float, size: SIMD2<Float>, height: Float)] = [
+        (-0.24, 0.19, SIMD2(0.2, 0.17), 0.075), (0.2, 0.22, SIMD2(0.3, 0.28), 0.05), (-0.2, 0.4, SIMD2(0.34, 0.09), 0.03),
+        (-0.2, 0.7, SIMD2(0.34, 0.36), 0.045), (0.2, 0.71, SIMD2(0.34, 0.36), 0.04),
+        (0.0, 1.06, SIMD2(0.72, 0.12), 0.04), (-0.12, 1.24, SIMD2(0.48, 0.09), 0.025), (0.3, 1.22, SIMD2(0.14, 0.13), 0.06),
+    ]
+
+    /// Height of a MESA cover over the stowed `items` at pallet point (a, l): each item a rounded
+    /// box with ~2.5 cm soft shoulders, the cover drawn tight over the highest.
+    static func mesaCover(_ a: Float, _ l: Float, items: [(a: Float, l: Float, size: SIMD2<Float>, height: Float)]) -> Float {
+        var h: Float = 0
+        let soft: Float = 0.025
+        for it in items {
+            let sa = CrinkleField.smooth((it.size.x / 2 + soft - abs(a - it.a)) / (2 * soft))
+            let sl = CrinkleField.smooth((it.size.y / 2 + soft - abs(l - it.l)) / (2 * soft))
+            h = max(h, it.height * sa * sl)
+        }
+        return h
+    }
+
+    /// A webbing strap across a MESA cover from `a` to `b` (on the cover's plane), lying `height`
+    /// above it (a function of the distance along `along` from the pallet's centre line), its
+    /// ends turned down over the frame, a buckle `buckleAt` of the way along.
+    static func strap(_ kit: inout LanderKit, from a: SIMD3<Float>, to b: SIMD3<Float>, up: SIMD3<Float>, along: SIMD3<Float>,
+                      height: (Float) -> Float, buckleAt: Float) {
+        let width: Float = 0.025
+        let side = simd_normalize(simd_cross(up, along)) * (width / 2)
+        let mid = (a + b) / 2
+        var pts: [SIMD3<Float>] = [a - up * 0.06 - along * 0.004]
+        let n = 28
+        for i in 0...n {
+            let p = a + (b - a) * (Float(i) / Float(n))
+            pts.append(p + up * height(simd_dot(p - mid, along)))
+        }
+        pts.append(b - up * 0.06 + along * 0.004)
+        var g = MeshGeometry()
+        let col = ColorMath.packRGBA8(SIMD4(SIMD3(repeating: 0.45), 1))
+        var length: Float = 0
+        for (i, p) in pts.enumerated() {
+            let d = simd_normalize(pts[min(i + 1, pts.count - 1)] - pts[max(i - 1, 0)])
+            let nrm = simd_normalize(simd_cross(d, side))
+            let o = simd_dot(nrm, up) < 0 ? -nrm : nrm
+            if i > 0 { length += simd_distance(p, pts[i - 1]) }
+            g.vertices.append(Vertex(position: p - side, normal: o, uv0: SIMD2(0, length * 4), color: col))
+            g.vertices.append(Vertex(position: p + side, normal: o, uv0: SIMD2(width * 4, length * 4), color: col))
+        }
+        for i in 0..<UInt32(pts.count - 1) {
+            let k = i * 2
+            g.indices += [k, k + 1, k + 3, k, k + 3, k + 2]
+        }
+        LanderGear.fixWinding(&g)
+        g.generateTangents()
+        kit.add(g, kit.m.cloth)
+        let p = a + (b - a) * buckleAt
+        let c = p + up * (height(simd_dot(p - mid, along)) + 0.004)
+        kit.box(centre: c, axes: (along, simd_normalize(simd_cross(up, along)), up), size: SIMD3(0.035, 0.034, 0.007), kit.m.aluminium,
+                chamfer: 0.002)
     }
 
     // MARK: SEQ bay (quad II)

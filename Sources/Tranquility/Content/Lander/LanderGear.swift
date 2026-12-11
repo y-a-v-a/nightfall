@@ -133,7 +133,7 @@ enum LanderGear {
         // Collar fitting where the secondary struts meet.
         let a = fit.strutAxis
         kit.rod(collar - a * 0.07, collar + a * 0.06, radius: ru + 0.022, kit.m.darkMetal, sides: 16)
-        if !isLadder { kit.bag(.black, centre: collar + a * 0.12, radii: SIMD3(0.1, 0.1, 0.11), axis: a) }
+        if !isLadder { kit.bundle(.black, centre: collar + a * 0.12, radii: SIMD3(0.1, 0.1, 0.11), axis: a) }
         // Lower section.
         let lowerTop = collar - a * 0.07, lowerBottom = joint + a * 0.06
         segmented(&kit, from: lowerTop, to: lowerBottom, radius: rl, covers: isLadder ? [.silver] : [.gold],

@@ -171,7 +171,7 @@ final class LanderTests: XCTestCase {
         // dimples half a pitch long had merged into a trough along the row.
         var between = 0
         for a in q.standoffs {
-            for b in q.standoffs where b.x > a.x && b.x - a.x < 0.3 && abs(b.y - a.y) < 0.05 {
+            for b in q.standoffs where b.x > a.x && b.x - a.x < 0.36 && abs(b.y - a.y) < 0.05 {
                 let m = (a + b) / 2
                 guard m.x > 0.15, m.x < size.x - 0.15 else { continue }
                 XCTAssertGreaterThan(q.height(m.x, m.y), 0.012, "a cushion between the standoffs at \(m)")
@@ -211,10 +211,11 @@ final class LanderTests: XCTestCase {
         let f = FaceFrame(LanderLayout.Face.quadIII.rawValue)
         let u = Float(-0.03)...(f.width + 0.03), y = LanderBody.blackSplit...LanderBody.sideTop
         LanderBody.panel(&kit, f, .black, u: u, y: y, style: .black, out: 0.006)
-        let g = [kit.m.black, kit.m.dusty].compactMap { kit.batch.parts[$0] }
+        let g = [kit.m.black, kit.m.quilt, kit.m.dusty].compactMap { kit.batch.parts[$0] }
         let verts = g.flatMap(\.vertices).map(\.position)
         let tris = g.reduce(0) { $0 + $1.indices.count / 3 }
         let area = (u.upperBound - u.lowerBound) * (y.upperBound - y.lowerBound)
+        XCTAssertNotNil(kit.batch.parts[kit.m.quilt], "the quilted strips in the stitched material")
         XCTAssertLessThan(Float(tris) / area, 5000, "triangles per square metre")
         XCTAssertGreaterThan(Float(tris) / area, 2000, "fine enough for 15 cm dimples")
         let off = verts.map { simd_dot($0 - f.a, f.n) }
@@ -293,24 +294,182 @@ final class LanderTests: XCTestCase {
             return stride(from: 1, to: px.count, by: 4).reduce(Float(0)) { $0 + Float(px[$1]) / 255 } / Float(w * w)
         }
         let r0 = meanRoughness(0), r3 = meanRoughness(3), r6 = meanRoughness(6)
-        XCTAssertGreaterThan(r0, 0.19)
-        XCTAssertLessThan(r0, 0.29)
-        XCTAssertGreaterThan(r3, r0 + 0.05)
+        print("foil roughness mip 0/3/6: \(r0) \(r3) \(r6)")
+        XCTAssertGreaterThan(r0, 0.04)
+        XCTAssertLessThan(r0, 0.14, "a near mirror where the crinkle is resolved")
+        XCTAssertGreaterThan(r3, r0 + 0.02)
+        XCTAssertLessThan(r3, 0.34, "still a mirror a few metres off, not cork")
         XCTAssertGreaterThan(r6, r3)
-        XCTAssertLessThan(r6, 0.8, "a sheen, not chalk")
+        XCTAssertLessThan(r6, 0.6, "a sheen, not chalk")
     }
 
-    /// The blankets bunched over the corners are gathered in pleats, not plain balls.
-    func testBagsPleated() {
-        let circ: Float = 1, len: Float = 0.26, depth: Float = 0.02
-        let p = LanderKit.bagPleats(circumference: circ, length: len, depth: depth, seed: 11)
-        let belly = (0..<200).map { p(Float($0) / 200 * circ, len / 2) }
-        XCTAssertGreaterThan((belly.max() ?? 0) - (belly.min() ?? 0), 0.6 * depth, "pleats round the middle")
-        XCTAssertGreaterThanOrEqual(belly.min() ?? -1, 0, "never into the bag")
-        var crossings = 0
-        for i in 0..<200 where (belly[i] - 0.5 * depth) * (belly[(i + 1) % 200] - 0.5 * depth) < 0 { crossings += 1 }
-        XCTAssertGreaterThanOrEqual(crossings, 10, "7-11 pleats")
-        XCTAssertLessThan(abs(p(0.3, 0)) + abs(p(0.3, len)), 1e-4, "gathered at the ties")
+    /// The film in broad flat facets (4-10 cm, tilted 6-14°), the crinkle over them shallow: in
+    /// shade each facet mirrors the ground or the sky as one patch, not per-centimetre noise.
+    func testFoilBroadFacetsShallowCrinkle() {
+        let n = 256
+        let slope = LanderTextures.foilSlopeField(n: n)
+        // Means over ~3 cm (16 texels of a 0.5 m repeat): the facets; the rest: the crinkle.
+        let r = 8
+        var broad: Float = 0, fine: Float = 0
+        for y in stride(from: 0, to: n, by: 4) {
+            for x in stride(from: 0, to: n, by: 4) {
+                var m = SIMD2<Float>.zero
+                for dy in -r..<r {
+                    let row: Int = ((y + dy + n) % n) * n
+                    for dx in -r..<r {
+                        let col: Int = (x + dx + n) % n
+                        m += slope[row + col]
+                    }
+                }
+                m /= Float(4 * r * r)
+                broad += simd_length_squared(m)
+                fine += simd_length_squared(slope[y * n + x] - m)
+            }
+        }
+        let count = Float((n / 4) * (n / 4))
+        let broadRMS = sqrt(broad / count), fineRMS = sqrt(fine / count)
+        print("foil slopes RMS broad \(broadRMS) fine \(fineRMS)")
+        XCTAssertGreaterThan(broadRMS, 0.08, "facets tilted several degrees")
+        XCTAssertLessThan(broadRMS, 0.3)
+        XCTAssertLessThan(fineRMS, 0.8 * broadRMS, "the crinkle does not scramble the facets")
+    }
+
+    /// The blanket bundles over the corners and fittings are wrapped and taped, irregular and
+    /// angular-soft: flat-ish sides and a few folds, not radial lobes round a ball (gourds).
+    func testBundlesWrappedNotGourds() {
+        for seed in [UInt64(3), 17, 4242] {
+            let r = SIMD3<Float>(0.15, 0.12, 0.13)
+            let b = BlanketBundle(centre: .zero, radii: r, axis: SIMD3(0, 1, 0), seed: seed)
+            // Round the girth just above the belt: few bumps (the old pleats made 7-11 lobes).
+            let v = b.size.y * min(b.belt + 0.2, 0.8)
+            let n = 240
+            let radius = (0..<n).map { i -> Float in
+                let p = b.point(Float(i) / Float(n) * b.size.x, v)
+                return simd_length(SIMD2(p.x, p.z))
+            }
+            let mean = radius.reduce(0, +) / Float(n)
+            var peaks = 0
+            for i in 0..<n {
+                let window = (-6...6).map { radius[(i + $0 + n) % n] }
+                if radius[i] == window.max()! && radius[i] > window.min()! + 0.002 { peaks += 1 }
+            }
+            XCTAssertLessThanOrEqual(peaks, 6, "a few corners and folds, not a ring of pleats (seed \(seed))")
+            XCTAssertGreaterThan((radius.max()! - radius.min()!) / mean, 0.12, "not round (seed \(seed))")
+            // Flat-ish sides: over much of the surface the normal hardly turns across 3 cm.
+            let base = b.surface(out: 0)
+            var flat = 0, total = 0
+            for j in 2..<18 {
+                for i in 0..<40 {
+                    let u = Float(i) / 40 * b.size.x, vv = Float(j) / 20 * b.size.y
+                    let n0 = base(u, vv).1, n1 = base(u + 0.03, vv).1, n2 = base(u, vv + 0.03).1
+                    total += 1
+                    if simd_dot(n0, n1) > cos(0.1) && simd_dot(n0, n2) > cos(0.1) { flat += 1 }
+                }
+            }
+            // A ball of these radii scores ~0 (its normal turns ~0.2 rad over 3 cm).
+            XCTAssertGreaterThan(Float(flat) / Float(total), 0.08, "flat facets (seed \(seed))")
+        }
+        // Built: the blanket and its tapes.
+        var (_, k) = kit()
+        k.bundle(.black, centre: SIMD3(0, 3.2, 0), radii: SIMD3(0.15, 0.12, 0.13))
+        XCTAssertNotNil(k.batch.parts[k.m.black])
+        XCTAssertGreaterThan(k.batch.parts[k.m.cloth]?.indices.count ?? 0, 100, "taped")
+    }
+
+    /// The quilt: standoffs on a regular staggered lattice, the stitching (texture and valleys)
+    /// running between diagonal neighbours, the quilted sheet in the stitched material with its
+    /// uvs on the lattice.
+    func testQuiltStitchedOnTheLattice() throws {
+        let size = SIMD2<Float>(1.2, 0.78)
+        let q = Pillows(size: size, style: Blanket.Style.black, pinned: .all, seed: 9)
+        XCTAssertGreaterThan(q.rowCount, 1)
+        for p in q.standoffs {
+            let l = q.lattice(p.x, p.y)
+            XCTAssertEqual(l.y, l.y.rounded(), accuracy: 1e-3, "on a row")
+            let parity: Float = Int(l.y.rounded()) % 2 == 0 ? 0 : 0.5
+            XCTAssertEqual(l.x - parity, (l.x - parity).rounded(), accuracy: 1e-3, "staggered, no jitter")
+            XCTAssertLessThan(q.stitchDistance(p.x, p.y), 1e-3, "the stitching meets the standoffs")
+        }
+        // Between two diagonal neighbours the stitching pulls a valley: lower than the cushion
+        // centre between two row neighbours.
+        var valley: [Float] = [], crown: [Float] = []
+        for a in q.standoffs {
+            for b in q.standoffs where b.y > a.y && abs(b.x - a.x - q.pitch / 2) < 1e-3 && b.y - a.y < 0.3 {
+                let m = (a + b) / 2
+                XCTAssertLessThan(q.stitchDistance(m.x, m.y), 1e-3)
+                valley.append(q.height(m.x, m.y))
+            }
+            for b in q.standoffs where abs(b.y - a.y) < 1e-3 && abs(b.x - a.x - q.pitch) < 1e-3 {
+                crown.append(q.height((a.x + b.x) / 2, a.y + 0.0))
+            }
+        }
+        XCTAssertFalse(valley.isEmpty)
+        XCTAssertFalse(crown.isEmpty)
+        XCTAssertLessThan(valley.reduce(0, +) / Float(valley.count), 0.8 * crown.reduce(0, +) / Float(crown.count),
+                          "stitched valleys between the diamonds")
+
+        // The texture: a light button at every tie-down, light thread along the stitch lines,
+        // black film between.
+        let maps = LanderTextures.quiltMaps(size: 256)
+        guard case .pixels(let px) = maps.albedo.source else { throw XCTSkip("albedo not in memory") }
+        func albedo(_ s: Float, _ t: Float) -> Float {
+            let x = min(255, Int(s * 256)), y = min(255, Int(t * 256))
+            return ColorMath.srgbToLinear(Float(px[(y * 256 + x) * 4 + 1]) / 255)
+        }
+        for tie in [SIMD2<Float>(0, 0), SIMD2(0.5, 0), SIMD2(0.25, 0.5), SIMD2(0.75, 0.5)] {
+            let g = LanderTextures.quiltGeometry(tie.x + 0.004, tie.y + 0.004)
+            XCTAssertLessThan(g.tie, 0.003)
+            XCTAssertGreaterThan(albedo(tie.x + 0.006, tie.y + 0.006), 0.08, "a grey button at \(tie)")
+        }
+        var film: [Float] = [], onLine = 0, light = 0
+        for y in 0..<256 {
+            for x in 0..<256 {
+                let s = (Float(x) + 0.5) / 256, t = (Float(y) + 0.5) / 256
+                let g = LanderTextures.quiltGeometry(s, t)
+                if g.stitch > 0.012 && g.tie > 0.05 { film.append(albedo(s, t)) }
+                if g.stitch < 0.0005 && g.tie > 0.02 { onLine += 1; if albedo(s, t) > 0.06 { light += 1 } }
+            }
+        }
+        XCTAssertLessThan(film.reduce(0, +) / Float(film.count), 0.035, "black film")
+        XCTAssertGreaterThan(Float(light) / Float(max(onLine, 1)), 0.3, "thread along the stitch lines")
+
+        // A quilted sheet's uvs follow the lattice: the tile repeats every two pitches. (One
+        // sheet: the body's panels are cut into strips at their seams.)
+        var (_, k) = kit()
+        _ = k.sheet(.black, size: size, style: .black, base: { u, v in (SIMD3(u, v, 0), SIMD3(0, 0, 1)) })
+        let g = try XCTUnwrap(k.batch.parts[k.m.quilt])
+        let us = g.vertices.map(\.uv0.x)
+        let span = (us.max() ?? 0) - (us.min() ?? 0)
+        XCTAssertEqual(span, 1.2 / (2 * LanderTextures.quiltLattice.pitch), accuracy: 0.6, "one tile per two pitches")
+    }
+
+    /// The plaque's hemispheres are clean coastline engravings (thin lines, nothing filled in),
+    /// not mottled noise.
+    func testPlaqueHemispheresAreOutlines() {
+        let w = 512, h = 604
+        var mask = [Float](repeating: 0, count: w * h)
+        LanderTextures.addHemispheres(&mask, width: w, height: h)
+        for hemi in LanderTextures.hemispheres(width: w, height: h) {
+            var inside = 0, engraved = 0, grey = 0
+            for y in 0..<h {
+                for x in 0..<w where simd_distance(SIMD2(Float(x) + 0.5, Float(y) + 0.5), hemi.centre) < hemi.radius * 0.97 {
+                    inside += 1
+                    let m = mask[y * w + x]
+                    if m > 0.5 { engraved += 1 } else if m > 0.08 { grey += 1 }
+                }
+            }
+            let f = Float(engraved) / Float(inside)
+            XCTAssertGreaterThan(f, 0.01, "the coastlines are there")
+            XCTAssertLessThan(f, 0.12, "lines, not filled land")
+            XCTAssertLessThan(grey, engraved, "crisp lines: little half-tone")
+        }
+        // Inland Brazil (10° S, 55° W) on the western hemisphere: land, but not engraved.
+        let west = LanderTextures.hemispheres(width: w, height: h)[0]
+        let lat: Float = -10 * .pi / 180, dl = (-55 - west.longitude) * .pi / 180
+        let q = SIMD2(cos(lat) * sin(dl), -sin(lat))
+        let p = west.centre + q * west.radius
+        XCTAssertTrue(EarthTexture.isLand(latitude: -10, longitude: -55))
+        XCTAssertLessThan(mask[Int(p.y) * w + Int(p.x)], 0.05, "no fill inside the continents")
     }
 
     // MARK: Scene
@@ -324,8 +483,10 @@ final class LanderTests: XCTestCase {
         XCTAssertEqual(tris, r.triangles)
         XCTAssertGreaterThan(tris, 200_000)
         XCTAssertLessThanOrEqual(tris, 1_500_000)
-        // The quilted black blankets added ~39 k triangles to the 551 k stage; keep them under 60 k.
-        XCTAssertLessThanOrEqual(tris, 611_000, "blanket geometry within its budget")
+        // The quilted black blankets added ~39 k triangles to the 551 k stage, the taped bundles,
+        // the MESA's covers and the pad rings a few more; the stage stays under 750 k.
+        XCTAssertLessThanOrEqual(tris, 750_000, "blanket geometry within its budget")
+        print("lander.stage triangles: \(tris)")
         let draws = scene.instances.reduce(0) { $0 + scene.meshes[$1.mesh.index].submeshes.count }
         XCTAssertGreaterThanOrEqual(draws, 5)
         XCTAssertLessThanOrEqual(draws, 40)
