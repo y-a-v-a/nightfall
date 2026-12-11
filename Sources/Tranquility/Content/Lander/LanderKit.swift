@@ -111,7 +111,7 @@ struct LanderKit {
     /// Broad creases are capped at `filmCreaseWidth`: in shadow a panel mirrors the black sky
     /// above and the bright ground below, so a 20 cm fold tilted a few degrees showed as a
     /// 20 cm dark or light blotch; the film's tone should break up at the crinkle's scale.
-    static let filmRelief: Float = 0.15
+    static let filmRelief: Float = 0.07
     static let filmCreaseWidth: Float = 0.1
     /// Per-vertex brightness variation of a film sheet (± fraction): one film colour per sheet.
     static let filmVertexTint: Float = 0.015

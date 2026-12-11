@@ -5,7 +5,7 @@ import simd
 
 /// Materials of the descent stage (reference 4.6). Foils are rough-ish metals:
 /// the base colour is the reflectance of the aluminium seen through the film,
-/// roughness 0.17–0.29 from a texture, so the crinkled facets of the normal map throw
+/// roughness 0.05–0.11 from a texture, so the facets and crinkles of the normal map throw
 /// broken glints of the sun and mirror the grey ground and the black sky. Per-sheet
 /// colour variation rides on vertex colours (multiplied with the base colour), so each
 /// family stays one draw.
@@ -54,7 +54,7 @@ struct LanderMaterials {
         let foilORM = scene.add(foilMaps.orm)
         let foilAlbedo = scene.add(LanderTextures.foilAlbedo())
 
-        // The roughness is in the ORM texture (0.19-0.29 where the crinkle is resolved, wider in
+        // The roughness is in the ORM texture (0.05-0.11 where the crinkle is resolved, wider in
         // its distant mips: `LanderTextures.foilMaps`), so the material's is a scale.
         func foil(_ name: String, _ color: SIMD3<Float>, roughness: Float = 1) -> MaterialID {
             var m = Material(name: name, baseColor: color, metallic: 1, roughness: roughness)
