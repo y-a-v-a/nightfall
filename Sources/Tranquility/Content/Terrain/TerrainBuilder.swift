@@ -42,7 +42,7 @@ enum TerrainBuilder {
         for t in tree.leaves { perLevel[t.level] += 1 }
         contentLog("  tiles per level: " + perLevel.enumerated().filter { $0.1 > 0 }.map { "L\($0.0) (\(String(format: "%.3g", tree.cellSize($0.0))) m): \($0.1)" }.joined(separator: ", "))
         let generator = TerrainMeshGenerator(terrain: terrain, tree: tree, cellAt: { TerrainDetail.cell($0, layout: layout) })
-        let groups = timed("  ground mesh") { generator.buildMeshes() }
+        let groups = timed("  ground mesh") { generator.buildMeshes(treads: true) }
         for g in groups {
             var parts: [(MeshGeometry, MaterialID)] = []
             if !g.near.indices.isEmpty { parts.append((g.near, materials.near)) }
