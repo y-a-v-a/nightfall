@@ -237,6 +237,26 @@ final class TerrainTests: XCTestCase {
         XCTAssertGreaterThan(clump, 0.001)
     }
 
+    func testCraterMorphologyVariesWithinEachAge() {
+        for kind: Float in [0.02, 0.25, 0.8] {
+            let shapes = (0..<24).map { i in
+                let u = Float(i) / 23
+                return CraterPopulation.makeCrater(centre: .zero, diameter: 4, kind: kind,
+                                                  a: u, b: 1 - u, c: u, e: u).shape
+            }
+            XCTAssertGreaterThan(shapes.map(\.wallPower).max()! - shapes.map(\.wallPower).min()!, 0.7)
+            XCTAssertGreaterThan(shapes.map(\.depth).max()! - shapes.map(\.depth).min()!, 0.09)
+            XCTAssertGreaterThan(shapes.map(\.floor).max()! - shapes.map(\.floor).min()!, 0.1)
+            for shape in shapes {
+                XCTAssertEqual(shape.profile(shape.reach), 0)
+                XCTAssertEqual(shape.profile(0), -shape.depth, accuracy: 0.02)
+                XCTAssertLessThan(abs(shape.profile(shape.reach - 0.0001)), 0.001)
+            }
+        }
+        let small = terrain.mappedCraters.filter { $0.diameter < 9 && $0.freshness > 0.5 }
+        XCTAssertGreaterThan(small.map { $0.shape.wallPower }.max()! - small.map { $0.shape.wallPower }.min()!, 0.4)
+    }
+
     func testCoarseFragmentsKeepShoulders() {
         for index in 0..<RockScatter.shapeCount {
             let g = RockMeshes.geometry(RockMeshes.shape(index), subdivisions: 0, kind: .basalt, colorScale: 0.25)
