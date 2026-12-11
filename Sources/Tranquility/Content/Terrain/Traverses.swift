@@ -73,6 +73,22 @@ struct Strider {
         b.softening = sole == .modern ? 0 : softening(at: p)
         b.phase = rng.unit() * Bootprint.ribPitch
         b.random = rng.unit()
+        // Reuse the per-print seed: no changes to route sampling or subsequent steps.
+        let u = b.random
+        b.lengthScale = 0.92 + 0.16 * (0.5 + 0.5 * sin(u * 137))
+        b.heading += 0.12 * sin(u * 193)
+        b.depth = min(0.028, max(0.003, b.depth * (0.68 + 0.64 * (0.5 + 0.5 * sin(u * 113)))))
+        if u < 0.3 {
+            b.partial = u < 0.15 ? 0.95 : -0.95
+            b.tilt = u < 0.15 ? 0.45 : -0.45
+            b.scuff = max(b.scuff, 0.035 + 0.07 * (u / 0.3))
+        }
+        // Occasional short settling steps overlap a preceding sole rather than
+        // repeating a regular stride. Keep side and forward offsets small.
+        if u > 0.83, let previous = prints.last, simd_distance(previous.centre, p) < 0.65 {
+            b.centre = p * 0.65 + previous.centre * 0.35
+            if blocked(b.centre) { b.centre = p }
+        }
         prints.append(b)
     }
 

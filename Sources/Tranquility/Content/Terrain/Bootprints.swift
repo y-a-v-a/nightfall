@@ -43,6 +43,10 @@ struct Bootprint: Sendable {
     var pristine: Bool = false
     /// Abrasion by later traffic, independent of the depression depth.
     var treadWear: Float = 0
+    /// Apparent contact length varies with roll and slip, not the physical boot size.
+    var lengthScale: Float = 1
+    /// Positive: toe loaded, negative: heel loaded; zero is a full sole contact.
+    var partial: Float = 0
 
     /// Most walked soil has lost its small ribs to scuffing and subsequent traffic.
     /// A seeded minority of firmly loaded, little-blurred prints retain clear relief.
@@ -54,13 +58,13 @@ struct Bootprint: Sendable {
     /// Exactly the same local sole coordinates for both depression and tread.
     func soleCoordinates(_ p: SIMD2<Float>) -> SIMD2<Float> {
         var q = local(p)
-        q.x *= 1 + 0.035 * sin(random * 31)
+        q.x *= (1 + 0.035 * sin(random * 31)) / lengthScale
         q.y *= 1 + 0.055 * cos(random * 47)
         return q
     }
 
     /// Influence radius round the centre (print, crumbled rim, scuff).
-    var influence: Float { 0.17 + 0.14 + scuff }
+    var influence: Float { 0.17 * max(1, lengthScale) + 0.14 + scuff }
 
     @inline(__always)
     func local(_ p: SIMD2<Float>) -> SIMD2<Float> {
@@ -193,6 +197,16 @@ struct Bootprint: Sendable {
                 cut = min(cut, trough)
                 if across > 1 { raised += 0.1 * depth * (1 - (across - 1) / 0.6) * lengthwise }
             }
+        }
+        // A rolling foot can leave only its toe or heel. Fade the displaced lip and
+        // albedo mask too, so the missing contact never leaves a complete stamped outline.
+        if partial != 0 && !pristine {
+            let direction: Float = partial > 0 ? 1 : -1
+            let load = TMath.smoothstep(-0.09, 0.09, q.x * direction + 0.035)
+            let contact = TMath.lerp(1, load, abs(partial))
+            cut *= contact
+            raised *= contact
+            inside *= contact
         }
         // Coarse footprints: the print becomes a soft dent.
         let coarse = TMath.smoothstep(0.12, 0.35, footprint)
