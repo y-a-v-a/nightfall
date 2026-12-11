@@ -490,13 +490,13 @@ the same M2, `high` preset, 2560×1440, dynamic resolution on
 
 | Camera | Still, ms | Moving, ms | Render scale (still / moving) |
 |---|---|---|---|
-| `hero` | 19.0 | 22.4 | 0.49 / 0.44 |
-| `lander.ladder` | 25.0 | 25.7 | 0.57 / 0.44 |
-| `easep` | 24.3 | 24.9 | 0.67 / 0.59 |
-| `ground.bootprint` | 20.5 | 9.0 | 0.67 / 0.67 |
-| `overview` | 25.6 | 23.0 | 0.67 / 0.42 |
+| `hero` | 18.1 | 24.6 | 0.49 / 0.44 |
+| `lander.ladder` | 25.7 | 24.2 | 0.59 / 0.44 |
+| `easep` | 23.7 | 24.6 | 0.67 / 0.62 |
+| `ground.bootprint` | 20.1 | 8.8 | 0.67 / 0.67 |
+| `overview` | 25.2 | 22.1 | 0.67 / 0.42 |
 
-The average is 21.9 ms. The worst single frames while moving are 34 to 36 ms,
+The average is 21.7 ms. The worst single frames while moving are 33 to 37 ms,
 before dynamic resolution has settled. Almost all of the time is the
 ray-traced bounce light: at full resolution `DiffuseGI` takes about 120 ms of
 a 132 ms frame on `hero`, and drawing the ground takes 3 ms.
@@ -518,7 +518,7 @@ For comparison, `shulman` in the Stahl scene is 0.039 still and 0.376 panning.
 77 s walk round the site (2310 frames at 1920×1080) in 52 s. That is the real-time preset: it upscales from 0.4 to
 0.67 of the frame, and fine parts of the lander smear while the camera moves.
 Without `--preset high` the film is rendered with the film preset at full
-resolution, in 520 s (0.23 s a frame).
+resolution, in 508 s (0.22 s a frame).
 
 The engine changes made for the Moon (airless sky, the planet, regolith with
 its opposition peaks, `Shadows.rayHitBias`, the exposure-relative firefly
