@@ -104,26 +104,62 @@ enum LanderBody {
             if looseBottom > 0 { e += curlF(s, t) }
             return e
         }
-        kit.sheet(c, size: SIMD2(u.upperBound - u0, y.upperBound - y0), style: style, pinned: pins,
-                  base: f.base(u0: u0, y0: y0, out: out), extra: extra, tint: tint)
-        // Black blankets are made of strips taped together: a vertical seam or two, each a
-        // shade greyer with the dust caught on the tape's edge.
-        if c == .black && u.upperBound - u0 > 0.8 && y.upperBound - y0 > 0.3 {
-            let n = u.upperBound - u0 > 1.6 ? 2 : 1
-            for i in 1...n {
-                let s = u0 + (u.upperBound - u0) * Float(i) / Float(n + 1) + kit.rng.range(-0.08, 0.08)
-                tape(&kit, f, from: SIMD2(s, y0 + 0.02), to: SIMD2(s, y.upperBound - 0.02), width: 0.045, .black,
-                     out: out + 0.01, tint: SIMD3(repeating: kit.rng.range(1.5, 1.9)))
+        let wideBlack = c == .black && u.upperBound - u0 > 0.8 && y.upperBound - y0 > 0.3
+        guard wideBlack else {
+            kit.sheet(c, size: SIMD2(u.upperBound - u0, y.upperBound - y0), style: style, pinned: pins,
+                      base: f.base(u0: u0, y0: y0, out: out), extra: extra, tint: tint)
+            return
+        }
+        // Black blankets are made of strips. Quilted, each strip pillows on its own and overlaps the
+        // one before it by a few centimetres, a blanket's thickness further out, so every seam is a
+        // small step; most seams are taped over (a shade greyer, dust caught on the tape's edge).
+        let quilted = style.standoff > 0
+        let n = u.upperBound - u0 > 1.6 ? 2 : 1
+        var seams: [Float] = []
+        for i in 1...n { seams.append(u0 + (u.upperBound - u0) * Float(i) / Float(n + 1) + kit.rng.range(-0.08, 0.08)) }
+        let bounds = [u0] + seams + [u.upperBound]
+        let overlap: Float = quilted ? 0.035 : 0, step: Float = quilted ? 0.008 : 0
+        var strips: [ClosedRange<Float>] = []
+        if quilted {
+            for i in 0...n {
+                let a = i == 0 ? bounds[0] : bounds[i] - overlap
+                let b = bounds[i + 1]
+                strips.append(a...b)
+                // The outer ends wrap loosely round the stage's corners: unpinned, they stand out
+                // with the pillows and wave, so the panel's outline is not a ruled rectangle.
+                var stripPins = pins
+                if i == 0 { stripPins.remove(.u0) }
+                if i == n { stripPins.remove(.u1) }
+                // Odd strips lie on top of both neighbours: the steps face both ways along the stage.
+                kit.sheet(c, size: SIMD2(b - a, y.upperBound - y0), style: style, pinned: stripPins,
+                          base: f.base(u0: a, y0: y0, out: out + (i % 2 == 0 ? 0 : step)),
+                          extra: { s, t in extra(a - u0 + s, t) }, tint: tint)
             }
-            // The panel is buttoned to the structure along its pinned top and bottom edges: a
-            // row of small stud fasteners with washers every ~14 cm.
-            for (edge, yy) in [(Blanket.Edges.v0, y0 + 0.02), (Blanket.Edges.v1, y.upperBound - 0.02)] where pins.contains(edge) {
-                let count = max(2, Int(((u.upperBound - u0) / 0.14).rounded()))
+        } else {
+            strips = [u]
+            kit.sheet(c, size: SIMD2(u.upperBound - u0, y.upperBound - y0), style: style, pinned: pins,
+                      base: f.base(u0: u0, y0: y0, out: out), extra: extra, tint: tint)
+        }
+        for s in seams where !quilted || kit.rng.chance(0.7) {
+            tape(&kit, f, from: SIMD2(s - overlap / 2, y0 + 0.02), to: SIMD2(s - overlap / 2, y.upperBound - 0.02), width: 0.045, .black,
+                 out: out + step + 0.01, tint: SIMD3(repeating: kit.rng.range(1.5, 1.9)))
+        }
+        // The panel is buttoned to the structure along its pinned top and bottom edges: a row of
+        // small stud fasteners with washers every ~14 cm along each strip (where the quilt's
+        // scallops come down).
+        for (edge, yy) in [(Blanket.Edges.v0, y0 + 0.02), (Blanket.Edges.v1, y.upperBound - 0.02)] where pins.contains(edge) {
+            for (k, r) in strips.enumerated() {
+                let length = r.upperBound - r.lowerBound
+                let count = max(2, Int((length / style.studs).rounded()))
+                let lift = out + (k % 2 == 0 ? 0 : step)
                 for i in 0...count {
-                    let s = u0 + 0.05 + (u.upperBound - u0 - 0.1) * Float(i) / Float(count) + kit.rng.range(-0.01, 0.01)
-                    let a = f.point(s, yy, out: out), b = f.point(s, yy, out: out + 0.022)
+                    let s = r.lowerBound + 0.05 + (length - 0.1) * Float(i) / Float(count) + kit.rng.range(-0.005, 0.005)
+                    // The top row sits just under the drape over the deck edge: low studs without
+                    // washers, which poked through the quilted drape as a dotted line.
+                    let top = edge == .v1
+                    let a = f.point(s, yy, out: lift), b = f.point(s, yy, out: lift + (top ? 0.008 : 0.022))
                     kit.rod(a, b, radius: 0.0085, kit.m.darkMetal, sides: 6)
-                    kit.rod(b, b + f.n * 0.004, radius: 0.0035, kit.m.aluminium, sides: 5)
+                    if !top { kit.rod(b, b + f.n * 0.004, radius: 0.0035, kit.m.aluminium, sides: 5) }
                 }
             }
         }
@@ -179,7 +215,7 @@ enum LanderBody {
             // S-band antenna behind a sheet of aluminised Kapton.
             panel(&kit, f, .amber, u: -oh...(w * 0.5), y: lo...(blackSplit + 0.02), style: .foil, looseBottom: 0.05)
             panel(&kit, f, .amber, u: (w * 0.5)...(w + oh), y: lo...(blackSplit + 0.02), style: .foil, looseBottom: 0.05)
-            panel(&kit, f, .black, u: -oh...(w + oh), y: blackSplit...hi, style: .taut, out: 0.006)
+            panel(&kit, f, .black, u: -oh...(w + oh), y: blackSplit...hi, style: .black, out: 0.006)
             tape(&kit, f, from: SIMD2(0.05, blackSplit + 0.01), to: SIMD2(w - 0.05, blackSplit + 0.01), width: 0.04, .gold, out: 0.02)
             LanderEquipment.sBandCover(&kit, f)
             LanderEquipment.placard(&kit, f)

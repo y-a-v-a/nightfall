@@ -105,6 +105,123 @@ struct CrinkleField {
     }
 }
 
+/// The pillows of a quilted blanket (`Blanket.Style.standoff`). The blanket is held to the
+/// structure at a staggered lattice of standoffs (rows 0.85 × `standoff` apart, 0.75 × along
+/// them) and along its pinned borders, and the loft of its 25 layers pushes it out between them:
+/// each standoff pulls a dimple (a Gaussian half a pitch long along its row, 0.3 row spacings
+/// across) into a sheet that would otherwise stand `billow` out, so the sheet domes between the
+/// rows with saddles between neighbouring dimples, and comes down to the structure over the last
+/// ~9 cm before a stud row and ~14 cm before a seam. Long along the rows, the pillows tilt up and
+/// down more than sideways: at night the work lamp rakes the panels from the side, where
+/// sideways tilt lights up as blotches. (A membrane solve gave flat plateaus with pin-point
+/// funnels; a thick blanket bends more like a plate.) The loft varies slowly, so no two cells
+/// stand out alike; the stud rows add a small scallop along the pinned borders. Coordinates are
+/// sheet metres (u along the rows).
+struct Pillows {
+    let size: SIMD2<Float>
+    private(set) var standoffs: [SIMD2<Float>] = []
+    let pinned: Blanket.Edges
+    let amplitude: Float
+    /// A standoff's dimple radius along u and v (m): long along its row.
+    let dimple: SIMD2<Float>
+    let studs: Float, scallop: Float
+    let seed: UInt32
+    /// Standoffs bucketed on a grid for the lookup.
+    private var cellSize: Float
+    private var grid: [SIMD2<Int32>: [SIMD2<Float>]] = [:]
+
+    init(size: SIMD2<Float>, style: Blanket.Style, pinned: Blanket.Edges, seed: UInt64) {
+        self.size = size
+        self.pinned = pinned
+        studs = style.studs
+        scallop = style.scallop
+        var rng = ContentRNG(seed: seed)
+        self.seed = UInt32(truncatingIfNeeded: rng.next())
+
+        // Standoff rows across v: evenly between two pinned borders, stepping in from the pinned
+        // one when the other hangs loose, centred when both do.
+        let s = style.standoff, step = s * 0.85
+        var rows: [Float] = []
+        let p0 = pinned.contains(.v0), p1 = pinned.contains(.v1)
+        if p0 && p1 {
+            let n = max(0, Int((size.y / step).rounded()) - 1)
+            rows = (0..<n).map { size.y * Float($0 + 1) / Float(n + 1) }
+        } else if p0 || p1 {
+            var t = step * 0.6
+            while t <= size.y - 0.07 { rows.append(p0 ? t : size.y - t); t += step }
+        } else if size.y > 0.2 {
+            let n = max(1, Int((size.y / step).rounded()))
+            rows = (0..<n).map { size.y * (Float($0) + 0.5) / Float(n) }
+        }
+        let cols = max(1, Int((size.x / (s * 0.75)).rounded()))
+        let pitch = size.x / Float(cols)
+        let phase = rng.range(-0.15, 0.15) * pitch
+        for (r, v) in rows.enumerated() {
+            let shift: Float = r % 2 == 1 ? 0.5 : 0
+            for k in -1...cols {
+                var p = SIMD2((Float(k) + 0.5 + shift) * pitch + phase, v)
+                p += SIMD2(rng.range(-0.12, 0.12) * pitch, rng.range(-0.1, 0.1) * step)
+                guard p.x > 0.07, p.x < size.x - 0.07, p.y > 0.05, p.y < size.y - 0.05 else { continue }
+                standoffs.append(p)
+            }
+        }
+        dimple = SIMD2(0.5 * pitch, 0.3 * step)
+        cellSize = 3 * max(dimple.x, dimple.y)
+        for p in standoffs {
+            let key = SIMD2<Int32>(Int32(floor(p.x / cellSize)), Int32(floor(p.y / cellSize)))
+            grid[key, default: []].append(p)
+        }
+        // A sheet too narrow to pillow that far stands out less.
+        let span = min(size.x, size.y) * ((p0 && p1) || (!p0 && !p1) ? 1 : 2)
+        amplitude = style.billow * min(1, pow(span / 0.35, 1.5))
+    }
+
+    /// How far a pinned border has let the sheet rise at (u, v), 0…1 (1 with none pinned).
+    func borderRise(_ u: Float, _ v: Float) -> Float {
+        // The stud rows (v borders) let it rise over ~9 cm; the seams (u borders) over ~14 cm, as
+        // a steep ramp there tilts sideways, towards a lamp raking the panel, and lit up as a line.
+        var k: Float = 1
+        if pinned.contains(.u0) { k = min(k, CrinkleField.smooth(u / 0.14)) }
+        if pinned.contains(.u1) { k = min(k, CrinkleField.smooth((size.x - u) / 0.14)) }
+        if pinned.contains(.v0) { k = min(k, CrinkleField.smooth(v / 0.09)) }
+        if pinned.contains(.v1) { k = min(k, CrinkleField.smooth((size.y - v) / 0.09)) }
+        return k
+    }
+
+    /// Pillow height at (u, v): the loft less the standoffs' dimples, brought down at the pinned
+    /// borders, plus the scallops between the studs (zero at each stud, `scallop` midway).
+    func height(_ u: Float, _ v: Float) -> Float {
+        let p = SIMD2(u, v)
+        let key = SIMD2<Int32>(Int32(floor(u / cellSize)), Int32(floor(v / cellSize)))
+        var pull: Float = 0
+        for dx in Int32(-1)...1 {
+            for dy in Int32(-1)...1 {
+                guard let list = grid[SIMD2(key.x + dx, key.y + dy)] else { continue }
+                for q in list {
+                    let d = (p - q) / dimple
+                    let r2 = simd_length_squared(d)
+                    if r2 < 9 { pull += exp(-r2) }
+                }
+            }
+        }
+        let loft = 0.75 + 0.35 * Noise.fbm(u / 0.3, v / 0.3, octaves: 2, seed: seed)
+        var h = amplitude * max(0.25, loft) * max(0, 1 - pull) * borderRise(u, v)
+        guard scallop > 0 else { return h }
+        func wave(_ t: Float, _ length: Float) -> Float {
+            let n = max(2, Int((length / studs).rounded()))
+            let pitch = (length - 0.1) / Float(n)
+            let x = (t - 0.05) / pitch
+            guard x > 0, x < Float(n) else { return 0.5 }
+            return pow(abs(sin(.pi * x)), 0.7)
+        }
+        for (on, d, t, length) in [(pinned.contains(.v0), v, u, size.x), (pinned.contains(.v1), size.y - v, u, size.x),
+                                   (pinned.contains(.u0), u, v, size.y), (pinned.contains(.u1), size.x - u, v, size.y)] where on && d < 0.1 {
+            h += scallop * wave(t, length) * exp(-d / 0.03) * min(1, d / 0.006)
+        }
+        return h
+    }
+}
+
 /// Builds crinkled blanket geometry: sheets over a parametric base surface,
 /// displaced along its normal by creases, billows and lifted edges, and
 /// flat-shaded so every facet catches the sun on its own.
@@ -139,6 +256,22 @@ enum Blanket {
         /// blanket bends in soft folds (its normal map carries the wrinkles), where flat facets
         /// showed as triangular wedges in the highlights. Per-vertex tint variation then.
         var smooth = false
+        /// Quilting (> 0): the blanket is held off the structure by standoffs on a staggered lattice
+        /// this far apart (m) and by stud rows along its pinned borders, and the insulation's loft
+        /// pushes it out between them (`Pillows`): cells domed up to ~0.8 × `billow`, dimpled at
+        /// every standoff, saddles between neighbouring ones. 0: one sine pillow between the borders.
+        var standoff: Float = 0
+        /// Stud spacing along a pinned border (m) and how far the edge lifts between two studs.
+        var studs: Float = 0.14
+        var scallop: Float = 0.005
+        /// A free (unpinned) border's hem: its outline wanders by up to this much (m) and it waves
+        /// in and out by about as much.
+        var hem: Float = 0
+        /// Quilted, smooth sheets: the film is this much darker (log) down in a standoff's dimple
+        /// and along the seams and stud rows than on a pillow's crown, a light-independent shade
+        /// so the pillows still read under a sun square on, where their tilt hardly changes the
+        /// shading (and is gentle under a raking lamp, where it does).
+        var pillowShade: Float = 0
 
         /// Hand-crinkled Kapton: facets from a few centimetres to a quarter metre between sharp
         /// creases (many small folds, a few long ones), so a panel shows broad mirror patches
@@ -148,10 +281,12 @@ enum Blanket {
         /// Big glossy facets (the forward face, pad tops).
         static let glossy = Style(density: 26, width: 0.04...0.32, length: 0.12...0.9, slope: 0.3...0.75, billow: 0.04,
                                   lumps: 0.01, cell: 0.022, facetTint: 0.05, sizeSkew: 1.4)
-        /// Thick black blanket: pillowed between its tapes, buckled in broad soft folds where it
-        /// was pressed round the structure (the normal map carries the smaller wrinkles).
-        static let black = Style(density: 22, width: 0.1...0.32, length: 0.3...0.9, slope: 0.03...0.08, billow: 0.04,
-                                 lumps: 0.012, lumpScale: 0.45, cell: 0.04, facetTint: 0.03, smooth: true)
+        /// Thick black blanket: quilted, pillowing 2-5 cm between standoffs ~30 cm apart and its
+        /// stud rows, buckled in broad soft folds where it was pressed round the structure (the
+        /// normal map carries the smaller wrinkles), its loose hems wavy.
+        static let black = Style(density: 16, width: 0.1...0.3, length: 0.3...0.9, slope: 0.03...0.07, billow: 0.045,
+                                 lumps: 0.006, lumpScale: 0.3, cell: 0.024, facetTint: 0.03, smooth: true,
+                                 standoff: 0.3, hem: 0.012, pillowShade: 0.85)
         /// Tight wraps on struts and rods: creases mostly along the tube, segments bulging.
         static let wrap = Style(density: 60, width: 0.02...0.07, length: 0.08...0.3, slope: 0.08...0.25, billow: 0.008,
                                 lumps: 0.002, lumpScale: 0.2, pin: 0.03, borderLift: 0.002, cell: 0.016,
@@ -192,8 +327,47 @@ enum Blanket {
         let nu = max(1, Int((size.x / style.cell).rounded(.up)))
         let nv = max(1, Int((size.y / style.cell).rounded(.up)))
         let du = size.x / Float(nu), dv = size.y / Float(nv)
+        let quilt = style.standoff > 0 && style.billow > 0 && !wrapU
+            ? Pillows(size: size, style: style, pinned: pinned, seed: UInt64(lumpSeed) &* 0x9E37_79B9_7F4A_7C15 &+ 0x51) : nil
+        let hemSeed = lumpSeed &* 2_654_435_761 &+ 17
+
+        /// How far a free border's hem pulls in at u (0…1 of `style.hem`): its outline wanders.
+        func hemCut(_ u: Float, _ edge: Int) -> Float {
+            min(max(0.5 + 0.5 * Noise.fbm(u / 0.22, Float(edge) * 7.3, octaves: 2, seed: hemSeed), 0), 1)
+        }
 
         func displacement(_ u: Float, _ v: Float) -> Float {
+            if let q = quilt { return quiltDisplacement(u, v, q) }
+            return sineDisplacement(u, v)
+        }
+
+        /// The quilted blanket: the solved pillows and the stud scallops, then the folds and lumps
+        /// (faded out at the pinned borders as before), and the loose hems waving in and out.
+        func quiltDisplacement(_ u: Float, _ v: Float, _ q: Pillows) -> Float {
+            var dist: Float = .greatestFiniteMagnitude
+            if pinned.contains(.u0) { dist = min(dist, u) }
+            if pinned.contains(.u1) { dist = min(dist, size.x - u) }
+            if pinned.contains(.v0) { dist = min(dist, v) }
+            if pinned.contains(.v1) { dist = min(dist, size.y - v) }
+            let k = dist == .greatestFiniteMagnitude ? 1 : CrinkleField.smooth(dist / style.pin)
+            let lump = style.lumps * Noise.fbm(u / style.lumpScale, v / style.lumpScale, octaves: 3, seed: lumpSeed)
+            let crease = field.height(SIMD2(u, v))
+            var d = style.borderLift + q.height(u, v) + k * (lump + crease)
+            // Loose hems: a slow wave in and out over the last ~8 cm.
+            if style.hem > 0 {
+                for (free, t, e) in [(!pinned.contains(.v0), v, 0), (!pinned.contains(.v1), size.y - v, 1),
+                                     (!pinned.contains(.u0), u, 2), (!pinned.contains(.u1), size.x - u, 3)] where free && t < 0.08 {
+                    let along = e < 2 ? u : v
+                    let w = min(max(Noise.fbm(along / 0.18, Float(e) * 3.1 + 11, octaves: 2, seed: hemSeed &+ 1), -1), 1)
+                    d += style.hem * w * (1 - CrinkleField.smooth(t / 0.08))
+                }
+            }
+            d = max(d, style.borderLift * 0.5)
+            if let e = extra { d += e(u, v) }
+            return d
+        }
+
+        func sineDisplacement(_ u: Float, _ v: Float) -> Float {
             // Pinning: distance to the nearest pinned border.
             var dist: Float = .greatestFiniteMagnitude
             if pinned.contains(.u0) && !wrapU { dist = min(dist, u) }
@@ -226,6 +400,7 @@ enum Blanket {
         var grid = [SIMD3<Float>](repeating: .zero, count: (nu + 1) * (nv + 1))
         var uvs = [SIMD2<Float>](repeating: .zero, count: (nu + 1) * (nv + 1))
         var normals = [SIMD3<Float>](repeating: .zero, count: (nu + 1) * (nv + 1))
+        var shade = [Float](repeating: 1, count: quilt != nil && style.pillowShade > 0 ? (nu + 1) * (nv + 1) : 0)
         for j in 0...nv {
             for i in 0...nu {
                 var u = Float(i) * du, v = Float(j) * dv
@@ -235,17 +410,26 @@ enum Blanket {
                 let ii = wrapU ? i % nu : i
                 if !edgeU && !seamU { u += (Hash.unit(ii, j, 1, seed: UInt64(lumpSeed)) - 0.5) * du * 0.35 }
                 if !edgeV { v += (Hash.unit(ii, j, 2, seed: UInt64(lumpSeed)) - 0.5) * dv * 0.35 }
+                // A loose hem's outline wanders (the rows near it follow, fading in).
+                if style.hem > 0 && !wrapU {
+                    let s = v / size.y
+                    if !pinned.contains(.v1) { v -= style.hem * hemCut(u, 1) * pow(s, 6) }
+                    if !pinned.contains(.v0) { v += style.hem * hemCut(u, 0) * pow(1 - s, 6) }
+                }
                 let (p, n) = base(u, v)
                 let idx = j * (nu + 1) + i
                 grid[idx] = p + n * displacement(u, v)
                 uvs[idx] = (SIMD2(u, v) + uvOffset) * style.uvScale
                 normals[idx] = n
+                if !shade.isEmpty, let q = quilt, q.amplitude > 0 {
+                    shade[idx] = exp(-style.pillowShade * (1 - min(max(q.height(u, v) / (0.8 * q.amplitude), 0), 1)))
+                }
             }
         }
 
         if style.smooth {
             return smoothMesh(grid: grid, uvs: uvs, normals: normals, nu: nu, nv: nv, wrapU: wrapU, style: style, tint: tint,
-                              seed: UInt64(lumpSeed), tintAt: tintAt)
+                              seed: UInt64(lumpSeed), tintAt: tintAt, shade: shade)
         }
 
         var g = MeshGeometry()
@@ -299,7 +483,7 @@ enum Blanket {
     /// surface) and tangents from the uv gradient; a tube's seam columns share their normals.
     private static func smoothMesh(grid: [SIMD3<Float>], uvs: [SIMD2<Float>], normals: [SIMD3<Float>], nu: Int, nv: Int,
                                    wrapU: Bool, style: Style, tint: SIMD3<Float>, seed: UInt64,
-                                   tintAt: ((SIMD3<Float>) -> SIMD3<Float>)?) -> MeshGeometry {
+                                   tintAt: ((SIMD3<Float>) -> SIMD3<Float>)?, shade: [Float] = []) -> MeshGeometry {
         let count = grid.count
         var vn = [SIMD3<Float>](repeating: .zero, count: count)
         var vt = [SIMD3<Float>](repeating: .zero, count: count)
@@ -352,6 +536,7 @@ enum Blanket {
             let jj = i / (nu + 1), ii = wrapU ? (i % (nu + 1)) % nu : i % (nu + 1)
             let k = 1 + (Hash.unit(ii, jj, 4, seed: seed &+ 7) - 0.5) * 2 * style.facetTint
             var c = tint * k
+            if !shade.isEmpty { c *= shade[i] }
             if let f = tintAt { c *= f(grid[i]) }
             let col = ColorMath.packRGBA8(SIMD4(simd_clamp(c, SIMD3(repeating: 0), SIMD3(repeating: 1)), 1))
             g.vertices.append(Vertex(position: grid[i], normal: n, tangent: SIMD4(t, w), uv0: uvs[i], color: col))

@@ -154,6 +154,65 @@ final class LanderTests: XCTestCase {
         XCTAssertGreaterThan(Float(across), 0.6 * Float(LanderTextures.blackFolds.folds.count), "mostly across the panel")
     }
 
+    /// The quilting of the black blanket: standoffs 15-40 cm apart, the sheet held at each and
+    /// along its pinned borders, pillowing 2-5 cm between them, long along the rows.
+    func testBlackBlanketPillows() {
+        let size = SIMD2<Float>(0.6, 0.78)
+        let q = Pillows(size: size, style: Blanket.Style.black, pinned: .all, seed: 3)
+        XCTAssertGreaterThanOrEqual(q.standoffs.count, 4)
+        for (i, a) in q.standoffs.enumerated() {
+            let nearest = q.standoffs.enumerated().filter { $0.offset != i }.map { simd_distance($0.element, a) }.min() ?? 1
+            XCTAssertGreaterThan(nearest, 0.12)
+            XCTAssertLessThan(nearest, 0.4, "standoffs 15-40 cm apart")
+            XCTAssertLessThan(q.height(a.x, a.y), 0.006, "held down at a standoff")
+        }
+        var hs: [Float] = []
+        var tiltU: Float = 0, tiltV: Float = 0
+        let e: Float = 0.01
+        for j in 1..<39 {
+            for i in 1..<30 {
+                let u = Float(i) * 0.02, v = Float(j) * 0.02
+                hs.append(q.height(u, v))
+                tiltU += abs(q.height(u + e, v) - q.height(u - e, v))
+                tiltV += abs(q.height(u, v + e) - q.height(u, v - e))
+            }
+        }
+        hs.sort()
+        let p95 = hs[hs.count * 95 / 100], p10 = hs[hs.count / 10]
+        XCTAssertGreaterThan(p95, 0.02, "pillows of a few centimetres")
+        XCTAssertLessThan(p95, 0.05)
+        XCTAssertGreaterThan(p95 - p10, 0.015, "relief, not a lifted flat sheet")
+        XCTAssertGreaterThan(tiltV, 1.2 * tiltU, "long along the rows: tilting up and down more than sideways")
+        for u in stride(from: Float(0), through: size.x, by: 0.05) {
+            XCTAssertLessThan(q.height(u, 0), 0.001, "pinned at the stud rows")
+            XCTAssertLessThan(q.height(u, size.y), 0.001)
+        }
+    }
+
+    /// A quilted black panel on a face: pillowing off the face, its outer ends loose and wavy (the
+    /// outline is not a ruled rectangle), the mesh within its budget.
+    func testBlackPanelGeometry() {
+        let scene = Scene()
+        let ground = LanderGround(toWorld: Site.landerToWorld, heightAt: { LunarTerrain.shared.height(x: $0, z: $1) })
+        var kit = LanderKit(materials: LanderMaterials(scene: scene), rng: ContentRNG(seed: 5), ground: ground)
+        let f = FaceFrame(LanderLayout.Face.quadIII.rawValue)
+        let u = Float(-0.03)...(f.width + 0.03), y = LanderBody.blackSplit...LanderBody.sideTop
+        LanderBody.panel(&kit, f, .black, u: u, y: y, style: .black, out: 0.006)
+        let g = [kit.m.black, kit.m.dusty].compactMap { kit.batch.parts[$0] }
+        let verts = g.flatMap(\.vertices).map(\.position)
+        let tris = g.reduce(0) { $0 + $1.indices.count / 3 }
+        let area = (u.upperBound - u.lowerBound) * (y.upperBound - y.lowerBound)
+        XCTAssertLessThan(Float(tris) / area, 5000, "triangles per square metre")
+        XCTAssertGreaterThan(Float(tris) / area, 2000, "fine enough for 15 cm dimples")
+        let off = verts.map { simd_dot($0 - f.a, f.n) }
+        XCTAssertGreaterThan(off.max() ?? 0, 0.03, "pillows stand off the face")
+        XCTAssertLessThan(off.max() ?? 1, 0.09)
+        // The outer ends: their offsets vary along the edge (loose, waving), by a centimetre or more.
+        let end = zip(verts, off).filter { simd_dot($0.0 - f.a, f.eu) < u.lowerBound + 0.005 }.map(\.1)
+        XCTAssertGreaterThan(end.count, 10)
+        XCTAssertGreaterThan((end.max() ?? 0) - (end.min() ?? 0), 0.01, "the outline is not a ruled line")
+    }
+
     // MARK: Scene
 
     func testValidatesAndBudgets() throws {
@@ -165,6 +224,8 @@ final class LanderTests: XCTestCase {
         XCTAssertEqual(tris, r.triangles)
         XCTAssertGreaterThan(tris, 200_000)
         XCTAssertLessThanOrEqual(tris, 1_500_000)
+        // The quilted black blankets added ~39 k triangles to the 551 k stage; keep them under 60 k.
+        XCTAssertLessThanOrEqual(tris, 611_000, "blanket geometry within its budget")
         let draws = scene.instances.reduce(0) { $0 + scene.meshes[$1.mesh.index].submeshes.count }
         XCTAssertGreaterThanOrEqual(draws, 5)
         XCTAssertLessThanOrEqual(draws, 40)

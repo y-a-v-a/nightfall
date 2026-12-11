@@ -343,7 +343,8 @@ enum LanderEquipment {
     /// "UNITED STATES" placard on the black upper panel of quad I.
     static func placard(_ kit: inout LanderKit, _ f: FaceFrame) {
         let size = SIMD2<Float>(0.5, 0.25)
-        let c = f.point(f.width / 2, 2.73, out: 0.022)
+        // On its mounting studs, clear of the quilted blanket's pillows.
+        let c = f.point(f.width / 2, 2.73, out: 0.055)
         let up = SIMD3<Float>(0, 1, 0)
         label(&kit, centre: c, right: f.eu, up: up, size: size, region: LanderTextures.Atlas.placard)
     }
