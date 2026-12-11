@@ -323,6 +323,50 @@ enum IG {
         return out
     }
 
+    /// A surface over a grid of `nu` × `nv` cells: `point(u, v)` with u, v in [0, 1]. Cells for which
+    /// `keep(iu, iv)` is false are left out (a hole). Each quad is wound so its face points along
+    /// `outward` at its first corner; normals are smooth (welded); uvs are (u, v) × `uvScale`.
+    static func gridSurface(nu: Int, nv: Int, uvScale: SIMD2<Float>, keep: (Int, Int) -> Bool = { _, _ in true },
+                            outward: (SIMD3<Float>) -> SIMD3<Float>, _ point: (Float, Float) -> SIMD3<Float>) -> MeshGeometry {
+        var g = MeshGeometry()
+        for iv in 0...nv {
+            for iu in 0...nu {
+                let u = Float(iu) / Float(nu), v = Float(iv) / Float(nv)
+                g.vertices.append(Vertex(position: point(u, v), normal: SIMD3(0, 1, 0), uv0: SIMD2(u, v) * uvScale))
+            }
+        }
+        let row = UInt32(nu + 1)
+        for iv in 0..<nv {
+            for iu in 0..<nu where keep(iu, iv) {
+                let a = UInt32(iv) * row + UInt32(iu), b = a + 1, c = a + row, d = c + 1
+                let pa = g.vertices[Int(a)].position, pb = g.vertices[Int(b)].position, pd = g.vertices[Int(d)].position
+                let fn = simd_cross(pb - pa, pd - pa)
+                if simd_dot(fn, outward(pa)) >= 0 { g.indices += [a, b, d, a, d, c] } else { g.indices += [a, d, b, a, c, d] }
+            }
+        }
+        recomputeNormals(&g)
+        return g
+    }
+
+    /// Soft goods settle into their contact: every vertex less than `band` above the ground
+    /// (world space) is pressed down towards it, so a curved underside meets the soil in a
+    /// flattened patch instead of a line. Vertices already below the surface stay.
+    static func slumpOnGround(_ b: MeshBatch, band: Float, _ terrain: LunarTerrain) -> MeshBatch {
+        var out = MeshBatch()
+        for k in b.order {
+            var g = b.parts[k]!
+            for i in g.vertices.indices {
+                let p = g.vertices[i].position
+                let c = p.y - terrain.height(x: p.x, z: p.z)
+                guard c > 0 && c < band else { continue }
+                let t = c / band
+                g.vertices[i].position.y -= c * (1 - t) * (1 - t)   // c → c·t(2 − t): flat at the soil, unchanged at `band`
+            }
+            out.add(g, k)
+        }
+        return out
+    }
+
     // MARK: Crumpled foil
 
     /// A crumpled sheet roughly `size` across in local XZ, relief in +Y (y ≥ 0), with torn
