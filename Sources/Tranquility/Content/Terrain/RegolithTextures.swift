@@ -91,16 +91,23 @@ enum RegolithTextures {
                      crest: fresh ? 0.4 : 1.5, reach: fresh ? 1.8 : 1.5, bright: fresh ? 0.03 : 0)
         }
         // Clods: 2-8 mm lumps of caked soil, about one per cm² … sparser for the big ones.
-        let clods = Int(area * 6500)
+        let clods = Int(area * 4300)
         for _ in 0..<clods {
             let d = 0.002 / pow(1 - 0.93 * rng.unit(), 0.45)
             let r = d / 2 / texel
-            f.bump(rng.unit() * Float(n), rng.unit() * Float(n), r, height: r * (0.25 + 0.35 * rng.unit()), tone: (rng.unit() - 0.4) * 0.15)
+            f.bump(rng.unit() * Float(n), rng.unit() * Float(n), r, height: r * (0.18 + 0.24 * rng.unit()), tone: (rng.unit() - 0.4) * 0.055)
         }
         // Grains of 1-2 mm: many small sharp bumps, lighter or darker than the powder.
-        for _ in 0..<Int(area * 40000) {
+        for _ in 0..<Int(area * 11000) {
             let r = (0.5 + 0.7 * rng.unit()) * 0.001 / texel
-            f.bump(rng.unit() * Float(n), rng.unit() * Float(n), r, height: r * (0.3 + 0.4 * rng.unit()), tone: (rng.unit() - 0.5) * 0.3)
+            f.bump(rng.unit() * Float(n), rng.unit() * Float(n), r, height: r * (0.12 + 0.22 * rng.unit()), tone: (rng.unit() - 0.5) * 0.055)
+        }
+        // A sparse population of small pebbles, distinct from the soft powder
+        // and clods. Keep albedo quiet: most contrast comes from relief in the sun.
+        for _ in 0..<Int(area * 150) {
+            let r = (0.0015 + 0.0035 * pow(rng.unit(), 2)) / texel
+            f.bump(rng.unit() * Float(n), rng.unit() * Float(n), r,
+                   height: r * (0.35 + 0.3 * rng.unit()), tone: -0.035 * rng.unit())
         }
         // Powder grain at 1-3 texels and a soft lumpy undulation (no crust polygons: the
         // reference frames show none at this scale, only clods and the odd pit).
@@ -115,8 +122,8 @@ enum RegolithTextures {
                         let grain = Noise.tileable(u * 700, v * 700, period: 700, seed: seed &+ 9) - 0.5
                         let i = y * n + x
                         let white = Float(TMath.hash(UInt32(i) &* 2_654_435_761 ^ seed) >> 8) / 16_777_216 - 0.5
-                        hp[i] += undul * 8 + lumps * 1.6 + grain * 0.5 + white * 0.25
-                        tp[i] += grain * 0.25 + white * 0.12 + (Noise.tileable(u * 300, v * 300, period: 300, seed: seed &+ 11) - 0.5) * 0.18
+                        hp[i] += undul * 8 + lumps * 1.25 + grain * 0.14 + white * 0.025
+                        tp[i] += grain * 0.035 + white * 0.008 + (Noise.tileable(u * 300, v * 300, period: 300, seed: seed &+ 11) - 0.5) * 0.035
                     }
                 }
             }
