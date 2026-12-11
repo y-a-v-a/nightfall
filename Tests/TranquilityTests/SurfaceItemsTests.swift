@@ -391,6 +391,75 @@ final class SurfaceItemsTests: XCTestCase {
         if nLying > 10 { XCTAssertLessThan(lying / nLying, 0.95 * hanging / nHanging, "lying stretches dustier") }
     }
 
+    // MARK: Soft goods and small things on the soil
+
+    /// The overshoes are bedded in the soil and meet it over a patch, not along a line (one lying on
+    /// its side read as hovering).
+    func testOvershoesLieInTheSoilWithAContactPatch() throws {
+        for name in ["overshoe.1a", "overshoe.1b", "overshoe.2a", "overshoe.2b"] {
+            let p = try piece(name)
+            let c = IG.clearance(p.batch, terrain)
+            XCTAssertLessThan(c.min, -0.008, "\(name) is not bedded in the soil")
+            let near = vertices(p).filter { abs($0.y - terrain.height(x: $0.x, z: $0.z)) < 0.006 }
+            XCTAssertGreaterThan(near.count, 40, "\(name) touches the soil at only \(near.count) vertices")
+            // The patch has an extent in both directions, not a single edge.
+            let xs = near.map(\.x), zs = near.map(\.z)
+            let spread = min(xs.max()! - xs.min()!, zs.max()! - zs.min()!)
+            XCTAssertGreaterThan(spread, 0.03, "\(name)'s contact is a line")
+        }
+    }
+
+    /// The LRRR's carrying fitting lies across the sun, so it shows its own shadow, and is pressed into the soil.
+    func testHockeyStickLiesAcrossTheSunInTheSoil() throws {
+        var angle = abs(EASEPBuilder.hockeyStickBearing - 88.84).truncatingRemainder(dividingBy: 180)
+        angle = min(angle, 180 - angle)
+        XCTAssertGreaterThan(angle, 45, "the fitting lies along the light and hides its shadow under itself")
+        XCTAssertLessThan(IG.clearance(try piece("lrrr.fitting").batch, terrain).min, -0.006)
+    }
+
+    /// Beta-cloth sacks fold softly: no sharp paper creases between neighbouring faces.
+    func testSacksFoldSoftly() throws {
+        let fabric = try material("items.fabric")
+        for name in ["bag.trash.1", "bag.trash.2", "bag.jettison"] {
+            let g = try XCTUnwrap(try piece(name).batch.parts[fabric], name)
+            var faces: [SIMD3<Float>] = []
+            var edges: [SIMD2<UInt32>: [Int]] = [:]
+            for t in stride(from: 0, to: g.indices.count - 2, by: 3) {
+                let i = [g.indices[t], g.indices[t + 1], g.indices[t + 2]]
+                let p = i.map { g.vertices[Int($0)].position }
+                let n = simd_cross(p[1] - p[0], p[2] - p[0])
+                guard simd_length(n) > 1e-12 else { continue }
+                faces.append(simd_normalize(n))
+                for (a, b) in [(i[0], i[1]), (i[1], i[2]), (i[2], i[0])] { edges[SIMD2(min(a, b), max(a, b)), default: []].append(faces.count - 1) }
+            }
+            var angles: [Float] = edges.values.filter { $0.count == 2 }.map {
+                acos(min(1, max(-1, simd_dot(faces[$0[0]], faces[$0[1]])))) * 180 / .pi
+            }
+            angles.sort()
+            XCTAssertGreaterThan(angles.count, 1000)
+            let p95 = angles[angles.count * 95 / 100]
+            XCTAssertLessThan(p95, 25, "\(name): 5 % of its folds turn by more than \(p95)°")
+        }
+    }
+
+    /// The flag's wrinkles are isotropic in the cloth: no streaks along the stripes.
+    func testFlagReliefIsNotStreaked() {
+        XCTAssertGreaterThanOrEqual(ItemTextures.flagTextureWidth, 2048)
+        var gu: Float = 0, gv: Float = 0
+        let n = 240, e: Float = 0.002   // metres
+        for j in 1..<n / 2 {
+            for i in 1..<n {
+                // Away from the packing folds, which are deliberately straight.
+                let u = Float(i) / Float(n), v = Float(j) / Float(n / 2)
+                if [0.25, 0.5, 0.75].contains(where: { abs(v - $0) < 0.03 }) || [0.25, 0.5, 0.75].contains(where: { abs(u - $0) < 0.02 }) { continue }
+                let h = ItemTextures.flagHeight(u, v)
+                gu += abs(ItemTextures.flagHeight(u + e / 1.52, v) - h)
+                gv += abs(ItemTextures.flagHeight(u, v + e / 0.91) - h)
+            }
+        }
+        XCTAssertEqual(gu / gv, 1, accuracy: 0.35, "relief slopes along and across the cloth differ: \(gu / gv)")
+    }
+
     // MARK: Scene, budget, determinism
 
     func testSceneValidatesWithinBudget() throws {
