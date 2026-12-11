@@ -72,23 +72,26 @@ struct LanderMaterials {
         // lobe this had put a peak of 2× the soil's brightness on every buckle facing the half
         // vector: with the sun behind the camera the panels read as crumpled silver. Metallic
         // 0.8 over a 2.8 % base colour gives F0 = 0.2 × 4 % + 0.8 × 2.8 % ≈ 3 % with a 0.6 %
-        // diffuse part, and a broad lobe (0.76-0.95 from the texture) spreads that sheen into soft
+        // diffuse part, and a broad lobe (see below) spreads that sheen into soft
         // dim highlights: the panels stay black, the buckles show as gentle sheens.
         //
-        // The folds are in the tone, the relief stays shallow. At night the north-east work light
-        // rakes the stage's east panels; with a full relief every buckle tilted towards it lit up
-        // against the ones tilted away (the light sits near their horizon, where a small tilt
+        // The folds are in the tone and the pillows in the geometry. At night the north-east work
+        // light rakes the stage's east panels; with a full relief every buckle tilted towards it lit
+        // up against the ones tilted away (the light sits near their horizon, where a small tilt
         // changes everything), and the panels showed soft grey blotches. By day, with the sun low
-        // behind the camera, the same tilts hardly change the shading, so a relief shallow enough
-        // for the night left smooth grey sheets. The two ratios are fixed by the geometry of the
-        // lights; what the light does not change is the albedo. So the folds are drawn into it
-        // (`LanderTextures.blackAlbedo`: dark valleys, paler ridges, from the same folds as the
-        // normal map) and the normal map, mostly tilting up and down (along the lamp's horizon),
-        // is kept at 0.25. lander.hero's panel: linear std/mean 0.27 -> 0.46 by day; the night
-        // hero view's 0.58 is 0.60, as folds, not blotches. The base is a touch warm: the film's
-        // sheen mirrors the bluish sky light, and a neutral base read slate blue beside the soil.
+        // behind the camera, the same tilts hardly change the shading. So the normal map's
+        // wrinkles stay at 0.25, mostly tilting up and down (along the lamp's horizon), and the
+        // blanket's real relief, its quilting (`Blanket.Pillows`: 2-4 cm pillows in rows between
+        // standoffs, taped strips overlapping in steps), is shaped the same way: long along the
+        // rows, gentle where it comes down at a seam. It reads by day through a light-independent
+        // shade in the dimples (`Blanket.Style.pillowShade`), a soft tone of folds
+        // (`LanderTextures.blackAlbedo`) and a sheen on the pillows' crowns: the lobe is 0.85
+        // (0.68-0.85 from the texture), where 0.95 left them matte grey sheets and 0.8 began to
+        // blotch under the lamp. lander.hero's panel, linear std/mean: 0.46 -> 0.48 by day; the
+        // night hero view's 0.60 -> 0.64. The base is a touch warm: the film's sheen mirrors the
+        // bluish sky light, and a neutral base read slate blue beside the soil.
         var m = Material(name: "lander.blanket.black",
-                         baseColor: SIMD3(0.029, 0.022, 0.016) / LanderTextures.blackAlbedoMean, metallic: 0.85, roughness: 0.95)
+                         baseColor: SIMD3(0.029, 0.022, 0.016) / LanderTextures.blackAlbedoMean, metallic: 0.85, roughness: 0.85)
         m.baseColorTexture = scene.add(LanderTextures.blackAlbedo())
         m.normalTexture = scene.add(LanderTextures.blackNormal())
         m.normalScale = 0.25

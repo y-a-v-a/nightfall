@@ -114,9 +114,9 @@ final class LanderTests: XCTestCase {
 
     // MARK: Black blankets
 
-    /// The black film's folds are in its tone (they hold under any light) and its relief is shallow
-    /// (no blotches under a raking lamp): dark valleys, paler ridges, mostly across the panel; the
-    /// film stays black and a touch warm.
+    /// The black film's folds are in its tone (they hold under any light), soft now that the pillows
+    /// are geometry, and its normal-map relief is shallow (no blotches under a raking lamp): darker
+    /// valleys, faintly paler ridges, mostly across the panel; the film stays black and a touch warm.
     func testBlackBlanketFoldsInTheTone() throws {
         let (scene, _) = build()
         let m = try XCTUnwrap(scene.materials.first { $0.name == "lander.blanket.black" })
@@ -133,8 +133,10 @@ final class LanderTests: XCTestCase {
         let mu = k.reduce(0, +) / Float(k.count)
         let sd = sqrt(k.reduce(0) { $0 + ($1 - mu) * ($1 - mu) } / Float(k.count))
         XCTAssertEqual(mu, LanderTextures.blackAlbedoMean, accuracy: 1e-4)
-        XCTAssertGreaterThan(sd / mu, 0.3, "the folds show in the tone")
-        XCTAssertLessThan(sd / mu, 0.8)
+        XCTAssertGreaterThan(sd / mu, 0.2, "the folds show in the tone")
+        XCTAssertLessThan(sd / mu, 0.45, "soft: no scratch-like lines")
+        XCTAssertLessThan(m.roughness, 0.9, "a sheen on the pillows' crowns")
+        XCTAssertGreaterThan(m.roughness, 0.8, "not crumpled silver")
 
         // Along each fold's crease (its middle half), valleys darker than ridges.
         let n = tone.n
@@ -148,7 +150,7 @@ final class LanderTests: XCTestCase {
                 if f.amp < 0 { valley += l; nv += 1 } else { ridge += l; nr += 1 }
             }
         }
-        XCTAssertLessThan(valley / nv, ridge / nr - 0.8)
+        XCTAssertLessThan(valley / nv, ridge / nr - 0.6)
         XCTAssertGreaterThan(Float(across), 0.6 * Float(LanderTextures.blackFolds.folds.count), "mostly across the panel")
     }
 
