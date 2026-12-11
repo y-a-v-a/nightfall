@@ -490,13 +490,13 @@ the same M2, `high` preset, 2560×1440, dynamic resolution on
 
 | Camera | Still, ms | Moving, ms | Render scale (still / moving) |
 |---|---|---|---|
-| `hero` | 20.0 | 22.9 | 0.47 / 0.44 |
-| `lander.ladder` | 25.4 | 25.3 | 0.47 / 0.42 |
-| `easep` | 24.7 | 20.1 | 0.67 / 0.52 |
-| `ground.bootprint` | 23.0 | 9.1 | 0.67 / 0.67 |
-| `overview` | 26.5 | 24.9 | 0.67 / 0.49 |
+| `hero` | 20.2 | 22.9 | 0.47 / 0.44 |
+| `lander.ladder` | 25.5 | 25.6 | 0.47 / 0.42 |
+| `easep` | 24.6 | 22.2 | 0.67 / 0.59 |
+| `ground.bootprint` | 23.0 | 9.2 | 0.67 / 0.67 |
+| `overview` | 26.7 | 23.2 | 0.67 / 0.42 |
 
-The average is 22.2 ms. The worst single frames while moving are 31 to 38 ms,
+The average is 22.3 ms. The worst single frames while moving are 33 to 36 ms,
 before dynamic resolution has settled. Almost all of the time is the
 ray-traced bounce light: at full resolution `DiffuseGI` takes about 120 ms of
 a 132 ms frame on `hero`, and drawing the ground takes 3 ms.
