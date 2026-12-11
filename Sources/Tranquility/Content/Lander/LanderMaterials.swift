@@ -14,6 +14,7 @@ struct LanderMaterials {
     let gold: MaterialID        // gold-yellow Kapton: struts, pads, bay frame
     let silver: MaterialID      // aluminised Mylar, nickel foil, bare foil (dark tints: the pad rims)
     let black: MaterialID       // black Kapton / painted Inconel blankets, secondary struts
+    let quilt: MaterialID       // the quilted black blankets: stitched diamonds, tie-down buttons
     let aluminium: MaterialID   // ladder, porch, MESA frame, tubes
     let darkMetal: MaterialID   // fittings, bolts, mechanisms
     let bell: MaterialID        // descent engine nozzle extension
@@ -100,6 +101,18 @@ struct LanderMaterials {
         m.normalScale = 0.25
         m.ormTexture = scene.add(LanderTextures.blackORM())
         black = scene.add(m)
+
+        // The quilted panels: the same film, stitched. The texture carries the whole look (film,
+        // thread, buttons: `LanderTextures.quiltMaps`), laid on the quilt's lattice so the
+        // stitching meets the standoffs; a satin sheen (0.8: at 0.62 the night lamp lit every
+        // cushion's flank, std/mean 0.8-1.3 within a strip) on the film.
+        let quiltMaps = LanderTextures.quiltMaps()
+        m = Material(name: "lander.blanket.quilt", baseColor: SIMD3(1, 1, 1), metallic: 1, roughness: 1)
+        m.baseColorTexture = scene.add(quiltMaps.albedo)
+        m.normalTexture = scene.add(quiltMaps.normal)
+        m.ormTexture = scene.add(quiltMaps.orm)
+        m.normalScale = 1
+        quilt = scene.add(m)
 
         let aluNormal = scene.add(LanderTextures.brushedNormal())
         m = Material(name: "lander.aluminium", baseColor: SIMD3(0.83, 0.83, 0.84), metallic: 1, roughness: 0.34)

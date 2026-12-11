@@ -400,6 +400,137 @@ enum LanderTextures {
         }
     }
 
+    // MARK: Quilted black blanket, one repeat = two pitches × two rows of its lattice
+
+    /// The quilt's nominal lattice (m): the standoffs `pitch` apart along a row, rows `step`
+    /// apart (`Pillows`, `Blanket.Style.black`); a sheet's own differ by a few per cent.
+    static let quiltLattice = (pitch: Float(0.3), step: Float(0.21))
+
+    /// What the quilt texture shows at tile point (s, t) ∈ [0, 1)², the tile two pitches by two
+    /// rows (lattice a = 2s, b = 2t; standoffs at whole b, and whole a for even b, half for odd):
+    /// the distance (m) to the nearest stitch line and how far along it, and the distance to the
+    /// nearest tie-down point and the direction from it.
+    static func quiltGeometry(_ s: Float, _ t: Float) -> (stitch: Float, along: Float, tie: Float, angle: Float, tieID: Int) {
+        let (P, S) = quiltLattice
+        let a = 2 * s, b = 2 * t
+        let f1 = a - 0.5 * b, f2 = a + 0.5 * b
+        let d1 = abs(f1 - f1.rounded()), d2 = abs(f2 - f2.rounded())
+        let k = P * S / sqrt(0.25 * P * P + S * S)
+        let along = b * sqrt(0.25 * P * P + S * S)
+        var best = Float.greatestFiniteMagnitude, ang: Float = 0, id = 0
+        let b0 = Int(b.rounded())
+        for bb in (b0 - 1)...(b0 + 1) {
+            let shift: Float = ((bb % 2) + 2) % 2 == 1 ? 0.5 : 0
+            let a0 = Int((a - shift).rounded())
+            for aa in (a0 - 1)...(a0 + 1) {
+                let d = SIMD2((a - (Float(aa) + shift)) * P, (b - Float(bb)) * S)
+                let l = simd_length(d)
+                if l < best {
+                    best = l; ang = atan2(d.y, d.x)
+                    id = (((aa * 2 + (shift > 0 ? 1 : 0)) % 4) + 4) % 4 + 4 * (((bb % 2) + 2) % 2)
+                }
+            }
+        }
+        return (min(d1, d2) * k, along, best, ang, id)
+    }
+
+    /// The quilted black blanket's albedo, normal and ORM maps over one tile (`quiltGeometry`):
+    /// stitch lines along the diamonds between the tie-downs, light-grey thread in 5 mm stitches
+    /// sunk in a soft groove; at every tie-down a grey button 12 mm across in a dimple the
+    /// blanket puckers into, 6-9 short creases radiating from it; between them the black film
+    /// (a touch warm), faintly crinkled, a semi-gloss sheen. At the hero views' 4-9 mm a pixel
+    /// the stitching reads as lines and the buttons as points, a manufactured blanket; at night
+    /// they stay small against the cushions (`Pillows`), which carry the shading.
+    static func quiltMaps(size n: Int = 1024) -> (albedo: TextureAsset, normal: TextureAsset, orm: TextureAsset) {
+        let (P, S) = quiltLattice
+        var rng = ContentRNG(seed: 0x9017)
+        let crinkle = CrinkleField(size: SIMD2(1, 1), density: 140, width: 0.012...0.05, length: 0.03...0.14,
+                                   slope: 0.008...0.025, rng: &rng, period: SIMD2(1, 1))
+        // Each of the tile's 8 tie-downs puckers its own way.
+        let puckers = (0..<8).map { _ in (count: 6 + rng.int(4), phase: rng.range(0, 2 * .pi), depth: rng.range(0.6, 1.0)) }
+        var h = [Float](repeating: 0, count: n * n)
+        var albedo = [UInt8](repeating: 255, count: n * n * 4)
+        var ormFull = [SIMD3<Float>](repeating: .zero, count: n * n)
+        let film = SIMD3<Float>(0.029, 0.022, 0.016)
+        let texel = 2 * P / Float(n)
+        h.withUnsafeMutableBufferPointer { hb in
+            albedo.withUnsafeMutableBufferPointer { ab in
+                ormFull.withUnsafeMutableBufferPointer { ob in
+                    let hp = hb.baseAddress!, ap = ab.baseAddress!, op = ob.baseAddress!
+                    DispatchQueue.concurrentPerform(iterations: n) { y in
+                        let t = (Float(y) + 0.5) / Float(n)
+                        for x in 0..<n {
+                            let s = (Float(x) + 0.5) / Float(n)
+                            let g = quiltGeometry(s, t)
+                            let pk = puckers[g.tieID]
+                            // Height (m): crinkle, the groove and its thread, the pucker, the button.
+                            var height = 0.5 * crinkle.height(SIMD2(s, t)) * P
+                            let groove = exp(-(g.stitch / 0.005) * (g.stitch / 0.005))
+                            height -= 0.0012 * groove
+                            let dashPhase = (g.along / 0.0065).truncatingRemainder(dividingBy: 1)
+                            let dash = CrinkleField.smooth((0.62 - abs(dashPhase - 0.4) * 1.6) / 0.12)
+                            let thread = CrinkleField.smooth((0.0008 - g.stitch) / texel + 0.5) * dash
+                            height += 0.00035 * thread * (1 - g.stitch / 0.0009)
+                            let rr = g.tie
+                            let fade = 1 - CrinkleField.smooth((rr - 0.008) / 0.038)
+                            let creases = pow(0.5 + 0.5 * cos(Float(pk.count) * g.angle + pk.phase + 0.6 * sin(3 * g.angle)), 3)
+                            let pucker = rr > 0.006 ? fade * creases * pk.depth : 0
+                            height -= 0.0009 * pucker + 0.0016 * exp(-(rr / 0.014) * (rr / 0.014))
+                            let button = CrinkleField.smooth((0.006 - rr) / texel + 0.5)
+                            height += button * (0.0022 + 0.0008 * max(0, 1 - (rr / 0.006) * (rr / 0.006)))
+                            hp[y * n + x] = height
+
+                            // Albedo (linear): film, darker down the groove and the pucker creases;
+                            // light thread; the button grey with a darker rim and a dark hole.
+                            let tone = 1 + 0.08 * (Noise.tileableFBM(s * 6, t * 6, period: 6, octaves: 3, seed: 91) - 0.5) * 2
+                            var c = film * tone * (1 - 0.35 * groove) * (1 - 0.2 * pucker)
+                            c = c * (1 - thread) + SIMD3(0.1, 0.1, 0.095) * thread
+                            let rim = CrinkleField.smooth((rr - 0.0045) / texel)
+                            let hole = CrinkleField.smooth((0.0016 - rr) / texel + 0.5)
+                            var bc = SIMD3<Float>(repeating: 0.22) * (1 - 0.5 * rim)
+                            bc = bc * (1 - hole) + SIMD3(repeating: 0.03) * hole
+                            c = c * (1 - button) + bc * button
+                            let i = (y * n + x) * 4
+                            for k in 0..<3 { ap[i + k] = UInt8(ColorMath.linearToSrgb(min(max(c[k], 0), 1)) * 255 + 0.5) }
+                            // ORM: occlusion, roughness, metallic.
+                            var o = SIMD3<Float>(1 - 0.15 * groove - 0.1 * pucker, 0.8, 0.85)
+                            o = o * (1 - thread) + SIMD3(0.9, 0.95, 0) * thread
+                            o = o * (1 - button) + SIMD3(1, 0.45, 0.6) * button
+                            op[y * n + x] = o
+                        }
+                    }
+                }
+            }
+        }
+        var npx = [UInt8](repeating: 255, count: n * n * 4)
+        let dx = 2 * P / Float(n), dy = 2 * S / Float(n)
+        for y in 0..<n {
+            for x in 0..<n {
+                let xl = h[y * n + (x + n - 1) % n], xr = h[y * n + (x + 1) % n]
+                let yd = h[((y + n - 1) % n) * n + x], yu = h[((y + 1) % n) * n + x]
+                let nn = simd_normalize(SIMD3<Float>(-(xr - xl) / (2 * dx), -(yu - yd) / (2 * dy), 1))
+                let i = (y * n + x) * 4
+                npx[i] = UInt8((nn.x * 0.5 + 0.5) * 255 + 0.5)
+                npx[i + 1] = UInt8((nn.y * 0.5 + 0.5) * 255 + 0.5)
+                npx[i + 2] = UInt8((nn.z * 0.5 + 0.5) * 255 + 0.5)
+            }
+        }
+        // ORM at half size (2 × 2 means).
+        let m = n / 2
+        var opx = [UInt8](repeating: 255, count: m * m * 4)
+        for y in 0..<m {
+            for x in 0..<m {
+                let a = 2 * y * n + 2 * x
+                let o = (ormFull[a] + ormFull[a + 1] + ormFull[a + n] + ormFull[a + n + 1]) / 4
+                let i = (y * m + x) * 4
+                for k in 0..<3 { opx[i + k] = UInt8(min(max(o[k], 0), 1) * 255 + 0.5) }
+            }
+        }
+        return (TextureAsset(name: "lander.quilt.albedo", width: n, height: n, format: .rgba8Unorm_srgb, pixels: albedo),
+                TextureAsset(name: "lander.quilt.normal", width: n, height: n, format: .rgba8Unorm, pixels: npx),
+                TextureAsset(name: "lander.quilt.orm", width: m, height: m, format: .rgba8Unorm, pixels: opx))
+    }
+
     // MARK: Aluminium (ladder, porch, frames), one repeat = 1 m
 
     static func brushedNormal(size: Int = 256) -> TextureAsset {

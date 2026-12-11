@@ -99,7 +99,8 @@ struct LanderKit {
                               tintAt: tintAt)
         // Dust shows grey on the black film, and it slid off its slicker surface: less of it.
         let (clean, dusty) = Self.settleDust(g, bias: c == .black ? 0.025 : 0)
-        add(clean, material(c))
+        let quilt = c == .black && Blanket.isQuilt(size: size, style: s, pinned: pinned, wrapU: wrapU)
+        add(clean, quilt ? m.quilt : material(c))
         if !dusty.indices.isEmpty { add(dusty, m.dusty) }
         return g
     }

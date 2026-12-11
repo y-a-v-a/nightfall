@@ -106,13 +106,16 @@ struct CrinkleField {
 }
 
 /// The pillows of a quilted blanket (`Blanket.Style.standoff`). The blanket is held to the
-/// structure at a staggered lattice of standoffs (rows 0.85 × `standoff` apart, 0.75 × along
-/// them) and along its pinned borders, and the loft of its 25 layers pushes it out between them:
-/// each standoff pulls a dimple (a Gaussian 0.32 pitches along its row, 0.27 row spacings
-/// across) into a sheet that would otherwise stand `billow` out, so the sheet domes into a
-/// cushion between four neighbouring dimples, and comes down to the structure over the last
-/// ~9 cm before a stud row and ~14 cm before a seam. (Dimples half a pitch long merged along
-/// each row into a trough: from 15 m the panel showed soft horizontal bands, not quilting.)
+/// structure at a regular staggered lattice of tie-downs (rows 0.7 × `standoff` apart, 1 ×
+/// along them) and along its pinned borders, and the loft of its 25 layers pushes it out between
+/// them: each tie-down pulls a dimple (a Gaussian 0.24 pitches along its row, 0.33 row spacings
+/// across) into a sheet that would otherwise stand `billow` out, and the quilting stitched from
+/// each tie-down to its diagonal neighbours pulls a soft valley (`stitchDepth`, `stitchWidth`),
+/// so the sheet domes into diamond cushions, and comes down to the structure over the last
+/// ~9 cm before a stud row and ~14 cm before a seam. The stitching itself, thread and buttons,
+/// is in the quilt's texture (`LanderTextures.quiltMaps`), laid on this lattice (`lattice`).
+/// (Dimples half a pitch long merged along each row into a trough: from 15 m the panel showed
+/// soft horizontal bands; round dimples without stitching read as a blurred smudge.)
 /// The cushions tilt sideways about as much as up and down; the night lamp, raking the panels
 /// from the side, lights them as soft cushions (night hero, within a strip, linear std/mean
 /// ~0.5), where the seam ramps had been steep enough to light up as lines. (A membrane solve
@@ -128,6 +131,12 @@ struct Pillows {
     let dimple: SIMD2<Float>
     let studs: Float, scallop: Float
     let seed: UInt32
+    /// The lattice: standoff rows at v = `row0` + b × `rowStep` (b = 0, 1, …), the standoffs
+    /// of row b at u = `phase` + (a + 0.5) × `pitch` with a whole (b even) or half (b odd).
+    let row0: Float, rowStep: Float, rowCount: Int, pitch: Float, phase: Float
+    /// The stitched diamonds between diagonal neighbours: how deep (a fraction of the local
+    /// height) and wide (m, Gaussian radius) their valley is.
+    static let stitchDepth: Float = 0.08, stitchWidth: Float = 0.03
     /// Standoffs bucketed on a grid for the lookup.
     private var cellSize: Float
     private var grid: [SIMD2<Int32>: [SIMD2<Float>]] = [:]
@@ -142,32 +151,27 @@ struct Pillows {
 
         // Standoff rows across v: evenly between two pinned borders, stepping in from the pinned
         // one when the other hangs loose, centred when both do.
-        let s = style.standoff, step = s * 0.85
-        var rows: [Float] = []
-        let p0 = pinned.contains(.v0), p1 = pinned.contains(.v1)
-        if p0 && p1 {
-            let n = max(0, Int((size.y / step).rounded()) - 1)
-            rows = (0..<n).map { size.y * Float($0 + 1) / Float(n + 1) }
-        } else if p0 || p1 {
-            var t = step * 0.6
-            while t <= size.y - 0.07 { rows.append(p0 ? t : size.y - t); t += step }
-        } else if size.y > 0.2 {
-            let n = max(1, Int((size.y / step).rounded()))
-            rows = (0..<n).map { size.y * (Float($0) + 0.5) / Float(n) }
-        }
-        let cols = max(1, Int((size.x / (s * 0.75)).rounded()))
+        let rows = Self.rows(size: size, style: style, pinned: pinned)
+        row0 = rows.row0; rowStep = rows.step; rowCount = rows.count
+        let s = style.standoff, step = abs(rows.step)
+        let cols = max(1, Int((size.x / s).rounded()))
         let pitch = size.x / Float(cols)
+        self.pitch = pitch
         let phase = rng.range(-0.15, 0.15) * pitch
-        for (r, v) in rows.enumerated() {
+        self.phase = phase
+        // A manufactured blanket: the standoffs on the lattice, no jitter (the stitching between
+        // them is in the quilt's texture, `LanderTextures.quiltMaps`, and must meet them).
+        for r in 0..<rows.count {
+            let v = rows.row0 + Float(r) * rows.step
             let shift: Float = r % 2 == 1 ? 0.5 : 0
             for k in -1...cols {
-                var p = SIMD2((Float(k) + 0.5 + shift) * pitch + phase, v)
-                p += SIMD2(rng.range(-0.12, 0.12) * pitch, rng.range(-0.1, 0.1) * step)
+                let p = SIMD2((Float(k) + 0.5 + shift) * pitch + phase, v)
                 guard p.x > 0.07, p.x < size.x - 0.07, p.y > 0.05, p.y < size.y - 0.05 else { continue }
                 standoffs.append(p)
             }
         }
-        dimple = SIMD2(0.32 * pitch, 0.27 * step)
+        let p0 = pinned.contains(.v0), p1 = pinned.contains(.v1)
+        dimple = SIMD2(0.24 * pitch, 0.33 * step)
         cellSize = 3 * max(dimple.x, dimple.y)
         for p in standoffs {
             let key = SIMD2<Int32>(Int32(floor(p.x / cellSize)), Int32(floor(p.y / cellSize)))
@@ -176,6 +180,43 @@ struct Pillows {
         // A sheet too narrow to pillow that far stands out less.
         let span = min(size.x, size.y) * ((p0 && p1) || (!p0 && !p1) ? 1 : 2)
         amplitude = style.billow * min(1, pow(span / 0.35, 1.5))
+    }
+
+    /// The standoff rows of a sheet: evenly between two pinned borders, stepping in from the
+    /// pinned one when the other hangs loose (`step` negative from the v1 border), centred when
+    /// both do. Rows `row0` + b × `step`, b < `count` (0: too short to quilt).
+    static func rows(size: SIMD2<Float>, style: Blanket.Style, pinned: Blanket.Edges) -> (row0: Float, step: Float, count: Int) {
+        let step = style.standoff * 0.7
+        let p0 = pinned.contains(.v0), p1 = pinned.contains(.v1)
+        if p0 && p1 {
+            let n = max(0, Int((size.y / step).rounded()) - 1)
+            return (size.y / Float(n + 1), size.y / Float(n + 1), n)
+        } else if p0 || p1 {
+            var n = 0, t = step * 0.6
+            while t <= size.y - 0.07 { n += 1; t += step }
+            return p0 ? (step * 0.6, step, n) : (size.y - step * 0.6, -step, n)
+        } else if size.y > 0.2 {
+            let n = max(1, Int((size.y / step).rounded()))
+            return (size.y * 0.5 / Float(n), size.y / Float(n), n)
+        }
+        return (0, step, 0)
+    }
+
+    /// Lattice coordinates of sheet point (u, v): a across the rows in pitches, b across them in
+    /// row spacings; the standoffs sit at whole b, and whole a (b even) or half (b odd).
+    func lattice(_ u: Float, _ v: Float) -> SIMD2<Float> {
+        SIMD2((u - phase) / pitch - 0.5, (v - row0) / rowStep)
+    }
+
+    /// Distance (m) from (u, v) to the nearest stitch line: the quilting runs from each standoff
+    /// to its diagonal neighbours in the rows either side, the lines a - b / 2 and a + b / 2
+    /// whole, so the cushions are diamonds.
+    func stitchDistance(_ u: Float, _ v: Float) -> Float {
+        let l = lattice(u, v)
+        let f1 = l.x - 0.5 * l.y, f2 = l.x + 0.5 * l.y
+        let da = min(abs(f1 - f1.rounded()), abs(f2 - f2.rounded()))
+        let step = abs(rowStep)
+        return da * pitch * step / sqrt(0.25 * pitch * pitch + step * step)
     }
 
     /// How far a pinned border has let the sheet rise at (u, v), 0…1 (1 with none pinned).
@@ -208,6 +249,11 @@ struct Pillows {
         }
         let loft = 0.75 + 0.35 * Noise.fbm(u / 0.3, v / 0.3, octaves: 2, seed: seed)
         var h = amplitude * max(0.25, loft) * max(0, 1 - pull) * borderRise(u, v)
+        // The stitching pulls a soft valley between the diamonds.
+        if rowCount > 0 {
+            let d = stitchDistance(u, v) / Self.stitchWidth
+            h *= 1 - Self.stitchDepth * exp(-d * d)
+        }
         guard scallop > 0 else { return h }
         func wave(_ t: Float, _ length: Float) -> Float {
             let n = max(2, Int((length / studs).rounded()))
@@ -296,6 +342,12 @@ enum Blanket {
         /// Nearly flat (tape, sheet metal under thin film).
         static let taut = Style(density: 25, width: 0.04...0.12, length: 0.1...0.3, slope: 0.03...0.08, billow: 0.003,
                                 lumps: 0.002, pin: 0.02, borderLift: 0.002, cell: 0.04, facetTint: 0.04)
+    }
+
+    /// Whether `sheet` lays this sheet out as a stitched quilt (`Pillows` with standoff rows):
+    /// its uvs are then the quilt's lattice, for the quilt material.
+    static func isQuilt(size: SIMD2<Float>, style: Style, pinned: Edges, wrapU: Bool) -> Bool {
+        style.standoff > 0 && style.billow > 0 && !wrapU && Pillows.rows(size: size, style: style, pinned: pinned).count > 0
     }
 
     /// A base surface: position and unit normal at (u, v) metres.
@@ -421,7 +473,9 @@ enum Blanket {
                 let (p, n) = base(u, v)
                 let idx = j * (nu + 1) + i
                 grid[idx] = p + n * displacement(u, v)
-                uvs[idx] = (SIMD2(u, v) + uvOffset) * style.uvScale
+                // A quilt's texture (`LanderTextures.quiltMaps`) repeats every two pitches and two
+                // rows of its lattice, so its stitching meets the standoffs.
+                if let q = quilt, q.rowCount > 0 { uvs[idx] = q.lattice(u, v) * 0.5 } else { uvs[idx] = (SIMD2(u, v) + uvOffset) * style.uvScale }
                 normals[idx] = n
                 if !shade.isEmpty, let q = quilt, q.amplitude > 0 {
                     shade[idx] = exp(-style.pillowShade * (1 - min(max(q.height(u, v) / (0.8 * q.amplitude), 0), 1)))
