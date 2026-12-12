@@ -40,11 +40,11 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 | ![easep](easep.png) | The seismometer, the retroreflector beyond it, and Eagle | `easep` |
 | ![lrrr](lrrr.png) | The laser retroreflector, still in use | `lrrr` |
 | ![flag](flag.png) | The flag, blown over at lift-off and bleached by the sun | `flag` |
-| ![flag.close](flag.close.png) | The cloth close up: bleached evenly, the stripes and the fifty stars faded but still plain, its low folds sunk in the soil and grey dust in the valleys and along the edges | `flag.close` |
+| ![flag.close](flag.close.png) | The cloth close up: bleached evenly, the stripes a dull brick red and the canton a greyed navy, the fifty stars plain; thin nylon lying slack in narrow folds, its low parts sunk in the soil and grey dust in the valleys and along the edges | `flag.close` |
 | ![tv](tv.png) | The TV camera on its stand, at the end of the cable | `tv` |
 | ![jettison](jettison.png) | What was thrown out of the hatch before lift-off: the backpacks, the overshoes, the LiOH canisters and trash bags, each settled into the soil | `jettison` |
 | ![jettison.sun](jettison.sun.png) | The sunlit edge of the pile, looking south out of the stage's shadow: a LiOH canister and the conveyor strap, a trash bag, a backpack on its side | `jettison.sun` |
-| ![overshoes](overshoes.png) | The lunar overshoes in the stage’s shadow, one with the sole up: the blue silicone tread that made the prints, the woven Chromel-R metal-cloth upper, the straps; grey trampled soil round them, its clods and grains lit only by the sunlit ground beyond the shadow | `overshoes` |
+| ![overshoes](overshoes.png) | The lunar overshoes in the stage’s shadow, one with the sole up, its blue silicone tread caked with the dark dust that made the prints; the silvery woven Chromel-R upper, the straps through their wire buckles; each shoe pressed into the trampled soil, a low rim pushed up round it | `overshoes` |
 | ![tools.close](tools.close.png) | The tongs and the gnomon left by the equipment bay, looking down on them in the sunlit band between the strut shadows: the tongs flat on the soil, the gnomon on two legs with its rod fallen on its gimbal | `tools.close` |
 | ![ground.bootprint](ground.bootprint.png) | One bootprint (after AS11-40-5878) | `ground.bootprint` |
 | ![ground.upsun](ground.upsun.png) | The ground looking into the sun | `ground.upsun` |
@@ -59,7 +59,7 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 |---|---|---|
 | ![visitor-companion](visitor-companion.png) | Our companion by the marker stake | `visitor-companion` |
 | ![visitor-visor](visitor-visor.png) | The site in the visor: the stage, our stake and his own long shadow, curved by the gold | `visitor-visor` |
-| ![visitor-shadow](visitor-shadow.png) | Our own shadow, looking down-sun from just in front of the photographer's visor, the ground brightest round its head (the soil's opposition surge, a broad glow rather than a sharp halo) | `visitor-shadow` |
+| ![visitor-shadow](visitor-shadow.png) | Our own shadow, looking down-sun from just in front of the photographer's visor, the ground brightest round its head (the soil's opposition surge, a broad glow rather than a sharp halo); the camera case pressed into the soil beside it | `visitor-shadow` |
 
 ## Night
 
