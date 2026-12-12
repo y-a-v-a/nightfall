@@ -313,7 +313,7 @@ enum ItemTextures {
     }
 
     /// Mean albedo of `chromelAlbedo` (for `ItemWeather`).
-    static let chromelMean: Float = 0.62
+    static let chromelMean: Float = 0.55
 
     static func chromelAlbedo() -> TextureAsset {
         TextureGen.color(name: "items.chromel.albedo", width: 1024) { u, v in
@@ -321,7 +321,10 @@ enum ItemTextures {
             // Bright wire on the crowns, darker in the interstices where dust sits; a slow sheen
             // variation between the yarn bundles.
             let bundle = Noise.tileable(u * 14, v * 14, period: 14, seed: 521)
-            let k: Float = 0.5 + 0.2 * w + 0.06 * (bundle - 0.5)
+            // Silvery grey, not white: the wire is stainless, the gaps hold dark dust. A low contrast
+            // between crowns and gaps: metal reflects the scene, and a stronger weave in the albedo
+            // came out as a printed basket pattern over the shoe at a metre or two.
+            let k: Float = 0.49 + 0.13 * w + 0.05 * (bundle - 0.5)
             return SIMD4(SIMD3(k, k, k * 0.985), 1)
         }
     }
@@ -333,7 +336,9 @@ enum ItemTextures {
             // Dust-dulled, and nearly even across the yarns: a few texels a yarn at the gallery's
             // distance, a glossier crown (0.34, then 0.52) beat against the folds' tilt and drew
             // wavy streaks of mirrored sky that read as moiré. The weave shows in the albedo.
-            return SIMD3(1, 0.76 - 0.12 * w, 0.55 + 0.4 * w)
+            // Metal all over, nearly evenly: a weave of metal crowns and dielectric gaps (0.6 to 0.96) drew
+            // a printed basket pattern over the shoe in the stage's shadow.
+            return SIMD3(1, 0.68 - 0.05 * w, 0.86 + 0.1 * w)
         }
     }
 
@@ -496,12 +501,13 @@ enum ItemTextures {
     }
 
     /// The flag's colours after 57 years of unfiltered sunlight (linear): the nylon bleached to a
-    /// cream white, the red and blue dyes faded a long way towards it but not to nothing, so the
-    /// stripes and the canton still read at any distance the gallery looks from (stripes ~2.3×
-    /// darker than the white, the canton ~2.5×).
+    /// cream white, the red and blue dyes faded but not to pastel: the stripes are still a dull brick
+    /// red and the canton a greyed navy, so the design reads at any distance the gallery looks from
+    /// (stripes ~3.3× darker than the white, the canton ~4×). Paler, under the low sun's highlights,
+    /// they came out pink and lavender.
     static let flagWhite = SIMD3<Float>(0.60, 0.585, 0.545)
-    static let flagRed = SIMD3<Float>(0.47, 0.215, 0.195)
-    static let flagBlue = SIMD3<Float>(0.19, 0.225, 0.335)
+    static let flagRed = SIMD3<Float>(0.42, 0.125, 0.105)
+    static let flagBlue = SIMD3<Float>(0.12, 0.15, 0.31)
 
     /// The flag's design at a point of the cloth (metres from the hoist-top corner; x along the
     /// fly, y down the hoist): 13 stripes, red at top and bottom, and the canton over seven of them,

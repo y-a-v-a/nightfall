@@ -174,4 +174,71 @@ final class GalleryCameraTests: XCTestCase {
         let stops: Float = log2(light) + (look.exposureCompensation ?? 0)
         XCTAssertEqual(stops, 4, accuracy: 0.2)
     }
+
+    // MARK: The walk
+
+    /// The walk's view at stop `i` + `f` (0…1), as DemoKit's `Flythrough` turns it: the yaw the short
+    /// way round, eased; the pitch eased; the position Catmull-Rom through the neighbouring stops.
+    private func walkView(_ keys: [Camera], _ i: Int, _ f: Float) -> Camera {
+        let n = keys.count
+        func key(_ k: Int) -> Camera { keys[((k % n) + n) % n] }
+        let p0 = key(i - 1).position, p1 = key(i).position, p2 = key(i + 1).position, p3 = key(i + 2).position
+        let f2 = f * f, f3 = f2 * f
+        var pos = 2 * p1 + (p2 - p0) * f
+        pos += (2 * p0 - 5 * p1 + 4 * p2 - p3) * f2
+        pos += (3 * p1 - p0 - 3 * p2 + p3) * f3
+        pos *= 0.5
+        pos.y = max(pos.y, min(p1.y, p2.y))
+        let e = f * f * (3 - 2 * f)
+        let a = key(i).yawPitch, b = key(i + 1).yawPitch
+        var dyaw = (b.yaw - a.yaw).truncatingRemainder(dividingBy: 2 * .pi)
+        if dyaw > .pi { dyaw -= 2 * .pi }
+        if dyaw < -.pi { dyaw += 2 * .pi }
+        var c = keys[0]
+        c.position = pos
+        c.setYawPitch(yaw: a.yaw + dyaw * e, pitch: a.pitch + (b.pitch - a.pitch) * e)
+        return c
+    }
+
+    /// The walk never looks into the antisolar point. There the regolith's opposition surge draws a
+    /// bright smudge on the soil, which in a still is the halo round the photographer's head shadow
+    /// but in the walk, with no shadow of ours, read as a stain on the lens; and down-sun the ground
+    /// is flat and washed out. The point stays clear of the 35 mm frame (the walk's optics are the
+    /// hero camera's) by a margin for the broad part of the surge.
+    func testWalkNeverLooksDownSun() throws {
+        let keys = TranquilityCameras.flythrough
+        let sun = TranquilityConfig().sunDirection
+        var closest: Float = .infinity
+        for i in keys.indices {
+            for s in 0..<40 {
+                let c = walkView(keys, i, Float(s) / 40)
+                // Far away along the antisolar direction: where it lands in the frame.
+                let d = -sun
+                let z = simd_dot(d, c.forward)
+                guard z > 0 else { continue }
+                let x = simd_dot(d, c.right) / z / (18 / c.focalLength), y = simd_dot(d, c.up) / z / (10.125 / c.focalLength)
+                // Outside the frame by: the larger of the two overshoots (in half-frames).
+                let out = max(abs(x) - 1, abs(y) - 1)
+                closest = min(closest, out)
+                XCTAssertGreaterThan(out, 0.15, "stop \(i) + \(Float(s) / 40): the antisolar point at (\(x), \(y)) in the frame")
+            }
+        }
+        print("walk: the antisolar point stays \(closest) half-frames outside the frame")
+    }
+
+    /// The walk crosses the hero stop sideways, never through the photographer standing just behind it:
+    /// it comes no nearer his helmet than the hero camera itself, a hand's breadth in front of the visor.
+    func testWalkKeepsClearOfThePhotographer() throws {
+        let keys = TranquilityCameras.flythrough
+        let helmet = VisitorsBuilder.photographerHelmet
+        let atHero = simd_distance(keys[0].position, helmet)
+        var nearest: Float = .infinity
+        for i in [keys.count - 1, 0] {
+            for s in 0...200 {
+                let c = walkView(keys, i, Float(s) / 200)
+                nearest = min(nearest, simd_distance(c.position, helmet))
+            }
+        }
+        XCTAssertGreaterThan(nearest, atHero - 0.01, "the walk passes \(nearest) m from the photographer's helmet (hero: \(atHero) m)")
+    }
 }

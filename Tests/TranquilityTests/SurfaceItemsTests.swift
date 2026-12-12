@@ -339,8 +339,10 @@ final class SurfaceItemsTests: XCTestCase {
             longest = max(longest, simd_distance(a, b), simd_distance(b, c), simd_distance(c, a))
             XCTAssertGreaterThan(simd_cross(b - a, c - a).y, 0, "winding kept")
         }
-        XCTAssertLessThan(longest, 0.09)
-        XCTAssertEqual(fine.indices.count / 3, 2 * 4 * 4 * 4 * 4)
+        // Vertices every 4 cm (the deposits' edges follow the dust's contour between them, so finer is smoother).
+        XCTAssertLessThan(longest, 0.06)
+        XCTAssertGreaterThanOrEqual(fine.indices.count / 3, 2 * 4 * 4 * 4 * 4)
+        XCTAssertLessThanOrEqual(fine.indices.count / 3, 2 * 4 * 4 * 4 * 4 * 4)
     }
 
     /// Near the stage, where the ascent blast's dust came down, a top is under dust almost

@@ -37,10 +37,12 @@ enum ItemCameras {
         // The fallen flag from the south, the sun from the right.
         let flagMid = L.flagBase + L.bearingVector(L.flagFallBearing) * 1.35 + L.bearingVector(L.flagCrossbarBearing) * 0.45
         cams["flag"] = look(from: flagMid + SIMD2(0.6, 2.9), height: 1.6, at: flagMid, focal: 30)
-        // The cloth close up: the faded canton and stripes, the weave, the folded fly corner.
+        // The cloth close up: the faded canton and stripes, the weave, the folded fly corner. Half a stop under
+        // the sunlit f/8 (the cloth is three times the soil's albedo; at f/8 its white stripes ran into the
+        // tone curve's shoulder and took the faded red with them to pink).
         let flagTop = L.flagBase + L.bearingVector(L.flagFallBearing) * (L.flagStaffLength + 0.02)
         let flyCorner = flagTop + L.bearingVector(L.flagCrossbarBearing) * 1.0 - L.bearingVector(L.flagFallBearing) * 0.7
-        cams["flag.close"] = look(from: flyCorner + SIMD2(0.35, 1.0), height: 0.75, at: flyCorner, focal: 35)
+        cams["flag.close"] = look(from: flyCorner + SIMD2(0.35, 1.0), height: 0.75, at: flyCorner, focal: 35, aperture: 9.5)
         // From behind the TV camera along the cable to the lander.
         cams["tv-cable"] = look(from: L.tv + L.bearingVector(L.tvBearing + 180) * 0.9 + SIMD2(0.12, 0), height: 1.62,
                                 at: SIMD2(0, 0), targetHeight: 0.6, focal: 28)
@@ -66,7 +68,8 @@ enum ItemCameras {
         cams["jettison.sun"] = look(from: SIMD2(-6.0, 0.9), height: 1.4, at: SIMD2(-6.0, 3.3), targetHeight: 0.05, focal: 28)
         // Two overshoes at the foot of the ladder, low and close. They lie deep in the stage's shadow, lit only
         // by the sunlit ground beyond it, so the exposure is for that shadow: f/2.8 at 1/15 s, seven stops over
-        // the sunlit f/8 at 1/250 s (under 0.1 s, so the night set still re-exposes it).
+        // the sunlit f/8 at 1/250 s (under 0.1 s, so the night set still re-exposes it). (From the south, looking
+        // out to the sunlit soil, the shoes were seen from their heels as two hoods.)
         cams["overshoes"] = look(from: SIMD2(-6.95, -1.25), height: 0.6, at: SIMD2(-6.3, -0.37), targetHeight: 0.1, focal: 40, aperture: 2.8, shutter: 1.0 / 15)
         // The cameras and tools by the MESA.
         cams["mesa-tools"] = look(from: SIMD2(-6.0, -4.9), height: 1.45, at: SIMD2(-3.7, -2.3), focal: 30)

@@ -28,7 +28,12 @@ enum DebrisBuilder {
         let under = IG.underside(top, thickness: 0.001)
         let frame = IG.translation(terrain.point(x: s.centre.x, z: s.centre.y)) * IG.basis(heading: s.heading)
         // Each scrap's own tone: films vary in age and in how much dust settled on them.
-        let tone = SIMD3<Float>(repeating: rng.range(0.82, 1.0)) * SIMD3(1, rng.range(0.94, 1.02), rng.range(0.9, 1.0))
+        var tone = SIMD3<Float>(repeating: rng.range(0.82, 1.0)) * SIMD3(1, rng.range(0.94, 1.02), rng.range(0.9, 1.0))
+        // The far ones, thrown out past the walk, lie in the open under more dust and are a pixel or
+        // two across from anywhere we look: at full tone their sunlit sheen came out as lone white
+        // pixels on the grey soil in the walk's up-sun views, sparks rather than litter.
+        let far = ItemWeather.smooth(15, 40, simd_length(s.centre))
+        tone *= 1 - 0.4 * far
         let (upper, lower): (MaterialID, MaterialID)
         switch s.kind {
         case .kapton:

@@ -32,8 +32,10 @@ enum VisitorLayout {
     static let panelHeight: Float = 1.55
     static let aimPoint = SIMD3<Float>(0, 1.9, 0)
 
-    /// A camera case set down a couple of steps in front of the photographer.
-    static let cameraCase = SIMD2<Float>(6.3, 12.95)
+    /// A camera case set down a couple of steps in front of the photographer. (Not at 6.3, 12.95: there it lay
+    /// against a shallow hollow whose far rim, in shadow, reads in the down-sun `visitor-shadow` view as
+    /// the case's own shadow lying detached beside it, the case floating.)
+    static let cameraCase = SIMD2<Float>(6.6, 12.85)
     static let cameraCaseBearing: Float = 75
     /// A survey stake with a pennant and a reflector marking how far we go, a step
     /// ahead of the companion, just outside the trampled ground round the lander.

@@ -45,6 +45,11 @@ enum ItemWeather {
     /// Dust in deposits (`splitDeposits`), shaded as regolith: fine dust, a little lighter than the
     /// soil round it (0.16, `TerrainMeshGenerator.albedoScale`).
     static let depositAlbedo = SIMD3<Float>(0.162, 0.153, 0.14)
+    /// The deposits' vertex colour round which their mottle varies. A regolith-shaded mesh lying on an
+    /// item renders lighter than the terrain beside it (which has its clods' small shadows, its trampled
+    /// darker albedo and its occlusion): at 0.96 the deposits were pale caps and islands, lighter than
+    /// the ground they came from.
+    static let depositShade: Float = 0.72
 
     /// Fine lunar dust as a film over a surface (linear albedo). The soil is ≈0.16 but shaded
     /// with the regolith model, which is darker than Lambert away from the backscatter peak;
@@ -79,6 +84,13 @@ enum ItemWeather {
                     let film = simd_min(filmTarget, simd_max(rgb, target))
                     rgb = simd_mix(rgb, film, SIMD3(repeating: min(f.film * amount * r.strength, 0.95)))
                     rgb = simd_mix(rgb, target, SIMD3(repeating: min(f.soil * amount * r.strength, 0.92)))
+                    // Towards the edge of a deposit the film thickens into it: the surface greys to
+                    // the dust's tone over the last stretch, so a bare patch is not a clean-edged
+                    // light island in the soil (a camouflage pattern on the LRRR's base).
+                    if !heavy.isEmpty {
+                        let edge = smooth(depositThreshold * 0.45, depositThreshold, heavy[i])
+                        rgb = simd_mix(rgb, simd_min(rgb, target), SIMD3(repeating: 0.8 * edge))
+                    }
                 } else {
                     let d = coverage(v.position, v.normal, terrain: terrain, seed: seed) * amount * r.strength
                     rgb = simd_mix(rgb, target, SIMD3(repeating: min(d, 0.92)))
@@ -116,16 +128,25 @@ enum ItemWeather {
     /// it), so it matches the ground beside it from every side, where a Lambert film of the same
     /// albedo would read pale against the soil whenever the sun is not behind the camera. The
     /// deposit's vertex colour is a slight mottle around 1 (finer dust lighter).
+    ///
+    /// The edge of a deposit follows the coverage's contour, not the mesh: a triangle the contour
+    /// crosses is cut along it (the crossing points interpolated on its edges, shared with the
+    /// neighbour), so a drift's margin is a smooth curve. (Whole triangles in or out drew the
+    /// deposits as blocky, stair-stepped patches the size of the mesh's cells on the bags and
+    /// the pallets.) The deposit's mottle is smooth noise at two scales, no per-vertex hash.
     static func splitDeposits(_ g: MeshGeometry, heavy: [Float]) -> (film: MeshGeometry, dust: MeshGeometry) {
         var film = MeshGeometry(), dust = MeshGeometry()
-        var mapF = [Int32](repeating: -1, count: g.vertices.count), mapD = mapF
+        var verts = g.vertices
+        var level = heavy.map { $0 - depositThreshold }
+        var mapF = [Int32](repeating: -1, count: verts.count), mapD = mapF
+        var cuts: [UInt64: Int] = [:]
         func put(_ geo: inout MeshGeometry, _ map: inout [Int32], _ i: Int, deposit: Bool) -> UInt32 {
             if map[i] < 0 {
-                var v = g.vertices[i]
+                var v = verts[i]
                 if deposit {
                     let p = v.position
-                    let k = 0.95 + 0.3 * Noise.perlin(p.x * 23 + p.y * 7, p.z * 23 - p.y * 5, seed: 71)
-                        + 0.08 * (Hash.unit(Int(p.x * 400), Int(p.z * 400), Int(p.y * 400), seed: 72) - 0.5)
+                    let k = depositShade * (0.96 + 0.22 * Noise.perlin(p.x * 23 + p.y * 7, p.z * 23 - p.y * 5, seed: 71)
+                        + 0.08 * Noise.perlin(p.x * 90 - p.y * 31, p.z * 90 + p.y * 17, seed: 72))
                     v.color = ColorMath.packRGBA8(SIMD4(SIMD3(repeating: k), 1))
                 }
                 map[i] = Int32(geo.vertices.count)
@@ -133,13 +154,44 @@ enum ItemWeather {
             }
             return UInt32(map[i])
         }
-        for t in stride(from: 0, to: g.indices.count - 2, by: 3) {
-            let ids = (0..<3).map { Int(g.indices[t + $0]) }
-            let deposit = ids.allSatisfy { heavy[$0] >= depositThreshold }
-            for i in ids {
+        /// The point on edge a–b where the coverage crosses the threshold (one per edge).
+        func cut(_ a: Int, _ b: Int) -> Int {
+            let lo = min(a, b), hi = max(a, b)
+            let key = UInt64(lo) << 32 | UInt64(hi)
+            if let i = cuts[key] { return i }
+            let t = min(max(level[lo] / (level[lo] - level[hi]), 0.02), 0.98)
+            let x = verts[lo], y = verts[hi]
+            var v = x
+            v.position = x.position + (y.position - x.position) * t
+            v.normal = simd_normalize(x.normal + (y.normal - x.normal) * t + SIMD3(repeating: 1e-7))
+            v.uv0 = x.uv0 + (y.uv0 - x.uv0) * t
+            v.color = ColorMath.packRGBA8(unpack(x.color) + (unpack(y.color) - unpack(x.color)) * t)
+            verts.append(v)
+            level.append(0)
+            mapF.append(-1)
+            mapD.append(-1)
+            cuts[key] = verts.count - 1
+            return verts.count - 1
+        }
+        func emit(_ tri: [Int], deposit: Bool) {
+            for i in tri {
                 if deposit { dust.indices.append(put(&dust, &mapD, i, deposit: true)) }
                 else { film.indices.append(put(&film, &mapF, i, deposit: false)) }
             }
+        }
+        for t in stride(from: 0, to: g.indices.count - 2, by: 3) {
+            var ids = (0..<3).map { Int(g.indices[t + $0]) }
+            let inside = ids.map { level[$0] >= 0 }
+            if inside.allSatisfy({ $0 }) { emit(ids, deposit: true); continue }
+            if !inside.contains(true) { emit(ids, deposit: false); continue }
+            // Rotate (keeping the winding) so the vertex alone on its side comes first.
+            let loneInside = inside.filter { $0 }.count == 1
+            let k = inside.firstIndex(of: loneInside)!
+            ids = [ids[k], ids[(k + 1) % 3], ids[(k + 2) % 3]]
+            let e1 = cut(ids[0], ids[1]), e2 = cut(ids[0], ids[2])
+            emit([ids[0], e1, e2], deposit: loneInside)
+            emit([e1, ids[1], ids[2]], deposit: !loneInside)
+            emit([e1, ids[2], e2], deposit: !loneInside)
         }
         return (film, dust)
     }
@@ -250,11 +302,11 @@ enum ItemWeather {
     }
 
     /// Longest triangle edge (m) on white cloth and paint before the dust is laid on.
-    static let filmVertexSpacing: Float = 0.06
+    static let filmVertexSpacing: Float = 0.04
 
     /// Splits every edge longer than `maxEdge` at its middle (an edge splits the same way in both
     /// triangles that share it, so no cracks), up to four rounds. Attributes are interpolated.
-    static func refined(_ g: MeshGeometry, maxEdge: Float, rounds: Int = 4) -> MeshGeometry {
+    static func refined(_ g: MeshGeometry, maxEdge: Float, rounds: Int = 5) -> MeshGeometry {
         var v = g.vertices
         var idx = g.indices
         let limit2 = maxEdge * maxEdge

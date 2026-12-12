@@ -348,25 +348,29 @@ enum EarthTexture {
 
         var weather: Float = -0.04
         // The systems, ragged inside: thin spots and brighter cores.
-        weather += systems * (0.42 + 0.6 * masses + 0.12 * cells + 0.1 * fibres)
+        weather += systems * (0.44 + 0.6 * masses + 0.05 * cells + 0.1 * fibres)
         weather += core * 0.25
         // Convective clusters: the ITCZ, the SPCZ, the monsoon.
         let convective = max(itcz, max(spcz * 0.9, monsoon * 0.8))
-        weather += convective * (0.05 + 0.5 * smooth(-0.05, 0.35, clusters)) * (0.7 + 0.4 * cells)
+        weather += convective * (0.05 + 0.5 * smooth(-0.05, 0.35, clusters)) * (0.8 + 0.2 * cells)
         // Between the systems in the storm tracks: scattered masses and cirrus streaks, open cells behind fronts.
         weather += storm * (1 - inland * 0.5) * (0.0 + 0.4 * smooth(-0.05, 0.35, masses) + 0.1 * fibres) * (1 - 0.6 * systems)
-        weather += behind * storm * smooth(0.0, 0.3, cells) * 0.3
-        // Trade cumulus: a fine sparse speckle over the subtropical oceans; the decks off the western coasts.
-        weather += (1 - subtropics * 0.3) * (1 - inland * 0.5) * smooth(0.05, 0.4, cells) * smooth(-0.05, 0.3, masses) * 0.26
-        weather += deck * (0.12 + 0.24 * smooth(-0.1, 0.3, cells))
+        weather += behind * storm * smooth(-0.1, 0.3, masses) * 0.2
+        // Trade cumulus over the subtropical oceans: from the Moon each cloud is far under a pixel, so a
+        // field of them is a thin, soft veil in broad patches (drawn as cells ~170 km across, it read
+        // as confetti); the stratocumulus decks off the western coasts, solid with soft breaks.
+        weather += (1 - subtropics * 0.3) * (1 - inland * 0.5) * smooth(-0.1, 0.35, masses) * (0.1 + 0.04 * clusters)
+        weather += deck * (0.2 + 0.16 * smooth(-0.2, 0.3, masses))
         weather -= subtropics * 0.08 + desert * 0.3
         weather += polar * (0.18 + 0.12 * masses)
         let density = weather + 0.1
         // Cloud has edges: from far off a deck ends within a few tens of kilometres, its margin
         // broken into tufts and streets, and inside it the tops are bright with only thin gaps.
-        let tufts = fractal(SIMD3(p.x, p.y * zonal * 0.8, p.z) * 90 + warp * 2.2, seed: seed &+ 503, octaves: 3)
-        let edged = density + 0.07 * tufts + 0.04 * cells
-        var cover = smooth(0.05, 0.14, edged) * (0.5 + 0.5 * smooth(0.12, 0.5, density))
+        // Fewer, larger, coherent masses: only a little breakup at the margins, and the margins soft
+        // over a few tens of kilometres rather than chopped into tufts a pixel or two across.
+        let tufts = fractal(SIMD3(p.x, p.y * zonal * 0.8, p.z) * 40 + warp * 2.2, seed: seed &+ 503, octaves: 3)
+        let edged = density + 0.035 * tufts + 0.015 * cells
+        var cover = smooth(0.03, 0.17, edged) * (0.5 + 0.5 * smooth(0.12, 0.5, density))
         cover *= 1 - eye
         return cover
     }

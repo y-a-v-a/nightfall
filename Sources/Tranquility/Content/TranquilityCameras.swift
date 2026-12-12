@@ -99,26 +99,42 @@ enum TranquilityCameras {
                      focus: simd_length(d))
     }
 
-    /// A walk round the site, anticlockwise at a respectful distance: from where we arrived, past the
-    /// experiments in the south, round the west side by the flag and the TV camera, and back along the north.
+    /// A walk round the site at a respectful distance, clockwise on the map: from where we arrived,
+    /// out to the east for the stage and our companion, up-sun past our work light in the north-east,
+    /// to the TV camera, the fallen flag and the ladder side in the west, and back by the experiments
+    /// in the south.
+    ///
+    /// The view never swings through down-sun. There the soil is flat and bright, and the regolith's
+    /// opposition surge peaks at the antisolar point, 14° under the horizon, as a bright smudge on the
+    /// ground with no shadow of ours in it to explain it (the old loop looked west at the stage from
+    /// the east side and panned through it twice in its first quarter minute). Every stop looks at
+    /// least 35° off it, and since the path interpolates the view the short way round, no two
+    /// neighbours lie either side of it; where a turn passes the sun's azimuth instead, the view is
+    /// pitched down so the sun stays above the frame.
+    ///
+    /// The path crosses the hero stop sideways (its neighbours lie east and west-south-west of it), so
+    /// it never passes through the photographer standing just behind that camera.
     static var flythrough: [Camera] {
         let lander = SIMD2<Float>(0, 0)
         return [
             all["hero"]!,
-            // South along the east side, the sun on our left, never looking straight down-sun
-            // (there the ground is flat and bright, as it was for the crew).
-            looking(x: 9, z: 19, at: SIMD2(-1, 27), targetHeight: 0.4),            // the EASEP ahead
-            looking(x: 2.5, z: 25.5, height: 1.2, at: SIMD2(-1.8, 21.5), targetHeight: 0.3),   // the retroreflector
-            looking(x: 3, z: 34, at: lander, targetHeight: 1.8, focal: 35),        // back to Eagle over the seismometer
-            looking(x: -9, z: 20, at: lander, targetHeight: 1.8),
-            looking(x: -16, z: 4, at: lander, targetHeight: 1.8),                  // up-sun, the ladder side
-            looking(x: -9.5, z: -1.5, height: 1.3, at: SIMD2(-8.3, -6.8), targetHeight: 0.1),   // the fallen flag, cross-sun
+            // Out to the east: the stage and our companion again, wider, lit from behind our right.
+            looking(x: 18.5, z: 13.5, at: lander, targetHeight: 1.8),
+            // Up-sun past our work light in the north-east, the sun just off the frame's left, Little
+            // West's rim beyond: long shadows running at us, the tripod against the light.
+            looking(x: 3.5, z: -9, at: VisitorLayout.workLights[1], targetHeight: 0.6),
             looking(x: -14.5, z: -12.5, at: SIMD2(-15.6, -19), targetHeight: 0.8), // the TV camera, cross-sun
-            looking(x: -3, z: -15, at: lander, targetHeight: 1.8),
-            looking(x: 11, z: -9, at: lander, targetHeight: 1.8),
-            looking(x: 14, z: 3, at: lander, targetHeight: 2.0),
+            looking(x: -9.5, z: -1.5, height: 1.3, at: SIMD2(-8.3, -6.8), targetHeight: 0.1),   // the fallen flag, cross-sun
+            looking(x: -16, z: 4, at: lander, targetHeight: 1.8),                  // up-sun, the ladder side
+            looking(x: -9, z: 20, at: lander, targetHeight: 1.8),
+            // The EASEP from the south, Eagle beyond it; then in to the retroreflector.
+            looking(x: 4, z: 35, at: SIMD2(-1, 18), targetHeight: 0.6),
+            looking(x: 2.5, z: 25.5, height: 1.2, at: SIMD2(-1.8, 21.5), targetHeight: 0.3),
         ]
     }
+
+    /// Straight down-sun (compass degrees): the antisolar point's bearing.
+    static let antisolarBearing: Float = 268.84
 
     /// Daylight film: 5,500 K, a slight vignette and a little grain.
     static func look(for name: String) -> CameraLook {

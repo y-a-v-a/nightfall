@@ -33,7 +33,11 @@ enum JettisonBuilder {
             // the soft upper pressed flat where it lies on it. Upright, the sole's rim and tread sink
             // in all round, so no daylight shows under its toe or heel.
             let bed: Float = pose == 0 ? 0.016 : 0.02
-            cluster.add(name, IG.slumpOnGround(IG.rest(local, t, sink: bed, terrain), band: pose == 0 ? 0.02 : 0.035, terrain))
+            var placed = IG.slumpOnGround(IG.rest(local, t, sink: bed, terrain), band: pose == 0 ? 0.02 : 0.035, terrain)
+            // The soil it knocked aside landing and pressed out settling: a low rim against it all round.
+            placed.add(IG.soilBerm(around: placed, height: pose == 0 ? 0.011 : 0.015, width: 0.04,
+                                   seed: UInt32(name.utf8.reduce(17) { ($0 &* 31 &+ Int($1)) & 0xFFFF }), terrain), m.dust)
+            cluster.add(name, placed)
         }
         for name in ["lioh.1", "lioh.2"] {
             let it = L.item(name)
@@ -362,19 +366,23 @@ enum JettisonBuilder {
             let nn = SIMD2(t.y, -t.x)
             return simd_dot(nn, outline[i]) >= 0 ? nn : -nn
         }
-        // Light blue silicone (it was moulded blue), greyed by the dust worked into it.
-        let blue = SIMD3<Float>(0.11, 0.17, 0.30)
+        // Blue silicone (it was moulded a strong mid blue), under the dark grey dust it walked in:
+        // packed into the tread and caked on the bottom and the lower rim, smeared in blotches up the
+        // sides, so the blue shows in patches and on the scuffed crowns, never as one even pastel band.
+        let blue = SIMD3<Float>(0.11, 0.19, 0.44)   // lighter than the dust on it, so the dust reads darker
+        // The dust as dark as the soil it came from (the rubber's 0.92 base and mottle texture multiply it).
+        let caked = ItemWeather.dustAlbedo / 0.92
         let soleLo: Float = 0.008, soleHi: Float = 0.034
 
-        // Dust worked into the silicone: thickest at the tread, mottled.
         func soleTone(_ g: MeshGeometry) -> MeshGeometry {
             var out = g
             for i in out.vertices.indices {
                 let p = out.vertices[i].position
-                let d = 1 - ItemTextures.smooth01((p.y - 0.004) / 0.024)
-                let mottle = Noise.perlin(p.x * 40, p.z * 40 + p.y * 30, seed: seed)
-                let k = min(1, 0.28 * d + 0.05 + 0.1 * mottle)
-                out.vertices[i].color = ColorMath.packRGBA8(SIMD4(simd_mix(blue, SIMD3(0.34, 0.32, 0.29), SIMD3(repeating: k)), 1))
+                let d = 1 - ItemTextures.smooth01((p.y - 0.004) / 0.022)
+                let mottle = Noise.perlin(p.x * 55, p.z * 55 + p.y * 40, seed: seed)
+                let blotch = Noise.perlin(p.x * 14 + 2.3, p.z * 14 - p.y * 9, seed: seed &+ 9)
+                let k = min(0.9, max(0.08, 0.24 + 0.42 * d + 0.75 * blotch + 0.16 * mottle))
+                out.vertices[i].color = ColorMath.packRGBA8(SIMD4(simd_mix(blue, caked, SIMD3(repeating: k)), 1))
             }
             return out
         }
@@ -420,17 +428,18 @@ enum JettisonBuilder {
         let foldPhase = rng.range(0, 6.28)
         // Fine enough (≈4 mm a cell) that a fold is a dozen cells a wave: at half this the folds'
         // facets mirrored the sky as wavy streaks over the metal cloth.
-        let nu = 88, nv = 56
+        let nu = 104, nv = 64
         // The cuff: the opening over the heel half, in grid cells.
-        let cutU0 = 6, cutU1 = 30, cutV0 = 16, cutV1 = 40
+        let cutU0 = 7, cutU1 = 35, cutV0 = 18, cutV1 = 46
         func upperPoint(_ u: Float, _ v: Float) -> SIMD3<Float> {
             let x = -len / 2 + len * u
             let w = halfWidth(x) * 0.985
             let h = topHeight(x) - y0
             let th = v * .pi
             let s = sin(th), c = cos(th)
-            // A rounded section, fullest a third of the way up, narrowing over the top.
-            let rise = pow(s, 0.72)
+            // A rounded section, fullest a third of the way up, narrowing over the top: soft cloth over
+            // no foot, so no straight walls or crisp shoulder.
+            let rise = pow(s, 0.82)
             var p = SIMD3<Float>(x, y0 + h * rise, -w * c * (1 + 0.12 * s) * (1 - 0.2 * rise * rise))
             // Empty: the shaft sags and leans, the cuff falls in.
             let shaft = 1 - smooth(0.30, 0.58, u)
@@ -456,6 +465,13 @@ enum JettisonBuilder {
             fold += 0.003 * shaft * crease(2 * .pi * (x * 0.8 + p.y * 0.9) / 0.062 + foldPhase * 1.7) * s
             let side = (1 - pow(s, 2)) * smooth(0.1, 0.3, u) * (1 - smooth(0.75, 0.95, u))
             fold += 0.0023 * side * crease(2 * .pi * (p.y - y0) / 0.058 + 1.3 * Noise.perlin(x * 6, c, seed: seed &+ 8))
+            // Fine compression wrinkles in patches where the cloth bunched over the instep and round the
+            // ankle: narrow ridges ~2 cm apart, slanting, sharper than the broad folds (a sharpened sine
+            // whose crests are narrower than its troughs), so the cloth reads as cloth.
+            let gather = Noise.perlin(x * 11 + 5, th * 1.4, seed: seed &+ 11)
+            let patch = smooth(0.22, 0.36, u) * (1 - smooth(0.86, 0.97, u)) * smooth(-0.15, 0.25, gather) * pow(s, 0.7)
+            let wave = sin(2 * .pi * (x * 0.85 - (p.y - y0) * 0.55 + 0.004 * th) / 0.021 + 4 * gather)
+            fold += 0.0017 * patch * (pow(0.5 + 0.5 * wave, 3) * 2 - 0.5)
             let normal = simd_normalize(SIMD3<Float>(0, s, -c))
             return p + normal * (fold + 0.0012 * Noise.perlin(x * 6 + 4, th * 0.9, seed: seed &+ 4))
         }
@@ -469,10 +485,16 @@ enum JettisonBuilder {
             // The weave in metres over the surface (up the sides, then across the top), so the steep
             // sides do not stretch it into streaks.
             tinted.vertices[i].uv0 = SIMD2(p.x, p.y - y0 + abs(p.z)) / ItemTextures.chromelUVScale
-            // Dust kicked up onto the lower few centimetres, fading upwards; no blotches.
-            let low = 1 - ItemTextures.smooth01((p.y - y0) / 0.06)
-            let mottle = Noise.perlin(p.x * 14 + 1, p.z * 14 + p.y * 10, seed: seed &+ 5)
-            tinted.vertices[i].color = ColorMath.packRGBA8(SIMD4(SIMD3(1, 0.99, 0.97) * (1 - 0.22 * low + 0.03 * mottle), 1))
+            // Dark grey dust walked into the weave: caked on the lower few centimetres and the toe, its
+            // upper edge ragged where it was kicked up in splashes, a lighter grime over the rest.
+            let u = (p.x + len / 2) / len
+            let blotch = Noise.perlin(p.x * 16 + 1, p.z * 16 + p.y * 11, seed: seed &+ 5)
+            let fine = Noise.perlin(p.x * 60 + 3, p.z * 60 - p.y * 45, seed: seed &+ 12)
+            let line = 0.045 + 0.03 * blotch + 0.025 * smooth(0.75, 1, u)
+            let low = 1 - ItemTextures.smooth01((p.y - y0 - line) / 0.035 + 0.5)
+            let grime = min(0.85, max(0, 0.8 * low + 0.1 + 0.12 * blotch + 0.05 * fine))
+            tinted.vertices[i].color = ColorMath.packRGBA8(SIMD4(simd_mix(SIMD3(1, 0.99, 0.97), SIMD3(0.34, 0.33, 0.31),
+                                                                          SIMD3(repeating: grime)), 1))
         }
         b.add(tinted, m.chromel)
         // Inside: the back of the cloth and the insole, in their own shade.
@@ -495,17 +517,43 @@ enum JettisonBuilder {
         var tg = IG.strap(tongue, width: 0.056, thickness: 0.004)
         IG.lumpy(&tg, seed: seed &+ 7, amount: 0.0012, scale: 40)
         b.add(IG.tint(IG.scaleUV(tg, ItemTextures.fabricUVScale), M.dustyWhite * 1.04), m.fabric)
-        // Two latching straps over the instep, following the upper, buckles on the outer side.
+        // Two latching straps over the instep: thick Beta webbing, following the upper, each through a
+        // wire buckle on the outer side and fastened with a snap near its end on the inner side.
+        func surfaceNormal(_ u: Float, _ v: Float) -> SIMD3<Float> {
+            let du = upperPoint(min(u + 0.01, 1), v) - upperPoint(max(u - 0.01, 0), v)
+            let dv = upperPoint(u, min(v + 0.01, 1)) - upperPoint(u, max(v - 0.01, 0))
+            var n = simd_normalize(simd_cross(du, dv))
+            let th = v * .pi
+            if simd_dot(n, SIMD3(0, sin(th), -cos(th))) < 0 { n = -n }
+            return n
+        }
         for (k, u) in [Float(0.47), 0.62].enumerated() {
             var path: [SIMD3<Float>] = []
-            for j in 0...12 {
-                let v = 0.03 + 0.94 * Float(j) / 12, th = v * .pi
-                path.append(upperPoint(u, v) + simd_normalize(SIMD3(0, sin(th) + 0.001, -cos(th))) * 0.0045)
+            for j in 0...16 {
+                let v = 0.03 + 0.94 * Float(j) / 16
+                path.append(upperPoint(u, v) + surfaceNormal(u, v) * 0.0055)
             }
-            b.add(IG.tint(IG.strap(path, width: 0.022, thickness: 0.003), M.dustyWhiteDeep), m.webbing)
-            let bk = upperPoint(u, 0.16 + Float(k) * 0.03)
-            b.add(Shapes.chamferedBox(size: SIMD3(0.03, 0.022, 0.005), chamfer: 0.0015, center: .zero)
-                  .transformed(by: IG.translation(bk + SIMD3(0, 0, -0.005)) * IG.rotation(-0.55, SIMD3(1, 0, 0))), m.aluminium)
+            var strap = IG.strap(path, width: 0.026, thickness: 0.0055)
+            IG.lumpy(&strap, seed: seed &+ UInt32(20 + k), amount: 0.0006, scale: 50)
+            b.add(IG.tint(strap, M.dustyWhiteDeep * 0.95), m.webbing)
+            // The buckle: a rounded wire frame standing proud of the strap, its centre bar under it.
+            let vb = 0.17 + Float(k) * 0.03
+            let n = surfaceNormal(u, vb)
+            let along = simd_normalize(upperPoint(u, vb + 0.02) - upperPoint(u, vb - 0.02))
+            let across = simd_normalize(simd_cross(n, along))
+            // (Small: a 3.4 cm frame of 3 mm wire, the strap's free end through it, the bar off centre.)
+            let c0 = upperPoint(u, vb) + n * 0.0105
+            let frame = [c0 + along * 0.011 + across * 0.0165, c0 - along * 0.011 + across * 0.0165,
+                         c0 - along * 0.011 - across * 0.0165, c0 + along * 0.011 - across * 0.0165]
+            b.add(Soft.loop(frame, radius: 0.0015, bend: 0.0035, sides: 6), m.aluminium)
+            b.add(Shapes.cylinder(from: c0 + along * 0.003 - across * 0.0165 - n * 0.0015,
+                                  to: c0 + along * 0.003 + across * 0.0165 - n * 0.0015, radius: 0.0013, segments: 6), m.aluminium)
+            // The snap: a domed stud near the strap's free end.
+            let vs = 0.8 - Float(k) * 0.04
+            let ns = surfaceNormal(u, vs)
+            let stud = Shapes.lathe([SIMD2(0, 0), SIMD2(0.0068, 0), SIMD2(0.0072, 0.0015), SIMD2(0.0058, 0.0035), SIMD2(0, 0.0042)], segments: 14)
+            b.add(stud.transformed(by: IG.translation(upperPoint(u, vs) + ns * 0.0105) * simd_float4x4(simd_quatf(from: SIMD3(0, 1, 0), to: ns))),
+                  m.brightMetal)
         }
         // Heel pull tab: a folded webbing loop stitched to the back of the collar.
         let heelTop = grid(2, nv / 2)
