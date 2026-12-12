@@ -645,18 +645,22 @@ enum LanderTextures {
                 let inPlaque = x >= px0 && x < px0 + pw && y >= py0 && y < py0 + ph
                 if inPlaque {
                     let m = mask[(y - py0) * pw + (x - px0)]
-                    // Brushed stainless: fine horizontal streaks, a soft sheen gradient.
+                    // Brushed stainless: fine horizontal streaks, a soft sheen gradient. A satin
+                    // brush (roughness 0.36-0.46) under a film of dust (a fifth diffuse): the plaque
+                    // leans back 35° with the strut, so a polished one mirrored the black sky and read
+                    // as dark glass in the shade; this one keeps a grey floor from the sunlit ground
+                    // and its black-filled engraving reads dark on it.
                     let su = Float(x - px0) / Float(pw), sv = Float(y - py0) / Float(ph)
                     let brush = Noise.tileable(su * 3, sv * 260, period: 260, seed: 111)
                     let cloud = Noise.fbm(su * 3, sv * 3, octaves: 3, seed: 112)
-                    let steel = 0.68 + 0.08 * brush + 0.05 * cloud
-                    let lin = steel * (1 - m) + 0.035 * m
+                    let steel = 0.62 + 0.1 * brush + 0.05 * cloud
+                    let lin = steel * (1 - m) + 0.03 * m
                     let s = UInt8(ColorMath.linearToSrgb(lin) * 255)
                     albedo[i] = s; albedo[i + 1] = s; albedo[i + 2] = UInt8(min(255, Float(s) * 1.01))
-                    let rough = (0.22 + 0.08 * brush) * (1 - m) + 0.75 * m
+                    let rough = (0.36 + 0.1 * brush) * (1 - m) + 0.8 * m
                     orm[i] = UInt8((1 - 0.4 * m) * 255)
                     orm[i + 1] = UInt8(rough * 255)
-                    orm[i + 2] = UInt8((1 - m) * 255)
+                    orm[i + 2] = UInt8(0.8 * (1 - m) * 255)
                     height[y * n + x] = -0.00025 * m + 0.000004 * brush
                 } else {
                     albedo[i] = colour[i]; albedo[i + 1] = colour[i + 1]; albedo[i + 2] = colour[i + 2]
