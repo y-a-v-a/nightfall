@@ -53,6 +53,10 @@ enum Cover {
     case tape
     /// Aluminised Mylar thermal blanket with a satin finish (the MESA's covers).
     case mylar
+    /// Quilted white beta-cloth thermal blanket (the MESA's): a thick cloth, soft folds.
+    case beta
+    /// The gold film over the footpads, dulled with dust.
+    case padGold
 }
 
 /// Shared state while building: the geometry batches, materials, randomness and ground.
@@ -74,22 +78,26 @@ struct LanderKit {
         switch c {
         case .amber: return m.amber
         case .gold: return m.gold
-        case .silver, .darkSilver: return m.silver
+        case .silver: return m.silver
+        case .darkSilver: return m.rim
         case .black: return m.black
         case .tape: return m.cloth
         case .mylar: return m.mylar
+        case .beta: return m.beta
+        case .padGold: return m.padFilm
         }
     }
 
     mutating func tint(_ c: Cover) -> SIMD3<Float> {
         switch c {
         case .amber: return LanderMaterials.Tint.amber(&rng)
-        case .gold: return LanderMaterials.Tint.gold(&rng)
+        case .gold, .padGold: return LanderMaterials.Tint.gold(&rng)
         case .silver: return LanderMaterials.Tint.silver(&rng)
         case .black: return LanderMaterials.Tint.black(&rng)
         case .darkSilver: return SIMD3(repeating: rng.range(0.26, 0.36))
         case .tape: return SIMD3(repeating: rng.range(0.09, 0.11))
         case .mylar: return SIMD3(repeating: rng.range(0.85, 1.0))
+        case .beta: return SIMD3(repeating: rng.range(0.9, 1.0))
         }
     }
 
@@ -136,6 +144,13 @@ struct LanderKit {
         s.smooth = true
         if c == .black {
             if style.uvScale == Blanket.Style.foil.uvScale { s.uvScale = 1 }
+        } else if c == .beta {
+            // Thick quilted cloth: soft folds at a quarter of the style's crease relief, its
+            // texture square to the sheet (0.5 m a repeat: `LanderTextures.betaMaps`).
+            s.slope = (style.slope.lowerBound * 0.25)...(style.slope.upperBound * 0.25)
+            s.facetTint = min(style.facetTint, 0.03)
+            s.uvScale = 2
+            s.uvTwist = 0
         } else {
             s.slope = (style.slope.lowerBound * filmRelief)...(style.slope.upperBound * filmRelief)
             let w = min(style.width.upperBound, filmCreaseWidth)

@@ -84,17 +84,23 @@ enum LanderEquipment {
                  inside: p + n, style: .taut, pinned: [.v0])
     }
 
-    /// The MESA pallet, swung down and out: aluminium frame and compartments, the emptied TV and
-    /// rock-box bays open with their covers hanging, the tool bay still covered and strapped,
-    /// shreds of the pulled-off blankets, handles, and its support cables. (Three closed white
-    /// covers read as a plain white box.)
+    /// The MESA pallet, swung down and out: aluminium frame and compartments wrapped in quilted
+    /// white beta-cloth blankets with grey seam tapes and Velcro tabs, the emptied TV and rock-box
+    /// bays open with their covers hanging over the sides, the tool bay still covered and
+    /// strapped, shreds of the pulled-off blankets, handles; the hinge on two clevis brackets at
+    /// the stage's lower edge, the two support cables to the top of the bay, and the release
+    /// lanyard up to the porch. (A white box with no hinge seemed to float in front of the leg.)
+    /// On its own random stream: the rest of the stage keeps its sheets whatever is drawn here.
     static func pallet(_ kit: inout LanderKit, _ f: FaceFrame) {
+        let resume = kit.rng
+        kit.rng = resume.fork("mesa.pallet")
+        defer { kit.rng = resume }
         let (h, ax, ln, up) = mesaFrame()
         let sz = mesaSize
         func P(_ a: Float, _ l: Float, _ d: Float) -> SIMD3<Float> { h + ax * a + ln * l + up * d }
         let axes = (ax, ln, up)
         let alu = kit.m.satin
-        // Base plate (the old outer face, blanket gone) and the working face's frame.
+        // Base plate (the old outer face) and the working face's frame.
         kit.box(centre: P(0, sz.y / 2, 0.01), axes: axes, size: SIMD3(sz.x, sz.y, 0.02), kit.m.black)
         // Box of thin aluminium: closed sides and ends, compartments open on the working face.
         for a in [-sz.x / 2, sz.x / 2] {
@@ -112,28 +118,30 @@ enum LanderEquipment {
         for l in [Float(0.012), sz.y * 0.36, sz.y * 0.68, sz.y - 0.012] {
             kit.box(centre: P(0, l, sz.z), axes: axes, size: SIMD3(sz.x + 0.03, 0.025, 0.025), alu, chamfer: 0.003)
         }
-        // Stiffening ribs on the sides.
-        for a in [-sz.x / 2 - 0.004, sz.x / 2 + 0.004] {
-            for l in stride(from: Float(0.15), to: sz.y, by: 0.22) {
-                kit.box(centre: P(a, l, sz.z / 2), axes: axes, size: SIMD3(0.006, 0.02, sz.z - 0.04), alu)
-            }
-        }
         // Lip rails on the working face.
         for a in [-sz.x / 2, sz.x / 2] { kit.rod(P(a, 0, sz.z), P(a, sz.y, sz.z), radius: 0.012, alu) }
-        // The outer sides: white beta-cloth thermal blanket, nearly flat over the side walls. (A
-        // crinkled mirror foil there mirrored the ground's rocks: "a photo of rocks".)
-        for a in [-sz.x / 2 - 0.012, sz.x / 2 + 0.012] {
-            var st = Blanket.Style.taut
-            st.billow = 0.006
-            st.cell = 0.03
-            kit.skin(.tape, P(a, 0.02, 0.02), P(a, sz.y - 0.02, 0.02), P(a, 0.02, sz.z - 0.02), P(a, sz.y - 0.02, sz.z - 0.02),
-                     inside: P(0, sz.y / 2, sz.z / 2), style: st, tint: SIMD3(repeating: kit.rng.range(1.1, 1.25)))
+
+        // The blankets: quilted beta cloth over the two sides, the underside and the free end, each
+        // a little slack, so it shows soft folds and the quilting's cushions catch the light.
+        var bs = Blanket.Style.taut
+        bs.billow = 0.012
+        bs.lumps = 0.006
+        bs.lumpScale = 0.2
+        bs.cell = 0.02
+        bs.pin = 0.04
+        let centre = P(0, sz.y / 2, sz.z / 2)
+        let o: Float = 0.012
+        for a in [-sz.x / 2 - o, sz.x / 2 + o] {
+            kit.skin(.beta, P(a, 0.02, 0.01), P(a, sz.y + 0.005, 0.01), P(a, 0.02, sz.z - 0.015), P(a, sz.y + 0.005, sz.z - 0.015),
+                     inside: centre, style: bs)
         }
-        // The side blankets are sewn in panels over the bay dividers and held at the corners: grey
-        // seam tapes across them, a darker Velcro tab at each corner, a strip of tape along the
-        // working face's edge. (Plain white sides read as a bare box.)
-        let saved = kit.rng
-        for a in [-sz.x / 2 - 0.016, sz.x / 2 + 0.016] {
+        kit.skin(.beta, P(-sz.x / 2 - o, 0.03, -o), P(sz.x / 2 + o, 0.03, -o), P(-sz.x / 2 - o, sz.y + 0.005, -o),
+                 P(sz.x / 2 + o, sz.y + 0.005, -o), inside: centre, style: bs)
+        kit.skin(.beta, P(-sz.x / 2 - o, sz.y + o, -o), P(sz.x / 2 + o, sz.y + o, -o), P(-sz.x / 2 - o, sz.y + o, sz.z - 0.02),
+                 P(sz.x / 2 + o, sz.y + o, sz.z - 0.02), inside: centre, style: bs)
+        // Seam tapes over the bay dividers, a strip of tape along the working face's edge, a grey
+        // Velcro tab at each corner.
+        for a in [-sz.x / 2 - 0.02, sz.x / 2 + 0.02] {
             let s: Float = a > 0 ? 1 : -1
             var ts = Blanket.Style.taut
             ts.billow = 0.002
@@ -144,76 +152,125 @@ enum LanderEquipment {
                          style: ts, tint: SIMD3(repeating: tint))
             }
             for l in [sz.y * 0.36, sz.y * 0.68] {
-                strip(l - 0.012, l + 0.012, 0.03, sz.z - 0.03, tint: kit.rng.range(0.55, 0.65))
+                strip(l - 0.014, l + 0.014, 0.02, sz.z - 0.03, tint: kit.rng.range(0.5, 0.6))
             }
-            strip(0.04, sz.y - 0.04, sz.z - 0.045, sz.z - 0.02, tint: kit.rng.range(0.6, 0.7))
-            for l in [Float(0.06), sz.y - 0.06] {
-                for d in [Float(0.05), sz.z - 0.07] {
-                    strip(l - 0.025, l + 0.025, d - 0.018, d + 0.018, tint: 0.16, lift: 0.003)
+            strip(0.04, sz.y - 0.02, sz.z - 0.05, sz.z - 0.02, tint: kit.rng.range(0.55, 0.65))
+            for l in [Float(0.07), sz.y - 0.07] {
+                for d in [Float(0.05), sz.z - 0.09] {
+                    strip(l - 0.03, l + 0.03, d - 0.022, d + 0.022, tint: 0.2, lift: 0.003)
                 }
             }
         }
-        kit.rng = saved
-        // Hinge.
-        kit.rod(P(-sz.x / 2 - 0.05, 0, 0), P(sz.x / 2 + 0.05, 0, 0), radius: 0.02, kit.m.darkMetal, sides: 12)
+        hinge(&kit, f, P: P, axes: axes)
 
         // The working face: three bays. The two nearest the hinge were emptied on the surface and
         // stand open, their covers peeled back over the pallet's sides and hanging (`openBays`); the
-        // far one, the tools and bags, is still under its thermal-blanket cover tucked in at the
-        // frame (white beta cloth), what is stowed under it showing as outlines (`mesaStowage`),
-        // strapped down.
+        // far one, the tools and bags, is still under its blanket cover tucked in at the frame,
+        // what is stowed under it showing as outlines (`mesaStowage`), strapped down.
         let bays: [ClosedRange<Float>] = [0.012...(sz.y * 0.36), (sz.y * 0.36)...(sz.y * 0.68), (sz.y * 0.68)...(sz.y - 0.012)]
         let half = sz.x / 2 - 0.012
         let face = sz.z + 0.004
         openBays(&kit, bays: Array(bays.prefix(2)), P: P, axes: axes)
-        for (k, bay) in bays.enumerated() where k == 2 {
-            let l0 = bay.lowerBound + 0.008, l1 = bay.upperBound - 0.008
-            let items = mesaStowage.filter { $0.l > l0 && $0.l < l1 }
-            let height: (Float, Float) -> Float = { a, l in mesaCover(a, l, items: items) }
-            var st = Blanket.Style.taut
-            st.billow = 0.008
-            st.cell = 0.022
-            st.lumps = 0.003
-            let base: Blanket.Base = { s, t in (P(-half + s, l0 + t, face), up) }
-            kit.sheet(k == 1 ? .mylar : .tape, size: SIMD2(2 * half, l1 - l0), style: st, base: base,
-                      extra: { s, t in height(-half + s, l0 + t) }, tint: k == 1 ? nil : SIMD3(repeating: kit.rng.range(1.15, 1.3)))
-            // Two straps across the cover, buckled near one side.
-            for f in [Float(0.3), 0.72] {
-                let l = l0 + (l1 - l0) * f
-                strap(&kit, from: P(-half - 0.02, l, face), to: P(half + 0.02, l, face), up: up, along: ax,
-                      height: { a in height(a, l) + 0.013 }, buckleAt: kit.rng.range(0.2, 0.35))
-            }
+        let l0 = bays[2].lowerBound + 0.008, l1 = bays[2].upperBound - 0.008
+        let items = mesaStowage.filter { $0.l > l0 && $0.l < l1 }
+        let height: (Float, Float) -> Float = { a, l in mesaCover(a, l, items: items) }
+        var st = bs
+        st.billow = 0.008
+        st.lumps = 0.003
+        let base: Blanket.Base = { s, t in (P(-half + s, l0 + t, face), up) }
+        kit.sheet(.beta, size: SIMD2(2 * half, l1 - l0), style: st, base: base, extra: { s, t in height(-half + s, l0 + t) })
+        // Two straps across the cover, buckled near one side.
+        for fr in [Float(0.3), 0.72] {
+            let l = l0 + (l1 - l0) * fr
+            strap(&kit, from: P(-half - 0.02, l, face), to: P(half + 0.02, l, face), up: up, along: ax,
+                  height: { a in height(a, l) + 0.013 }, buckleAt: kit.rng.range(0.2, 0.35))
         }
 
-        // Blanket shreds left on the frame, hanging under it.
-        for _ in 0..<7 {
-            let l = kit.rng.range(0.1, sz.y - 0.1)
+        // Blanket shreds left on the frame by the tool bay (the hanging covers have the other two),
+        // and at the free end.
+        for _ in 0..<4 {
+            let l = kit.rng.range(sz.y * 0.72, sz.y - 0.08)
             let a = kit.rng.chance(0.5) ? -sz.x / 2 : sz.x / 2
-            shred(&kit, at: P(a * 1.02, l, 0.0), facing: ax * (a > 0 ? 1 : -1), across: ln, length: 0.1...0.25)
+            shred(&kit, at: P(a * 1.03, l, 0.0), facing: ax * (a > 0 ? 1 : -1), across: ln, length: 0.1...0.22)
         }
-        for _ in 0..<3 {
-            shred(&kit, at: P(kit.rng.range(-0.4, 0.4), sz.y + 0.01, 0.0), facing: ln, across: ax, length: 0.15...0.35)
+        for _ in 0..<2 {
+            shred(&kit, at: P(kit.rng.range(-0.35, 0.35), sz.y + 0.02, -0.01), facing: ln, across: ax, length: 0.12...0.28)
         }
-        // Support cables to the top corners of the opening.
+        // The two support cables, from the free end's corners up to the top corners of the bay,
+        // with a swaged eye at each end and a turnbuckle near the pallet.
         for (a, u) in [(-sz.x / 2, mesaOpening.u.lowerBound), (sz.x / 2, mesaOpening.u.upperBound)] {
-            let start = P(a, sz.y - 0.02, sz.z)
-            let end = f.point(u - (a < 0 ? -0.05 : 0.05), mesaOpening.y.upperBound - 0.05, out: 0.02)
-            kit.rod(start, end, radius: 0.0035, kit.m.darkMetal, sides: 6)
+            let start = P(a + (a < 0 ? -0.03 : 0.03), sz.y - 0.05, sz.z - 0.02)
+            let end = f.point(u - (a < 0 ? -0.06 : 0.06), mesaOpening.y.upperBound - 0.06, out: 0.025)
+            let d = simd_normalize(end - start)
+            kit.rod(start, end, radius: 0.0045, kit.m.aluminium, sides: 8)
+            kit.rod(start + d * 0.12, start + d * 0.24, radius: 0.009, kit.m.darkMetal, sides: 10)
+            kit.box(centre: start, axes: axes, size: SIMD3(0.03, 0.05, 0.03), kit.m.darkMetal, chamfer: 0.004)
+            kit.box(centre: end, axes: (f.eu, SIMD3(0, 1, 0), f.n), size: SIMD3(0.05, 0.06, 0.03), kit.m.darkMetal, chamfer: 0.004)
         }
-        // Handles: the D-ring of the release lanyard at the far end, a grab bar on each side.
-        let dl = sz.y + 0.002
+        // Handles: the D-ring of the release lanyard at the free end, a grab bar on each side.
+        let dl = sz.y + 0.016
         let dr: [SIMD3<Float>] = [P(-0.07, dl, sz.z - 0.03), P(-0.07, dl + 0.06, sz.z - 0.03), P(0.07, dl + 0.06, sz.z - 0.03),
                                   P(0.07, dl, sz.z - 0.03)]
         for i in 0..<3 { kit.rod(dr[i], dr[i + 1], radius: 0.006, kit.m.aluminium, sides: 8) }
-        ribbon(&kit, [P(0, dl + 0.06, sz.z - 0.03), P(0.02, dl + 0.1, sz.z - 0.12), P(0.03, dl + 0.11, sz.z - 0.3)], width: 0.018)
+        lanyard(&kit, from: P(0, dl + 0.06, sz.z - 0.03))
         for s in [Float(-1), 1] {
-            let a = s * (sz.x / 2 + 0.045)
-            let g0 = P(s * (sz.x / 2 + 0.01), sz.y * 0.8, sz.z * 0.55), g1 = P(s * (sz.x / 2 + 0.01), sz.y * 0.95, sz.z * 0.55)
+            let a = s * (sz.x / 2 + 0.06)
+            let g0 = P(s * (sz.x / 2 + 0.02), sz.y * 0.8, sz.z * 0.55), g1 = P(s * (sz.x / 2 + 0.02), sz.y * 0.95, sz.z * 0.55)
             let o0 = P(a, sz.y * 0.8, sz.z * 0.55), o1 = P(a, sz.y * 0.95, sz.z * 0.55)
             kit.rod(g0, o0, radius: 0.007, kit.m.aluminium, sides: 8)
             kit.rod(o0, o1, radius: 0.008, kit.m.aluminium, sides: 8)
             kit.rod(o1, g1, radius: 0.007, kit.m.aluminium, sides: 8)
         }
+    }
+
+    /// The MESA's hinge at the bay's lower edge: a pin across the pallet's end through two knuckles
+    /// on the pallet and, outboard of them, two clevis brackets bolted to the stage (cheek plates
+    /// from the face out to the pin on a mounting flange), with the pin's heads.
+    static func hinge(_ kit: inout LanderKit, _ f: FaceFrame, P: (Float, Float, Float) -> SIMD3<Float>,
+                      axes: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)) {
+        let sz = mesaSize
+        let reach = sz.x / 2 + 0.1
+        kit.rod(P(-reach, 0, 0), P(reach, 0, 0), radius: 0.013, kit.m.darkMetal, sides: 16)
+        // Hinge leaf along the pallet's end and its knuckles.
+        kit.box(centre: P(0, 0.03, 0.006), axes: axes, size: SIMD3(sz.x, 0.06, 0.012), kit.m.darkMetal, chamfer: 0.002)
+        for s in [Float(-1), 1] {
+            let a = s * (sz.x / 2 - 0.09)
+            kit.rod(P(a - 0.06, 0, 0), P(a + 0.06, 0, 0), radius: 0.026, kit.m.satin, sides: 18)
+            kit.box(centre: P(a, 0.045, 0.012), axes: axes, size: SIMD3(0.12, 0.09, 0.02), kit.m.satin, chamfer: 0.003)
+        }
+        // Clevis brackets on the stage, either side of the pallet.
+        let pin = P(0, 0, 0)
+        let uMid = (mesaOpening.u.lowerBound + mesaOpening.u.upperBound) / 2
+        let pinOut = simd_dot(pin - f.point(uMid, 0, out: 0), f.n)
+        for s in [Float(-1), 1] {
+            let a = s * (sz.x / 2 + 0.05)
+            let u = uMid + a
+            for c in [Float(-0.022), 0.022] {
+                let plate = f.point(u + c, pin.y + 0.02, out: pinOut / 2 + 0.01)
+                kit.box(centre: plate, axes: (f.n, SIMD3(0, 1, 0), f.eu), size: SIMD3(pinOut + 0.05, 0.1, 0.008), kit.m.satin, chamfer: 0.002)
+            }
+            kit.box(centre: f.point(u, pin.y + 0.03, out: 0.006), axes: (f.n, SIMD3(0, 1, 0), f.eu), size: SIMD3(0.012, 0.16, 0.09),
+                    kit.m.darkMetal, chamfer: 0.003)
+            for bolt in [Float(-0.05), 0.09] {
+                kit.rod(f.point(u, pin.y + 0.03 + bolt, out: 0.012), f.point(u, pin.y + 0.03 + bolt, out: 0.022), radius: 0.009,
+                        kit.m.aluminium, sides: 6)
+            }
+            // The pin's heads.
+            kit.rod(P(s * (reach - 0.012), 0, 0), P(s * reach, 0, 0), radius: 0.022, kit.m.aluminium, sides: 12)
+        }
+    }
+
+    /// The MESA release lanyard: a white cord from the pallet's D-ring up to the porch, where the
+    /// commander pulled it, hanging in a shallow curve.
+    static func lanyard(_ kit: inout LanderKit, from a: SIMD3<Float>) {
+        let x0 = LanderLayout.beamEnd + 0.02
+        let b = SIMD3(x0 + 0.18, LanderLayout.porchHeight - 0.03, LanderLayout.porchWidth / 2 + 0.02)
+        let sag: Float = 0.12
+        let pts = (0...28).map { i -> SIMD3<Float> in
+            let t = Float(i) / 28
+            return a + (b - a) * t - SIMD3(0, sag * 4 * t * (1 - t), 0)
+        }
+        kit.add(Shapes.tinted(Soft.tube(pts, radius: 0.004, sides: 6), SIMD3(repeating: 1.2)), kit.m.cloth)
     }
 
     /// The MESA's emptied bays, open on the working face. Near the hinge the TV camera's bay: its
@@ -279,32 +336,12 @@ enum LanderEquipment {
                            width: 0.022)
                 }
             }
-            // The cover, peeled off over the side and hanging: its inner edge along the frame, the
-            // rest fallen under its own stiffness. White beta cloth, the TV bay's on the far side.
+            // The cover, peeled off over the side and hanging from the frame's edge in folds. The TV
+            // bay's on the far side.
             let s: Float = k == 0 ? -1 : 1
             let edge = s * (half + 0.03)
-            let e0 = P(edge, l0 + 0.01, sz.z + 0.006), e1 = P(edge, l1 - 0.01, sz.z + 0.006)
-            // Straight down from the frame's edge runs along the pallet's side wall (the working face
-            // is tilted 45°), so the cover first lies out over the edge, then falls clear of the wall.
-            let out = ax * s
-            let m0 = e0 + out * kit.rng.range(0.1, 0.14) + up * 0.02 + down * 0.05
-            let m1 = e1 + out * kit.rng.range(0.13, 0.18) + up * 0.02 + down * 0.06
-            let h0 = m0 + out * 0.01 + down * kit.rng.range(0.24, 0.3) + ln * kit.rng.range(0.0, 0.04)
-            let h1 = m1 + out * 0.03 + down * kit.rng.range(0.26, 0.34) + ln * kit.rng.range(-0.06, -0.01)
-            // Limp and creased from being stowed folded: a crinkled sheet, not a board.
-            var st = Blanket.Style.foil
-            st.billow = 0.045
-            st.cell = 0.03
-            st.lumps = 0.012
-            let tint = SIMD3<Float>(repeating: kit.rng.range(1.15, 1.3))
-            let inside = P(0, lm, sz.z * 0.3)
-            for (a0, a1, b0, b1) in [(e0, e1, m0, m1), (m0, m1, h0, h1)] {
-                kit.skin(.tape, a0, a1, b0, b1, inside: inside, style: st, pinned: [.v0], tint: tint)
-                let back = (a1 - a0 == .zero ? up : simd_normalize(simd_cross(a1 - a0, b0 - a0))) * 0.004
-                let bk = simd_dot(back, inside - a0) > 0 ? back : -back
-                kit.skin(.tape, a1 + bk, a0 + bk, b1 + bk, b0 + bk, inside: inside + (a0 - inside) * 3, style: .taut, pinned: [.v0],
-                         tint: tint * 0.8)
-            }
+            hangingCover(&kit, from: P(edge, l0 + 0.012, sz.z + 0.006), to: P(edge, l1 - 0.012, sz.z + 0.006), out: ax * s,
+                         drop: kit.rng.range(0.72, 0.84))
             // Its two straps, undone, hanging from the frame on the other side with their buckles.
             for fr in [Float(0.3), 0.72] {
                 let l = l0 + ll * fr
@@ -315,6 +352,76 @@ enum LanderEquipment {
                 ribbon(&kit, pts, width: 0.025)
                 kit.box(centre: pts[3] + down * 0.012, axes: (ln, ax, down), size: SIMD3(0.035, 0.008, 0.03), kit.m.aluminium, chamfer: 0.002)
             }
+        }
+    }
+
+    /// A bay cover peeled off the MESA and hanging over the pallet's side from the frame's edge
+    /// `e0`…`e1`: it rolls out over the edge (`out`, away from the pallet) and falls straight down
+    /// `drop` metres, standing off the side wall, in a few big vertical folds that open towards
+    /// its uneven hem (a stiff quilted blanket, not a sheet of foil). Two-sided: quilted beta cloth
+    /// out, the aluminised Mylar liner towards the pallet; a grey binding tape round its free edges.
+    static func hangingCover(_ kit: inout LanderKit, from e0: SIMD3<Float>, to e1: SIMD3<Float>, out: SIMD3<Float>, drop: Float) {
+        let length = simd_distance(e0, e1)
+        let along = (e1 - e0) / length
+        let y = SIMD3<Float>(0, 1, 0)
+        // The roll over the edge: the cloth's direction turns from 20° above `out` to straight down
+        // over its first `roll` metres (a table of offsets along `out` and up).
+        let roll: Float = 0.11
+        let a0: Float = 0.35, a1: Float = -.pi / 2
+        let steps = 24
+        var table: [SIMD2<Float>] = [.zero]
+        for i in 1...steps {
+            let a = a0 + (a1 - a0) * (Float(i) - 0.5) / Float(steps)
+            table.append(table[i - 1] + SIMD2(cos(a), sin(a)) * (roll / Float(steps)))
+        }
+        func curve(_ s: Float) -> (offset: SIMD2<Float>, angle: Float) {
+            if s >= roll { return (table[steps] + SIMD2(0, -(s - roll)), a1) }
+            let x = max(s, 0) / roll * Float(steps)
+            let i = min(Int(x), steps - 1)
+            return (table[i] + (table[i + 1] - table[i]) * (x - Float(i)), a0 + (a1 - a0) * max(s, 0) / roll)
+        }
+        let seed = UInt32(truncatingIfNeeded: kit.rng.next())
+        let phase = kit.rng.range(0, 2 * .pi), wave = kit.rng.range(0.13, 0.17)
+        let swing = kit.rng.range(-0.08, 0.08)
+        // The hem: uneven by a few centimetres.
+        func reach(_ u: Float) -> Float { drop * (0.93 + 0.07 * Noise.fbm(u / 0.2, 3.7, octaves: 2, seed: seed)) }
+        func frame(_ u: Float, _ v: Float) -> (p: SIMD3<Float>, n: SIMD3<Float>, s: Float) {
+            let s = v / drop * reach(u)
+            let (o, a) = curve(s)
+            // Below the roll the cover drifts a little along the edge, as it fell.
+            let drift = along * (swing * max(s - roll, 0))
+            let p = e0 + along * u + out * o.x + y * o.y + drift
+            return (p, simd_normalize(out * -sin(a) + y * cos(a)), s)
+        }
+        // Folds: a few big ones, from nothing at the frame to ±3.5 cm at the hem.
+        let fold: (Float, Float) -> Float = { u, v in
+            let s = v / drop * reach(u)
+            let k = CrinkleField.smooth((s - roll * 0.5) / 0.3)
+            let w = sin(2 * .pi * u / wave + phase + 1.2 * Noise.fbm(u / 0.25, s / 0.3, octaves: 2, seed: seed &+ 1))
+            return k * (0.004 + 0.032 * min(s / 0.75, 1)) * w
+        }
+        var st = Blanket.Style.taut
+        st.billow = 0
+        st.borderLift = 0
+        st.lumps = 0.004
+        st.lumpScale = 0.12
+        st.cell = 0.018
+        st.pin = 0.03
+        let size = SIMD2(length, drop)
+        // The cloth, out, and the liner 6 mm behind it (its folds followed exactly).
+        kit.sheet(.beta, size: size, style: st, pinned: [.v0], base: { u, v in let f = frame(u, v); return (f.p, f.n) }, extra: fold)
+        var back = st
+        back.lumps = 0
+        kit.sheet(.mylar, size: size, style: back, pinned: [.v0], base: { u, v in let f = frame(u, v); return (f.p - f.n * 0.006, -f.n) },
+                  extra: { u, v in -fold(u, v) }, tint: SIMD3(repeating: kit.rng.range(0.7, 0.8)))
+        // Binding tape round the free edges.
+        let n = 30
+        func edgePoint(_ u: Float, _ v: Float) -> SIMD3<Float> { let f = frame(u, v); return f.p + f.n * (fold(u, v) - 0.003) }
+        let hem = (0...n).map { edgePoint(Float($0) / Float(n) * length, drop) }
+        let side0 = (0...n).map { edgePoint(0, Float($0) / Float(n) * drop) }
+        let side1 = (0...n).map { edgePoint(length, Float($0) / Float(n) * drop) }
+        for path in [hem, side0, side1] {
+            kit.add(Shapes.tinted(Soft.tube(path, radius: 0.0045, sides: 6), SIMD3(repeating: 0.75)), kit.m.cloth)
         }
     }
 

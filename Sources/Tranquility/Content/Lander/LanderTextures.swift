@@ -588,6 +588,61 @@ enum LanderTextures {
         }
     }
 
+    // MARK: MESA thermal blanket (white beta cloth over the insulation), one repeat = 0.5 m
+
+    /// Stitch lines per repeat each way: the blanket is quilted in 12.5 cm squares.
+    static let betaQuilt: Float = 4
+
+    /// The MESA blanket's relief (m) at tile point (u, v) ∈ [0, 1)²: low cushions between the stitch lines,
+    /// a groove where the thread pulls the layers together, a tack at every crossing, soft
+    /// handling wrinkles and the weave of the cloth.
+    static func betaHeight(_ u: Float, _ v: Float) -> Float {
+        let q = betaQuilt
+        let fu = (u * q).truncatingRemainder(dividingBy: 1), fv = (v * q).truncatingRemainder(dividingBy: 1)
+        // Cushion: domed between the lines, pulled down into them.
+        let cushion = 0.0028 * pow(max(sin(.pi * fu) * sin(.pi * fv), 0), 0.45)
+        let du = min(fu, 1 - fu) / q * 0.5, dv = min(fv, 1 - fv) / q * 0.5   // metres to the nearest line
+        let groove = 0.0006 * (exp(-(du / 0.0015) * (du / 0.0015)) + exp(-(dv / 0.0015) * (dv / 0.0015)))
+        let tack = 0.0008 * exp(-(du * du + dv * dv) / (0.004 * 0.004))
+        let wrinkle = 0.0016 * Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 4, seed: 141)
+        let weave = 0.00005 * (sin(u * 2 * .pi * 128) * sin(v * 2 * .pi * 128))
+        return cushion - groove - tack + wrinkle + weave
+    }
+
+    /// The MESA's thermal blanket: white beta cloth, aged to a warm off-white and smudged grey
+    /// with the dust the crew's gloves brought to it, quilted in 12.5 cm squares (darker thread
+    /// in the grooves, a tack at each crossing). Matte, a faint sheen on the cushions. (The plain
+    /// cloth material read as a flat white CG box.)
+    static func betaMaps(size n: Int = 512) -> (albedo: TextureAsset, normal: TextureAsset, orm: TextureAsset) {
+        let q = betaQuilt
+        func lines(_ u: Float, _ v: Float) -> (line: Float, tack: Float) {
+            let fu = (u * q).truncatingRemainder(dividingBy: 1), fv = (v * q).truncatingRemainder(dividingBy: 1)
+            let du = min(fu, 1 - fu) / q * 0.5, dv = min(fv, 1 - fv) / q * 0.5
+            let line = max(exp(-(du / 0.0012) * (du / 0.0012)), exp(-(dv / 0.0012) * (dv / 0.0012)))
+            return (line, exp(-(du * du + dv * dv) / (0.0035 * 0.0035)))
+        }
+        let albedo = TextureGen.color(name: "lander.beta.albedo", width: n) { u, v in
+            let (line, tack) = lines(u, v)
+            let grime = Noise.tileableFBM(u * 5 + 0.7, v * 5, period: 5, octaves: 4, seed: 142)
+            let smudge = Noise.tileableFBM(u * 14, v * 14 + 0.3, period: 14, octaves: 3, seed: 143)
+            var c = SIMD3<Float>(0.6, 0.585, 0.55)
+            // Dust worked into the weave in broad patches, finer smudges where it was handled.
+            let dust = min(max((grime - 0.45) * 1.6, 0), 0.4) + min(max((smudge - 0.62) * 1.5, 0), 0.2)
+            c = c * (1 - dust) + SIMD3(0.3, 0.285, 0.26) * dust
+            c *= 1 - 0.18 * line
+            c *= 1 - 0.35 * tack
+            return SIMD4(c, 1)
+        }
+        let normal = TextureGen.normalMap(name: "lander.beta.normal", width: n, texelSize: 0.5 / Float(n), strength: 1) { u, v in
+            betaHeight(u, v)
+        }
+        let orm = TextureGen.orm(name: "lander.beta.orm", width: n / 2) { u, v in
+            let (line, tack) = lines(u, v)
+            return SIMD3(1 - 0.25 * line - 0.3 * tack, 1 - 0.05 * line, 1)
+        }
+        return (albedo, normal, orm)
+    }
+
     // MARK: Labels atlas: plaque, "UNITED STATES" placard, flag decal
 
     /// Where each label sits in the atlas (uv rectangles: origin top-left, size).

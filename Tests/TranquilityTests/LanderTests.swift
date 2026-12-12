@@ -357,7 +357,7 @@ final class LanderTests: XCTestCase {
         func local(_ g: MeshGeometry?) -> [SIMD3<Float>] {
             (g?.vertices ?? []).map { m.transformPoint($0.position) }
         }
-        let shell = local(k.batch.parts[k.m.silver]), cover = local(k.batch.parts[k.m.gold])
+        let shell = local(k.batch.parts[k.m.rim]), cover = local(k.batch.parts[k.m.padFilm])
         XCTAssertFalse(shell.isEmpty)
         XCTAssertFalse(cover.isEmpty)
         let R = LanderLayout.padDiameter / 2
@@ -529,7 +529,8 @@ final class LanderTests: XCTestCase {
         XCTAssertGreaterThan(tris, 200_000)
         XCTAssertLessThanOrEqual(tris, 1_500_000)
         // The quilted black blankets added ~39 k triangles to the 551 k stage, the taped bundles,
-        // the MESA's covers and the pad rings a few more; the stage stays under 750 k.
+        // the MESA's covers, its hinge and hanging beta-cloth covers, the pad rings and the strut
+        // bands' rounded edges a few more; the stage stays under 750 k (747 k).
         XCTAssertLessThanOrEqual(tris, 750_000, "blanket geometry within its budget")
         print("lander.stage triangles: \(tris)")
         let draws = scene.instances.reduce(0) { $0 + scene.meshes[$1.mesh.index].submeshes.count }

@@ -116,7 +116,7 @@ enum LanderGear {
                 let ln = simd_normalize(SIMD3(-dydr * cos(th), 1, -dydr * sin(th)))
                 return (m.transformPoint(local), simd_normalize(m.upperLeft3x3 * ln))
             }
-            kit.sheet(.gold, size: SIMD2(ringCirc, r0 - r1), style: ps, pinned: [.v0, .v1], wrapU: true, base: topBase,
+            kit.sheet(.padGold, size: SIMD2(ringCirc, r0 - r1), style: ps, pinned: [.v0, .v1], wrapU: true, base: topBase,
                       tint: tint * kit.rng.range(0.94, 1.0))
         }
 
