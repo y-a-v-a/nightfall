@@ -35,7 +35,7 @@ enum JettisonBuilder {
             let bed: Float = pose == 0 ? 0.016 : 0.02
             var placed = IG.slumpOnGround(IG.rest(local, t, sink: bed, terrain), band: pose == 0 ? 0.02 : 0.035, terrain)
             // The soil it knocked aside landing and pressed out settling: a low rim against it all round.
-            placed.add(IG.soilBerm(around: placed, height: pose == 0 ? 0.011 : 0.015, width: 0.04,
+            placed.add(IG.soilBerm(around: placed, height: pose == 0 ? 0.008 : 0.01, width: 0.022, shade: 0.5,
                                    seed: UInt32(name.utf8.reduce(17) { ($0 &* 31 &+ Int($1)) & 0xFFFF }), terrain), m.dust)
             cluster.add(name, placed)
         }
