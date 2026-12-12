@@ -423,6 +423,90 @@ enum IG {
         return out
     }
 
+    /// The soil a heavy thing pushed aside as it came down and settled: a low, lumpy rim heaped
+    /// against it all round where it meets the ground (world space, for a regolith material). The
+    /// outline is found from the placed batch's vertices within `contact` of the soil, as a radius
+    /// per bearing round their middle (so a shoe gets a shoe-shaped rim, not a circle); the rim
+    /// stands `height` against the object, runs `width` out and sinks 2 mm under the ground at its
+    /// foot so it merges with the soil. Its inside edge tucks a centimetre under the object. uvs are
+    /// world x, z in metres; vertex colour a slight mottle round `shade` (`ItemWeather.depositShade`: at
+    /// 0.93 the rim drew a pale ring round the shoe).
+    static func soilBerm(around placed: MeshBatch, height: Float, width: Float, contact: Float = 0.012,
+                         shade: Float = ItemWeather.depositShade,
+                         seed: UInt32, _ terrain: LunarTerrain) -> MeshGeometry {
+        var pts: [SIMD2<Float>] = []
+        var all: [(SIMD2<Float>, Float)] = []
+        for k in placed.order {
+            for v in placed.parts[k]!.vertices {
+                let c = v.position.y - terrain.height(x: v.position.x, z: v.position.z)
+                all.append((SIMD2(v.position.x, v.position.z), c))
+                if c < contact { pts.append(SIMD2(v.position.x, v.position.z)) }
+            }
+        }
+        if pts.count < 12 {
+            // Nothing quite touches: take the lowest tenth.
+            let sorted = all.sorted { $0.1 < $1.1 }
+            pts = sorted.prefix(max(12, sorted.count / 10)).map(\.0)
+        }
+        guard pts.count >= 3 else { return MeshGeometry() }
+        let centre = pts.reduce(SIMD2<Float>.zero, +) / Float(pts.count)
+        let bins = 96
+        var radius = [Float](repeating: -1, count: bins)
+        for p in pts {
+            let d = p - centre
+            let a = atan2(d.y, d.x)
+            let b = (Int(((a / (2 * .pi) + 1) * Float(bins)).rounded(.down)) % bins + bins) % bins
+            radius[b] = max(radius[b], simd_length(d))
+        }
+        // Empty bins: the larger of their nearest filled neighbours; then smooth the outline.
+        for i in 0..<bins where radius[i] < 0 {
+            var l = i, r = i
+            while radius[(l + bins) % bins] < 0 && i - l < bins { l -= 1 }
+            while radius[r % bins] < 0 && r - i < bins { r += 1 }
+            radius[i] = max(radius[(l + bins) % bins], radius[r % bins], 0.01)
+        }
+        for _ in 0..<3 {
+            let r0 = radius
+            for i in 0..<bins {
+                radius[i] = max(r0[i], 0.25 * r0[(i + bins - 1) % bins] + 0.5 * r0[i] + 0.25 * r0[(i + 1) % bins])
+            }
+        }
+        // Rows across the rim: from under the object's edge, up its face, over the crest and down
+        // to below the ground.
+        let rows: [Float] = [-0.012, -0.004, 0, 0.12, 0.25, 0.4, 0.55, 0.7, 0.85, 1.0]
+        var g = MeshGeometry()
+        for i in 0...bins {
+            let k = i % bins
+            let a = (Float(k) + 0.5) / Float(bins) * 2 * .pi
+            let dir = SIMD2(cos(a), sin(a))
+            // How much soil was pushed out on this side: lumpy, never nothing.
+            let amount = 0.55 + 0.45 * Noise.perlin(cos(a) * 1.6 + 3, sin(a) * 1.6, seed: seed)
+            for o in rows {
+                let off = o < 0.05 ? o : o * width
+                let p = centre + dir * (radius[k] + off)
+                let s = ItemTextures.smooth01(max(o, 0))
+                // Steep against the object, a rounded crest a fifth of the way out, a long tail.
+                var h = height * amount * (o <= 0 ? 1 : (1 - s) * (1 - s) * (1 + 0.8 * s))
+                h += height * 0.35 * Noise.perlin(p.x * 70 + 1.3, p.y * 70, seed: seed &+ 1) * (1 - s)
+                h -= 0.002 * s
+                let y = terrain.height(x: p.x, z: p.y) + max(h, -0.003) - (o < 0 ? 0.004 : 0)
+                let mottle = shade + 0.04 * Noise.perlin(p.x * 40, p.y * 40 + 7, seed: seed &+ 2)
+                g.vertices.append(Vertex(position: SIMD3(p.x, y, p.y), normal: SIMD3(0, 1, 0), uv0: p,
+                                         color: ColorMath.packRGBA8(SIMD4(SIMD3(repeating: mottle), 1))))
+            }
+        }
+        let row = UInt32(rows.count)
+        for i in 0..<UInt32(bins) {
+            for j in 0..<row - 1 {
+                let a = i * row + j, b = a + 1, c = a + row, d = c + 1
+                let pa = g.vertices[Int(a)].position, pb = g.vertices[Int(b)].position, pc = g.vertices[Int(c)].position
+                if simd_cross(pb - pa, pc - pa).y >= 0 { g.indices += [a, b, d, a, d, c] } else { g.indices += [a, d, b, a, c, d] }
+            }
+        }
+        recomputeNormals(&g)
+        return g
+    }
+
     // MARK: Crumpled foil
 
     /// A crumpled sheet roughly `size` across in local XZ, relief in +Y (y ≥ 0), with torn

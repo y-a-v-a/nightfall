@@ -129,17 +129,22 @@ enum FlagBuilder {
                 // Irregular folds: the spacing wanders (warped coordinate), each fold slants
                 // its own way and some stand prouder than others.
                 let sw = s + 0.07 * Noise.perlin(s * 2.1, 0.37, seed: seed &+ 8)
-                let arg = 2 * .pi * sw / 0.33 + phase + 1.6 * tn + 2.6 * Noise.perlin(s * 1.4, tn * 1.3, seed: seed &+ 7)
+                let arg = 2 * .pi * sw / 0.26 + phase + 1.6 * tn + 2.6 * Noise.perlin(s * 1.4, tn * 1.3, seed: seed &+ 7)
                 let ripple = sin(arg)
                 let strength = max(0.15, 0.7 + 1.1 * Noise.perlin(s * 3.2 + 7, tn * 1.4, seed: seed &+ 9))
-                let amp = (0.026 * pow(max(0, 1 - tn), 1.3)) * strength + 0.006
+                let amp = (0.017 * pow(max(0, 1 - tn), 1.3)) * strength + 0.005
                 var along = s * k - 0.35 * amp * cos(arg)   // folds fall over sideways
                 var down = t * 0.985 + 0.008 * Noise.perlin(s * 3, t * 3, seed: seed)
                 // Slow drapes over the uneven soil.
                 along += 0.03 * Noise.perlin(s * 1.3 + 3, t * 1.3, seed: seed &+ 1)
                 down += 0.02 * Noise.perlin(s * 1.1, t * 1.1 + 5, seed: seed &+ 2)
-                var h = amp * (0.5 + 0.5 * ripple)
-                h += 0.008 * max(0, Noise.perlin(s * 4, t * 4, seed: seed &+ 3) + 0.2)
+                // Thin nylon lying slack: flat between the folds, each fold a narrow ridge where the cloth
+                // doubled over (a raised power of the wave: crests a few centimetres wide, not the broad
+                // swells of a cushion), and a scatter of small sharp creases across them.
+                var h = amp * pow(0.5 + 0.5 * ripple, 3.5) * 1.15
+                let small = sin(2 * .pi * (s * 0.8 + t * 0.6) / 0.09 + 3 * Noise.perlin(s * 3 + 1, t * 3, seed: seed &+ 14))
+                h += 0.0045 * pow(0.5 + 0.5 * small, 6) * max(0, Noise.perlin(s * 3.5 + 9, t * 3.5, seed: seed &+ 15) + 0.15)
+                h += 0.004 * max(0, Noise.perlin(s * 4, t * 4, seed: seed &+ 3) + 0.2)
                 // The top hem wraps the bar: rises to its top over the first few centimetres.
                 h = max(h, barHeight * max(0, 1 - t / 0.05))
                 // The hoist edge sits just clear of the staff.
