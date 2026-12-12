@@ -40,7 +40,7 @@ enum EarthTexture {
                     let distance = coast(latitude: lat, longitude: longitudes[x], point: p, seed: key)
                     let surface = surfaceColor(latitude: lat, longitude: longitudes[x], point: p,
                                                distance: distance, seed: key)
-                    let cloud = cloudOpacity(latitude: lat, point: p, seed: key)
+                    let cloud = cloudOpacity(latitude: lat, point: p, inland: distance, seed: key)
                     let color = mix(surface, SIMD3(0.7, 0.72, 0.74), cloud)
                     let i = (y * width + x) * 4
                     for c in 0..<3 {
@@ -173,44 +173,68 @@ enum EarthTexture {
         return color
     }
 
-    /// A low-pressure system: centre (unit vector in the `sphere` frame), angular radius
-    /// (radians), how far its core is wound (radians), and whether it has an eye.
-    private struct Vortex {
+    /// A weather system: a low with its cloud, placed in the frame of `sphere`.
+    ///
+    /// A mid-latitude depression is a comma: a long frontal band trailing equatorward and west from
+    /// the low, wound into a spiral head round the centre by the low's turning, and a broad cloud
+    /// shield ahead of it, poleward and east. A tropical cyclone is a tight bright disc with spiral
+    /// arms and an eye.
+    private struct Cyclone {
         var centre: SIMD3<Float>
+        /// Unit vectors east and north at the centre.
+        var east: SIMD3<Float>
+        var north: SIMD3<Float>
+        /// Angular radius of the head (radians); every other size is in these radii.
         var radius: Float
+        /// How far the centre is wound (radians, signed: `sphere` is a mirror, so the northern,
+        /// anticlockwise lows turn negative here).
         var twist: Float
-        var eye: Bool
+        /// +1 north, −1 south.
+        var hemisphere: Float
+        /// Length of the trailing front (radii) and how much it curves.
+        var tail: Float
+        var bend: Float
+        var tropical: Bool
     }
 
-    /// The weather of a July night: depressions along both storm tracks (the southern one in
-    /// winter, deeper and more of them) and two tropical cyclones, placed from the seed.
-    /// `sphere` maps east to +z with north +y, a mirror of the view from outside, so a
-    /// northern cyclone (anticlockwise seen from above) winds with a negative angle here.
-    private static func vortices(seed: UInt32) -> [Vortex] {
-        // (latitude, longitude, radius °, twist, eye)
-        let table: [(Float, Float, Float, Float, Bool)] = [
-            // Mature lows wind their cloud a turn or less (more and they read as whirlpools), each its own size.
-            (55, -160, 10, 1.3, false), (61, -35, 8, 1.1, false), (50, 158, 6, 0.9, false), (46, -130, 5, 0.8, false),
-            (-51, -148, 11, 1.4, false), (-57, -80, 7, 1.0, false), (-46, 28, 9, 1.2, false), (-55, 112, 12, 1.3, false),
-            (-43, 168, 5, 0.8, false),
-            (17, 133, 3.2, 3.6, true), (14, -112, 2.6, 3.2, true),
+    /// The weather of a July night (northern summer, southern winter). The storm tracks carry a
+    /// family of depressions each, the southern one deeper and more of them; two tropical cyclones
+    /// in the northern Pacific. Positions are jittered by the seed. The disc the Moon sees is the
+    /// Pacific (the sub-lunar point is near 6° S, 153° W), so most of them are there.
+    private static func cyclones(seed: UInt32) -> [Cyclone] {
+        // (latitude, longitude, radius °, twist, tail, tropical)
+        let table: [(Float, Float, Float, Float, Float, Bool)] = [
+            // Northern storm track (summer: fewer and weaker).
+            (52, -165, 9, 1.6, 2.6, false), (47, -128, 7, 1.3, 2.4, false), (58, -40, 8, 1.5, 2.8, false),
+            (55, 150, 8, 1.4, 2.5, false), (60, 40, 7, 1.2, 2.2, false),
+            // Southern storm track (winter: a depression every 50-70° of longitude).
+            (-50, -170, 11, 1.9, 3.0, false), (-56, -118, 10, 1.7, 3.2, false), (-48, -72, 9, 1.6, 2.8, false),
+            (-53, -15, 11, 1.8, 3.0, false), (-47, 45, 10, 1.7, 2.9, false), (-55, 100, 11, 1.9, 3.1, false),
+            (-46, 148, 8, 1.5, 2.6, false),
+            // Tropical cyclones: a typhoon east of the Philippines, a hurricane off Mexico.
+            (17, 133, 3.4, 4.2, 0, true), (14, -114, 2.8, 3.8, 0, true),
         ]
         return table.enumerated().map { k, e in
             let j = SIMD2(noise(SIMD3(Float(k) * 3.7, 0.5, 1.5), seed: seed &+ 801), noise(SIMD3(1.5, Float(k) * 3.7, 0.5), seed: seed &+ 802))
-            let lat = e.0 + j.x * (e.4 ? 2 : 5), lon = e.1 + j.y * (e.4 ? 4 : 14)
-            let sign: Float = lat > 0 ? -1 : 1
-            return Vortex(centre: sphere(latitude: lat, longitude: lon), radius: e.2 * .pi / 180, twist: sign * e.3, eye: e.4)
+            let lat = e.0 + j.x * (e.5 ? 2 : 4), lon = e.1 + j.y * (e.5 ? 4 : 10)
+            let h: Float = lat > 0 ? 1 : -1
+            let l = lon * .pi / 180, f = lat * .pi / 180
+            return Cyclone(centre: sphere(latitude: lat, longitude: lon),
+                           east: SIMD3(-sin(l), 0, cos(l)),
+                           north: SIMD3(-sin(f) * cos(l), cos(f), -sin(f) * sin(l)),
+                           radius: e.2 * .pi / 180, twist: -h * e.3, hemisphere: h, tail: e.4 * 1.25,
+                           bend: 0.3 + 0.1 * j.x, tropical: e.5)
         }
     }
 
-    private static let vortexCache = VortexCache()
-    private final class VortexCache: @unchecked Sendable {
+    private static let cycloneCache = CycloneCache()
+    private final class CycloneCache: @unchecked Sendable {
         private let lock = NSLock()
-        private var stored: [UInt32: [Vortex]] = [:]
-        func vortices(_ seed: UInt32) -> [Vortex] {
+        private var stored: [UInt32: [Cyclone]] = [:]
+        func cyclones(_ seed: UInt32) -> [Cyclone] {
             lock.lock(); defer { lock.unlock() }
             if let v = stored[seed] { return v }
-            let v = EarthTexture.vortices(seed: seed)
+            let v = EarthTexture.cyclones(seed: seed)
             stored[seed] = v
             return v
         }
@@ -223,63 +247,126 @@ enum EarthTexture {
         return p * k + simd_cross(c, p) * s + c * simd_dot(c, p) * (1 - k)
     }
 
-    /// Cloud cover in [0, 1]. Built as the weather is: the latitude belts of July (the ITCZ a
-    /// narrow line of convective clusters a few degrees north of the equator, the subtropical
-    /// highs mostly clear but for stratocumulus decks off the western coasts, the storm tracks
-    /// broad and streaky), the westerlies drawing mid-latitude cloud out east-west, the
-    /// depressions winding it into spiral bands round their centres, and the tropical cyclones
-    /// tight bright discs with spiral arms and an eye. A fine field of cells and streets gives
-    /// every deck a ragged edge.
-    private static func cloudOpacity(latitude: Float, point: SIMD3<Float>, seed: UInt32) -> Float {
-        var p = point
-        var core: Float = 0, eye: Float = 0
-        for v in vortexCache.vortices(seed) {
-            let d = simd_length(point - v.centre)   // chord ≈ angle at these sizes
-            guard d < v.radius * 4.5 else { continue }   // the turn there is < 0.1 % of the core's
-            let x = d / v.radius
-            // Wound hardest at the centre, less outwards: the differential turn draws the
-            // field into a band or two of spiral cloud, not a whirlpool.
-            p = rotate(p, about: v.centre, by: v.twist * (0.7 * exp(-x * x) + 0.3 * exp(-x * x / 4)))
-            if v.eye { core = max(core, exp(-x * x * 1.6)) }
-            if v.eye { eye = max(eye, exp(-pow(d / (v.radius * 0.09), 2))) }
-        }
+    /// How much a band along the great circle from `a` to `b` covers `p`: `width` (radians) across, fading
+    /// in over the first and out over the last `fade` of its length.
+    @inline(__always)
+    private static func band(_ p: SIMD3<Float>, from a: SIMD3<Float>, to b: SIMD3<Float>, width: Float, fade: Float = 0.15) -> Float {
+        let n = simd_normalize(simd_cross(a, b))
+        let across = simd_dot(p, n)
+        guard abs(across) < width * 3 else { return 0 }
+        let total = acos(min(1, simd_dot(a, b)))
+        let along = atan2(simd_dot(simd_cross(a, p), n), simd_dot(a, p)) / total
+        return exp(-pow(across / width, 2)) * smooth(-fade, fade, along) * (1 - smooth(1 - fade, 1 + fade, along))
+    }
+
+    /// Cloud cover in [0, 1], built as the weather is rather than as an even noise.
+    ///
+    ///   - The depressions of the storm tracks: comma clouds, a frontal band a few hundred km wide
+    ///     trailing thousands of km equatorward and west, wound into a spiral head round the low, a
+    ///     shield ahead; clear, cellular air behind them.
+    ///   - The tropical cyclones: bright discs with spiral arms and an eye.
+    ///   - The belts: the ITCZ a narrow line of convective clusters a few degrees north of the
+    ///     equator, the South Pacific Convergence Zone slanting south-east from New Guinea, the
+    ///     monsoon over India and South-East Asia; the subtropical highs and the deserts clear but for
+    ///     trade cumulus and the stratocumulus decks off the western coasts.
+    ///   - Fine cells and tufts that break every edge, so decks read as crisp shapes from afar.
+    private static func cloudOpacity(latitude: Float, point: SIMD3<Float>, inland distance: Float, seed: UInt32) -> Float {
         let lat = abs(latitude)
-        // Zonal stretch: features ~3× longer east-west in the westerlies, ~1.5× in the trades.
-        let zonal: Float = 1.5 + 1.6 * smooth(28, 45, lat) * (1 - smooth(68, 80, lat))
-        let q = SIMD3(p.x, p.y * zonal, p.z)
-        let w0 = q * 2.4
+        // The summer continents away from the monsoon have less stratiform cloud than the oceans.
+        let inland = smooth(0, 2, distance)
+        let lon = atan2(point.z, point.x) * 180 / .pi
+        // Large, gentle warp so no band is ruler-straight.
+        let w0 = point * 3.1
         let warp = SIMD3(noise(w0, seed: seed &+ 101), noise(w0 + SIMD3(7, 3, 11), seed: seed &+ 102),
                          noise(w0 + SIMD3(13, 9, 2), seed: seed &+ 103))
-        let systems = fractal(q * 4.2 + warp * 0.55, seed: seed &+ 211, octaves: 5)
-        let cells = fractal(SIMD3(p.x, p.y * zonal * 0.8, p.z) * 34 + warp * 1.4, seed: seed &+ 307, octaves: 4)
-        // Streets and fibres: a high-frequency, strongly stretched field for cirrus and cloud streets.
+        let wp = simd_normalize(point + warp * 0.035)
+
+        // Depressions and tropical cyclones. Each winds the texture it carries (`p`, the point the
+        // breakup noise is read at) and lays its own cloud.
+        var p = point
+        var systems: Float = 0, core: Float = 0, eye: Float = 0, behind: Float = 0
+        // Fronts are ragged: their edges wander and they break into segments along their length.
+        let wobble = fractal(point * 11 + warp * 1.2, seed: seed &+ 701, octaves: 3)
+        let breaks = noise(point * 26 + warp * 2, seed: seed &+ 702)
+        for c in cycloneCache.cyclones(seed) {
+            let d = simd_length(wp - c.centre)   // chord ≈ angle at these sizes
+            let reach = c.tropical ? 4.5 : 1.2 + c.tail
+            guard d < c.radius * reach else { continue }
+            let x = d / c.radius
+            // Wound hardest at the centre, less outwards: a straight band through the low becomes a
+            // comma, its inner end wrapped into the head.
+            let turn = c.twist * (0.75 * exp(-x * x) + 0.25 * exp(-x * x / 5))
+            let q3 = rotate(wp, about: c.centre, by: turn)
+            p = rotate(p, about: c.centre, by: turn)
+            let u = simd_dot(q3 - c.centre, c.east) / c.radius, w = simd_dot(q3 - c.centre, c.north) / c.radius
+            if c.tropical {
+                // A dense disc, spiral arms out to ~3 radii, the eye.
+                let theta = atan2(w, u)
+                let arms = 0.5 + 0.5 * cos(2 * theta + c.hemisphere * 2.4 * log(max(x, 0.05)))
+                core = max(core, exp(-x * x * 1.3))
+                systems = max(systems, exp(-x * x * 1.3) * 0.9 + arms * exp(-x * x / 6) * 0.45)
+                eye = max(eye, exp(-pow(d / (c.radius * 0.1), 2)))
+                continue
+            }
+            // The trailing front: from the head, equatorward and a little west, curving east as it goes.
+            let ax = SIMD2<Float>(-0.38, -0.925 * c.hemisphere)
+            let along = u * ax.x + w * ax.y
+            let acrossRaw = -u * ax.y + w * ax.x
+            let across = acrossRaw + c.hemisphere * c.bend * along * along + wobble * 0.3
+            let width = 0.27 + 0.2 * exp(-max(along, 0) * 1.2)
+            let front = exp(-pow(across / width, 2)) * smooth(-0.4, 0.15, along) * (1 - smooth(c.tail * 0.55, c.tail, along)) * (1 - 0.45 * smooth(0.6, 1.6, along) * smooth(0, 0.4, breaks))
+            // The head, poleward and west of the low (wound into a spiral by the turn above), and the
+            // shield ahead of the warm front, poleward and east.
+            let head = exp(-(pow(u + 0.15, 2) + pow(w - 0.35 * c.hemisphere, 2)) / 0.45)
+            let shield = exp(-(pow(u - 0.85, 2) * 0.7 + pow(w - 0.45 * c.hemisphere, 2)) / 0.5)
+            systems = max(systems, max(front, max(head * 0.95, shield * 0.7)))
+            // Cold air behind the front (poleward and west of it): open cells, no deck.
+            behind = max(behind, exp(-(pow(u + 1.1, 2) + pow(w + 0.3 * c.hemisphere, 2)) / 1.4) * (1 - front))
+        }
+
+        // Breakup: medium systems for the variety of real decks, cells and tufts for their texture.
+        let zonal: Float = 1.4 + 1.2 * smooth(28, 45, lat) * (1 - smooth(68, 80, lat))
+        let q = SIMD3(p.x, p.y * zonal, p.z)
+        let masses = fractal(q * 5.5 + warp * 0.6, seed: seed &+ 211, octaves: 4)
+        let cells = fractal(SIMD3(p.x, p.y * zonal * 0.8, p.z) * 38 + warp * 1.4, seed: seed &+ 307, octaves: 3)
         let fibres = fractal(SIMD3(p.x, p.y * 4, p.z) * 18 + warp * 0.8, seed: seed &+ 401, octaves: 3)
-        // In the tropics cloud comes in clusters of small convective cells, not broad decks; the cells
-        // gather where the larger systems are (strewn evenly they read as popcorn from afar).
-        let tropic = 1 - smooth(16, 30, lat)
-        let gathered = 0.4 + 0.6 * smooth(-0.15, 0.25, systems)
-        var weather = systems * (0.85 - 0.3 * tropic) + cells * (0.3 + 0.08 * tropic) * gathered + fibres * 0.2 * (1 - tropic)
-        // Belts (July): the ITCZ near 8° N, the subtropical highs, the storm tracks (the southern
-        // winter one stronger), the polar caps.
-        let itcz = exp(-pow((latitude - 8) / 5.5, 2))
-        let subtropics = smooth(13, 21, lat) * (1 - smooth(31, 39, lat))
-        let storm = smooth(35, 47, lat) * (1 - smooth(66, 76, lat)) * (latitude < 0 ? 1.15 : 0.9)
-        // Marine stratocumulus over the cold currents off California, Peru and Namibia.
-        let lon = atan2(point.z, point.x) * 180 / .pi
+        let clusters = fractal(point * 9 + warp * 1.5, seed: seed &+ 601, octaves: 4) + 0.3 * masses
+
+        // The belts (July).
+        let itcz = exp(-pow((latitude - 7.5 - 3 * warp.x) / 4, 2))
+        let spcz = band(wp, from: sphere(latitude: -6, longitude: 150), to: sphere(latitude: -30, longitude: -138), width: 0.055)
         func box(_ la0: Float, _ la1: Float, _ lo0: Float, _ lo1: Float) -> Float {
             smooth(la0 - 4, la0 + 2, latitude) * (1 - smooth(la1 - 2, la1 + 4, latitude))
                 * smooth(lo0 - 6, lo0 + 3, lon) * (1 - smooth(lo1 - 3, lo1 + 6, lon))
         }
+        let monsoon = box(8, 27, 68, 110)
         let deck = max(box(18, 34, -138, -118), max(box(-26, -6, -92, -74), box(-28, -10, -6, 12)))
-        weather += itcz * (0.16 + 0.12 * cells) - subtropics * 0.22 + storm * 0.1 + core * 0.3 + deck * (0.16 + 0.2 * cells)
+        let desert = max(box(14, 33, -16, 58), max(box(-30, -18, 118, 142), box(24, 36, -118, -104)))
+        let subtropics = smooth(13, 20, lat) * (1 - smooth(33, 40, lat))
+        let storm = smooth(36, 46, lat) * (1 - smooth(66, 76, lat)) * (latitude < 0 ? 1.0 : 0.75)
+        let polar = smooth(62, 72, lat) * (latitude < 0 ? 0.9 : 0.6)
+
+        var weather: Float = -0.04
+        // The systems, ragged inside: thin spots and brighter cores.
+        weather += systems * (0.42 + 0.6 * masses + 0.12 * cells + 0.1 * fibres)
+        weather += core * 0.25
+        // Convective clusters: the ITCZ, the SPCZ, the monsoon.
+        let convective = max(itcz, max(spcz * 0.9, monsoon * 0.8))
+        weather += convective * (0.05 + 0.5 * smooth(-0.05, 0.35, clusters)) * (0.7 + 0.4 * cells)
+        // Between the systems in the storm tracks: scattered masses and cirrus streaks, open cells behind fronts.
+        weather += storm * (1 - inland * 0.5) * (0.0 + 0.4 * smooth(-0.05, 0.35, masses) + 0.1 * fibres) * (1 - 0.6 * systems)
+        weather += behind * storm * smooth(0.0, 0.3, cells) * 0.3
+        // Trade cumulus: a fine sparse speckle over the subtropical oceans; the decks off the western coasts.
+        weather += (1 - subtropics * 0.3) * (1 - inland * 0.5) * smooth(0.05, 0.4, cells) * smooth(-0.05, 0.3, masses) * 0.26
+        weather += deck * (0.12 + 0.24 * smooth(-0.1, 0.3, cells))
+        weather -= subtropics * 0.08 + desert * 0.3
+        weather += polar * (0.18 + 0.12 * masses)
         let density = weather + 0.1
         // Cloud has edges: from far off a deck ends within a few tens of kilometres, its margin
         // broken into tufts and streets, and inside it the tops are bright with only thin gaps.
-        // The fine field (cells some tens of km across) roughens the margin before a narrow threshold cuts it,
-        // so the decks read as crisp white shapes rather than a soft fog of noise.
         let tufts = fractal(SIMD3(p.x, p.y * zonal * 0.8, p.z) * 90 + warp * 2.2, seed: seed &+ 503, octaves: 3)
-        let edged = density + 0.07 * tufts + 0.03 * cells
-        var cover = smooth(0.05, 0.14, edged) * (0.72 + 0.28 * smooth(0.12, 0.42, density))
+        let edged = density + 0.07 * tufts + 0.04 * cells
+        var cover = smooth(0.05, 0.14, edged) * (0.5 + 0.5 * smooth(0.12, 0.5, density))
         cover *= 1 - eye
         return cover
     }
