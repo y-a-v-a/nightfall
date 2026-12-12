@@ -221,6 +221,29 @@ struct LanderKit {
         add(g, material(c))
     }
 
+    /// A band of tape round a wrapped tube of `radius` from `a` to `b`: smooth, standing `lift`
+    /// proud of the tube with its edges pressed down onto the wrap over the last 5 mm, so it reads as
+    /// a clean ring of tape that covers the joint under it. (A crinkled open sleeve 9 mm proud
+    /// showed its edges and the wrap's creases poking through it: tape peeling off in a spiral.)
+    mutating func band(_ c: Cover, from a: SIMD3<Float>, to b: SIMD3<Float>, radius: Float, lift: Float = 0.007) {
+        let length = simd_distance(a, b)
+        let edge: Float = 0.005
+        let (base, size) = Blanket.tube(from: a, to: b, radius: { v in
+            let k = CrinkleField.smooth(min(v, length - v) / edge)
+            return radius + 0.0025 + (lift - 0.0025) * k
+        })
+        var s = Blanket.Style.taut
+        s.slope = 0.0001...0.0002
+        s.density = 1
+        s.billow = 0
+        s.lumps = 0.0004
+        s.borderLift = 0
+        // Round (28 facets about the strut) but coarse along it: the lift is at the two edges.
+        s.cell = 0.015
+        s.cellU = size.x / 28
+        sheet(c, size: size, style: s, pinned: [.v0, .v1], wrapU: true, base: base)
+    }
+
     /// A blanket bundle: black blanket wrapped loosely round whatever sits under it (the RCS
     /// plume and landing-gear deployment fittings and the tank bulges at the stage's corners, a
     /// strut's collar) and taped, about `radii` across about `centre`, its long axis `axis`.
@@ -246,7 +269,19 @@ struct LanderKit {
         s.hem = 0
         s.cell = cell
         s.facetTint = 0.02
-        sheet(c, size: b.size, style: s, pinned: [], wrapU: true, base: b.surface(out: 0))
+        let fs = Self.filmStyle(c, s)
+        let t = tint(c)
+        var g = Blanket.sheet(size: b.size, style: fs, rng: &rng, pinned: [], wrapU: true, tint: t, base: b.surface(out: 0))
+        // Black blanket in the stitched quilt (`LanderTextures.quiltMaps`), a whole number of its tiles
+        // round the girth so the stitching meets at the seam: a tailored cover, not a bin bag.
+        if c == .black {
+            let tile = 2 * LanderTextures.quiltLattice.pitch, rows = 2 * LanderTextures.quiltLattice.step
+            let ku = max(1, (b.size.x / tile).rounded()) / b.size.x / fs.uvScale, kv = 1 / rows / fs.uvScale
+            for i in g.vertices.indices { g.vertices[i].uv0 *= SIMD2(ku, kv) }
+        }
+        let (clean, dusty) = Self.settleDust(g, bias: c == .black ? 0.025 : 0)
+        add(clean, c == .black ? m.quilt : material(c))
+        if !dusty.indices.isEmpty { add(dusty, m.dusty) }
         // The tapes: a belt round the girth and a strip over the top, lying on the blanket. (On
         // their own draws: the stage's later sheets keep theirs.)
         let saved = rng

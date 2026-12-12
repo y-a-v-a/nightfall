@@ -417,7 +417,7 @@ final class LanderTests: XCTestCase {
         // Built: the blanket and its tapes.
         var (_, k) = kit()
         k.bundle(.black, centre: SIMD3(0, 3.2, 0), radii: SIMD3(0.15, 0.12, 0.13))
-        XCTAssertNotNil(k.batch.parts[k.m.black])
+        XCTAssertNotNil(k.batch.parts[k.m.quilt], "a stitched blanket")
         XCTAssertGreaterThan(k.batch.parts[k.m.cloth]?.indices.count ?? 0, 100, "taped")
     }
 

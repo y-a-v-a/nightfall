@@ -169,9 +169,7 @@ enum LanderGear {
             kit.wrap(c, from: a + d * t, to: a + d * (t + seg), radius: radius, bulge: kit.rng.range(0.003, 0.008))
             if t > 0 {
                 let bc = bands[kit.rng.int(bands.count)]
-                var s = Blanket.Style.taut
-                s.cell = 0.012
-                kit.wrap(bc, from: a + d * (t - 0.022), to: a + d * (t + 0.022), radius: radius + 0.009, style: s, bulge: 0.002)
+                kit.band(bc, from: a + d * (t - 0.022), to: a + d * (t + 0.022), radius: radius)
             }
             t += seg
             k += 1
@@ -205,11 +203,7 @@ enum LanderGear {
             for i in 0..<n {
                 let p0 = a + (b - a) * (Float(i) / Float(n)), p1 = a + (b - a) * (Float(i + 1) / Float(n))
                 kit.wrap(c, from: p0, to: p1, radius: 0.033, bulge: 0.006)
-                if i > 0 {
-                    var s = Blanket.Style.taut
-                    s.cell = 0.012
-                    kit.wrap(.gold, from: p0 - d * 0.02, to: p0 + d * 0.02, radius: 0.04, style: s, bulge: 0.002)
-                }
+                if i > 0 { kit.band(.gold, from: p0 - d * 0.02, to: p0 + d * 0.02, radius: 0.033, lift: 0.01) }
             }
             _ = len
             kit.rod(b, end, radius: 0.024, kit.m.darkMetal, sides: 12)
