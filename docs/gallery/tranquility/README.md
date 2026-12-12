@@ -44,14 +44,14 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 | ![tv](tv.png) | The TV camera on its stand, at the end of the cable | `tv` |
 | ![jettison](jettison.png) | What was thrown out of the hatch before lift-off: the backpacks, the overshoes, the LiOH canisters and trash bags, each settled into the soil | `jettison` |
 | ![jettison.sun](jettison.sun.png) | The sunlit edge of the pile, looking south out of the stage's shadow: a LiOH canister and the conveyor strap, a trash bag, a backpack on its side | `jettison.sun` |
-| ![overshoes](overshoes.png) | The lunar overshoes in the stage’s shadow, one with the sole up: the blue silicone tread that made the prints, the woven Chromel-R metal-cloth upper, the straps | `overshoes` |
+| ![overshoes](overshoes.png) | The lunar overshoes in the stage’s shadow, one with the sole up: the blue silicone tread that made the prints, the woven Chromel-R metal-cloth upper, the straps; grey trampled soil round them, its clods and grains lit only by the sunlit ground beyond the shadow | `overshoes` |
 | ![tools.close](tools.close.png) | The tongs and the gnomon left by the equipment bay, looking down on them in the sunlit band between the strut shadows: the tongs flat on the soil, the gnomon on two legs with its rod fallen on its gimbal | `tools.close` |
 | ![ground.bootprint](ground.bootprint.png) | One bootprint (after AS11-40-5878) | `ground.bootprint` |
 | ![ground.upsun](ground.upsun.png) | The ground looking into the sun | `ground.upsun` |
 | ![ground.littlewest](ground.littlewest.png) | From Little West's rim, 60 m east, back to the stage through a 100 mm lens | `ground.littlewest` |
 | ![ground.lroc](ground.lroc.png) | The site from straight above, as the Lunar Reconnaissance Orbiter sees it | `ground.lroc` |
-| ![earth](earth.png) | The Earth through a 400 mm lens: the phase lit from the Sun, the thin blue limb | `earth` |
-| ![earthrise](earthrise.png) | The Earth over the descent stage through a 95 mm lens, from low by its north-east corner: the north leg's strut in full sun climbing to the deck, the Earth above and to the right of where it meets the stage (after AS11-40-5924, whose ascent stage left in 1969) | `earthrise` |
+| ![earth](earth.png) | The Earth through a 400 mm lens: the phase lit from the Sun, the thin blue limb; the Pacific’s weather of a July day, frontal bands trailing from the southern storm track’s depressions, trade cumulus and clear subtropical highs | `earth` |
+| ![earthrise](earthrise.png) | The Earth over the descent stage through a 45 mm lens, from low off the sunlit aft face: the amber foil and black quilted quads in full sun, the aft leg's gold strut climbing to the deck, the Earth in the black sky above (after AS11-40-5924, whose ascent stage left in 1969) | `earthrise` |
 
 ## The visitors
 
