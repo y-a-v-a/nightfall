@@ -30,14 +30,14 @@ final class GalleryCameraTests: XCTestCase {
 
     // MARK: The Earth
 
-    /// Both Earth pictures have the whole disc in frame and make it a subject, not a dot. The earthrise
-    /// trades size for the stage under it: through a long lens (a sixth of the frame's height) the stage
-    /// could only show a strut and a bundle in a black frame, so it is a 45 mm lens and the disc
-    /// about a fourteenth of the height (100 pixels in the gallery's 1440).
+    /// Both Earth pictures have the whole disc in frame. The Earth picture makes it the subject; the
+    /// earthrise trades size for the stage and the horizon under it: the Earth stands 59° up, so it
+    /// takes a 14 mm lens to hold the horizon too, and the disc is about a thirty-eighth of the frame's
+    /// height (some 40 pixels in the gallery's 1440: a small blue Earth, not a dot).
     func testEarthCamerasFrameTheEarthLargeEnough() throws {
         let earth = TranquilityConfig().earthDirection
         let radius = SkyBuilder.earthAngularRadius
-        for (name, minimumShare) in [("earth", Float(0.4)), ("earthrise", 0.07)] {
+        for (name, minimumShare) in [("earth", Float(0.4)), ("earthrise", 0.022)] {
             let c = try camera(name)
             let far = c.position + earth * 1000
             let f = try XCTUnwrap(frame(c, far), name)
@@ -79,9 +79,10 @@ final class GalleryCameraTests: XCTestCase {
         XCTAssertGreaterThan(simd_dot(simd_normalize(SIMD3(n.x, 0, n.z)), simd_normalize(SIMD3(sun.x, 0, sun.z))), 0.9,
                              "the aft face is not the one the sun falls on")
         // The aft strut's top (where it meets the outrigger) under the Earth: in frame, below the Earth and
-        // near the middle, close enough to the camera to be a subject.
+        // near the middle, close enough to the camera to be a subject (a 14 mm lens a few metres out,
+        // to hold the horizon too).
         let top = Site.world(lander: LanderLayout.strutTop(.aft))
-        XCTAssertLessThan(simd_distance(c.position, top), 4, "the strut is too far off to be under the Earth")
+        XCTAssertLessThan(simd_distance(c.position, top), 5, "the strut is too far off to be under the Earth")
         let s = try XCTUnwrap(frame(c, top), "the strut's top is behind the camera")
         XCTAssertLessThan(max(abs(s.x), abs(s.y)), 0.6, "the strut's top is at \(s), not near the middle")
         XCTAssertLessThan(s.y, earth.y - 0.4, "the strut's top is not under the Earth: \(s) vs \(earth)")
