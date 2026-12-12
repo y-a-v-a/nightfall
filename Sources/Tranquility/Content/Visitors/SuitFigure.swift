@@ -712,11 +712,69 @@ enum SuitFigure {
         let c = SIMD3<Float>(0, sk.body.helmetAboveShoulders, 0.03)
         let frame = sk.chest
         let r = sk.body.helmetRadius
-        // Shell: everything but the visor opening, down to the neck.
-        let shell = SuitShapes.spherePatch(centre: c, radius: r, azimuthStep: 2.5, elevationStep: 2.5, elevation: -47...90) { az, el in
+        // Shell: everything but the visor opening, down to the neck. Not a clean white ball: the
+        // polycarbonate is scuffed and handled, finger-greyed round the visor and the lamps, with
+        // a little soil dust on its lower edge.
+        func dir(_ az: Float, _ el: Float) -> SIMD3<Float> {
+            let a = az * .pi / 180, e = el * .pi / 180
+            return SIMD3(cos(e) * sin(a), sin(e), cos(e) * cos(a))
+        }
+        let shell = SuitShapes.painted(SuitShapes.spherePatch(centre: c, radius: r, azimuthStep: 2, elevationStep: 2, elevation: -47...90) { az, el in
             !inVisorOpening(az, el, scale: 0.985)
+        }) { p in
+            let q = (p - c) / r
+            let scuff = Noise.perlin(q.x * 9 + q.y * 3, q.z * 9 - q.y * 5, seed: 41) + 0.5 * Noise.perlin(q.x * 31 - q.z * 7, q.y * 29, seed: 42)
+            let handled = max(0, 1 - simd_distance(q, simd_normalize(SIMD3(0, 0.2, 1))) / 0.9)
+            let low = max(0, -0.35 - q.y) / 0.4
+            let k = 0.97 + 0.035 * scuff - 0.07 * handled * (0.6 + 0.4 * scuff) - 0.12 * min(1, low)
+            return SIMD3(k, k * 0.993, k * 0.98)
         }
         h.batch.add(shell, m.hard, transform: frame)
+        // The moulding seam running fore and aft over the crown, a narrow raised rib.
+        var seam: [SuitShapes.Ring] = []
+        var seamArc: Float = 0
+        let seamSteps = 64
+        for i in 0...seamSteps {
+            let th = (38 + Float(i) / Float(seamSteps) * 172) * .pi / 180   // from above the visor over to the back
+            let n = SIMD3<Float>(0, sin(th), cos(th))
+            let p = c + n * (r + 0.0006)
+            if let last = seam.last { seamArc += simd_distance(p, last.centre) }
+            let t = SIMD3<Float>(0, cos(th), -sin(th))
+            seam.append(SuitShapes.Ring(centre: p, t: t, u: n, v: simd_cross(t, n), s: seamArc))
+        }
+        h.batch.add(SuitShapes.sweep(seam, sides: 10) { s, a in
+            let taper = min(1, s / 0.02, (seamArc - s) / 0.02)
+            return taper / sqrt(pow(cos(a) / 0.0018, 2) + pow(sin(a) / 0.0042, 2))
+        }, m.hard, transform: frame)
+        // The bottom edge of the shell: a rolled rim where it clips over the bubble's neck ring.
+        var rim: [SuitShapes.Ring] = []
+        var rimArc: Float = 0
+        for i in 0...120 {
+            let az = Float(i) / 120 * 360
+            let p = c + dir(az, -47) * (r + 0.001)
+            if let last = rim.last { rimArc += simd_distance(p, last.centre) }
+            let u = dir(az, -47), t = simd_normalize(SIMD3(cos(az * .pi / 180), 0, -sin(az * .pi / 180)))
+            rim.append(SuitShapes.Ring(centre: p, t: t, u: u, v: simd_cross(t, u), s: rimArc))
+        }
+        h.batch.add(SuitShapes.painted(SuitShapes.sweep(rim, sides: 10) { _, a in
+            1 / sqrt(pow(cos(a) / 0.003, 2) + pow(sin(a) / 0.006, 2))
+        }) { _ in SIMD3(repeating: 0.8) }, m.hard, transform: frame)
+        // The visor's pivots, a round boss each side below and behind the lamps, a screw in each,
+        // and the pull tab at the top centre of the visor's frame.
+        for s in [Float(1), -1] {
+            let n = dir(s * 99, -12)
+            let at = simd_float4x4(translation: c + n * (r - 0.002)) * simd_float4x4(simd_quatf(from: SIMD3(0, 1, 0), to: n))
+            let boss = Shapes.lathe([SIMD2(0, 0), SIMD2(0.021, 0), SIMD2(0.0235, 0.002), SIMD2(0.0235, 0.007), SIMD2(0.021, 0.0095),
+                                     SIMD2(0.006, 0.0095), SIMD2(0.006, 0.011), SIMD2(0, 0.011)], segments: 40)
+            h.batch.add(SuitShapes.painted(boss) { _ in SIMD3(repeating: 0.86) }, m.hard, transform: frame * at)
+            h.batch.add(Shapes.cylinder(from: SIMD3(0, 0.0094, 0), to: SIMD3(0, 0.0118, 0), radius: 0.0052, segments: 24), m.metal,
+                        transform: frame * at)
+            h.batch.add(Shapes.box(SIMD3(-0.0045, 0.0117, -0.0007), SIMD3(0.0045, 0.0122, 0.0007)), m.dark, transform: frame * at)
+        }
+        let tabN = dir(0, 33)
+        let tabAt = simd_float4x4(translation: c + tabN * (r + 0.001)) * simd_float4x4(simd_quatf(from: SIMD3(0, 0, 1), to: tabN))
+        h.batch.add(Soft.box(SIMD3(-0.016, -0.011, -0.002), SIMD3(0.016, 0.004, 0.004), radius: 0.0018, arc: 2), m.dark,
+                    transform: frame * tabAt)
         // Gold visor, a little proud of the bubble but inside the shell's lip.
         let visor = SuitShapes.spherePatch(centre: c + SIMD3(0, 0, 0.004), radius: r - 0.006, azimuthStep: 1.5, elevationStep: 1.5,
                                            elevation: -42...40) { az, el in inVisorOpening(az, el, scale: 1.04) }
