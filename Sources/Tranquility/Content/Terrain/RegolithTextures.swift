@@ -132,7 +132,8 @@ enum RegolithTextures {
         // bounce light cannot resolve. In the stage's shadow, lit only from the sunlit ground
         // round it, the normal map's relief does not show and this is all the texture the soil
         // has (without it the shadowed soil read as smooth clay). In the sun it deepens the grain a
-        // little. About ±8 % in tone, the relief measured against its mean over 7 texels.
+        // little. Up to ±20 % in tone, the relief measured against its mean over 7 texels (±8 %
+        // did not show in the shadow).
         let relief = boxBlur(f.h, n: n, radius: 3)
         for i in f.h.indices {
             let c = f.h[i] - relief[i]
