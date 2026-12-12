@@ -21,7 +21,10 @@ enum EASEPBuilder {
                                            sink: 0.004, terrain))
         // The LRRR was levelled with its bubble too.
         let lrrrFrame = IG.groundFrame(terrain, ItemLayout.lrrr, heading: 0, align: 0, footprint: 0.34)
-        cluster.add("lrrr", IG.settle(lrrr(m), lrrrFrame, sink: 0.015, terrain))
+        // Dustier than the average: at the usual amount the film's blotches crossed the deposit threshold all
+        // over the base plate, white islands in the soil grey like camouflage; this much lays the soil over
+        // the plate nearly everywhere, with the white paint showing at its raised edges and in a few gaps.
+        cluster.add("lrrr", IG.settle(lrrr(m), lrrrFrame, sink: 0.015, terrain), weather: 1.4)
         // Evenly dust-filmed (no drifts or deposits: see `lrrrCover`).
         cluster.add("lrrr.cover", lrrrCover(m, terrain: terrain), weather: 0)
         cluster.add("lrrr.fitting", hockeyStick(m, terrain: terrain))
@@ -514,7 +517,7 @@ enum EASEPBuilder {
             let y = max(ground, rim * fall + ground * (1 - fall)) - 0.0015 * v * v
             return SIMD3(w.x, y, w.z)
         }
-        b.add(IG.tint(skirt, SIMD3(repeating: 0.97)), m.dust)
+        b.add(IG.tint(skirt, SIMD3(repeating: ItemWeather.depositShade)), m.dust)
         return b
     }
 
