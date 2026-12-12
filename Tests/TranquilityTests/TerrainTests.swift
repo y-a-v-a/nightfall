@@ -854,7 +854,8 @@ final class TerrainTests: XCTestCase {
     func testVisorGround() {
         let groups = TerrainBuilder.visorGround(terrain: terrain)
         var deviations: [Float] = []
-        var triangles = 0, farthest: Float = 0
+        var triangles = 0, farthest: Float = 0, inShadow = 0
+        let sun = TranquilityConfig().sunDirection
         for g in groups {
             XCTAssertTrue(g.near.indices.isEmpty)
             triangles += g.mid.indices.count / 3
@@ -863,9 +864,18 @@ final class TerrainTests: XCTestCase {
                 farthest = max(farthest, simd_distance(p, VisitorLayout.companion))
                 deviations.append(v.position.y - terrain.sample(p, footprint: 0.01).height)
             }
+            for t in stride(from: 0, to: g.mid.indices.count, by: 3) {
+                let c = (0..<3).reduce(SIMD3<Float>.zero) { $0 + g.mid.vertices[Int(g.mid.indices[t + $1])].position } / 3
+                if TerrainBuilder.inStageShadow(SIMD2(c.x, c.z), sun: sun) { inShadow += 1 }
+            }
         }
-        // 12 m, plus the tiles that reach in (32 cells of up to ~20 cm, 4x coarser in debug builds).
-        XCTAssertLessThan(farthest, 12 + 32 * 0.21 * TerrainDetail.meshScale * 1.42, "only round the companion")
+        // 12 m and at most a cell (up to ~20 cm, 4x coarser in debug builds) past it: whole tiles reached
+        // ~7 m further, into the jettison pile in the stage's shadow, where the GI rays leaving the
+        // prints' floors started under it and the prints came out black.
+        XCTAssertLessThan(farthest, 12 + 0.21 * TerrainDetail.meshScale * 1.42, "only round the companion")
+        XCTAssertEqual(inShadow, 0, "none of it in the stage's shadow")
+        XCTAssertTrue(TerrainBuilder.inStageShadow(SIMD2(-6.3, -0.4), sun: sun), "the overshoes lie in the stage's shadow")
+        XCTAssertFalse(TerrainBuilder.inStageShadow(VisitorLayout.companion, sun: sun), "the companion stands in the sun")
         XCTAssertGreaterThan(triangles, 10_000)
         XCTAssertLessThan(triangles, 400_000, "ray-tracing budget")
         deviations.sort()

@@ -128,10 +128,20 @@ enum TranquilityCameras {
         // The ladder side faces west and is in shadow all morning, lit only by the ground. The crew
         // opened up for it (f/5.6 and slower, reference 6.1); so do we.
         if shadowSide.contains(name) { look.exposureCompensation = 2 }
+        // A frame that is all in the stage's shadow is lit only by sunlight the soil has already
+        // reflected once, so it has the soil's own brown in it twice: on daylight balance the shadowed
+        // regolith came out as brown clay. Balanced towards that light it is the grey of the sunlit soil
+        // again: 4,900 K. (The full correction for the mare's albedo, 0.095 : 0.085 : 0.072, about
+        // 4,300 K, turned soil and overshoes blue: part of the light comes off the stage's white and silver.)
+        if inShadowLight.contains(name) { look.whiteBalance = shadowLightBalance }
         return look
     }
 
     /// Cameras whose subject is in shadow: the west face of the stage, what lies in its shadow, and the
     /// retroreflector, which faces away from the morning sun.
     static let shadowSide: Set<String> = ["lander.ladder", "lander.pad.ladder", "jettison", "lrrr"]
+
+    /// Cameras with nothing sunlit in the frame (white balance for light reflected by the soil).
+    static let inShadowLight: Set<String> = ["overshoes"]
+    static let shadowLightBalance: Float = 4900
 }

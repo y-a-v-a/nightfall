@@ -116,7 +116,49 @@ enum TerrainBuilder {
         var generator = TerrainMeshGenerator(terrain: terrain, tree: near, cellAt: cell)
         generator.drop = { _ in -0.002 }
         generator.nearMaxLevel = -1
-        return generator.buildMeshes(skirts: false)
+        // Its cells (up to ~20 cm) cannot follow a bootprint, so over every print it lies a centimetre or
+        // two above the drawn floor, and the GI rays leaving that floor start under it: in the stage's
+        // shadow, where the bounce light is all the light, the prints near the overshoes came out as
+        // ink-black blobs. It is only needed where a hit is sunlit, so it stops at the radius (whole
+        // tiles reached ~7 m past it, into the jettison pile) and leaves out the stage's shadow.
+        let sun = TranquilityConfig.fromEnvironment().sunDirection
+        return generator.buildMeshes(skirts: false).map { g in
+            var g = g
+            g.mid = keepTriangles(g.mid) { p in simd_distance(p, centre) <= radius && !inStageShadow(p, sun: sun) }
+            return g
+        }
+    }
+
+    /// Whether the ground at `p` lies in the descent stage's shadow (its body, the engine bell
+    /// and the deck under it, with a margin; not the legs).
+    static func inStageShadow(_ p: SIMD2<Float>, sun: SIMD3<Float>) -> Bool {
+        let flat = simd_length(SIMD2(sun.x, sun.z))
+        guard sun.y > 0, flat > 1e-4 else { return false }
+        let towards = SIMD2(sun.x, sun.z) / flat
+        let reach = LanderLayout.acrossCorners / 2 + 0.4
+        for y in stride(from: Float(0.3), through: LanderLayout.upperDeck + 0.2, by: 0.1) {
+            if simd_length(p + towards * (y * flat / sun.y)) < reach { return true }
+        }
+        return false
+    }
+
+    /// The triangles whose centre (x, z) passes `keep`, with the vertices they use.
+    static func keepTriangles(_ g: MeshGeometry, _ keep: (SIMD2<Float>) -> Bool) -> MeshGeometry {
+        var out = MeshGeometry()
+        var remap = [UInt32](repeating: .max, count: g.vertices.count)
+        for t in stride(from: 0, to: g.indices.count - 2, by: 3) {
+            let tri = [g.indices[t], g.indices[t + 1], g.indices[t + 2]]
+            let c = tri.reduce(SIMD3<Float>.zero) { $0 + g.vertices[Int($1)].position } / 3
+            guard keep(SIMD2(c.x, c.z)) else { continue }
+            for i in tri {
+                if remap[Int(i)] == .max {
+                    remap[Int(i)] = UInt32(out.vertices.count)
+                    out.vertices.append(g.vertices[Int(i)])
+                }
+                out.indices.append(remap[Int(i)])
+            }
+        }
+        return out
     }
 
     /// The render quadtree for a layout.

@@ -95,12 +95,12 @@ enum RegolithTextures {
         for _ in 0..<clods {
             let d = 0.002 / pow(1 - 0.93 * rng.unit(), 0.45)
             let r = d / 2 / texel
-            f.bump(rng.unit() * Float(n), rng.unit() * Float(n), r, height: r * (0.18 + 0.24 * rng.unit()), tone: (rng.unit() - 0.4) * 0.055)
+            f.bump(rng.unit() * Float(n), rng.unit() * Float(n), r, height: r * (0.18 + 0.24 * rng.unit()), tone: (rng.unit() - 0.4) * 0.08)
         }
         // Grains of 1-2 mm: many small sharp bumps, lighter or darker than the powder.
         for _ in 0..<Int(area * 11000) {
             let r = (0.5 + 0.7 * rng.unit()) * 0.001 / texel
-            f.bump(rng.unit() * Float(n), rng.unit() * Float(n), r, height: r * (0.12 + 0.22 * rng.unit()), tone: (rng.unit() - 0.5) * 0.055)
+            f.bump(rng.unit() * Float(n), rng.unit() * Float(n), r, height: r * (0.12 + 0.22 * rng.unit()), tone: (rng.unit() - 0.5) * 0.08)
         }
         // A sparse population of small pebbles, distinct from the soft powder
         // and clods. Keep albedo quiet: most contrast comes from relief in the sun.
@@ -128,7 +128,49 @@ enum RegolithTextures {
                 }
             }
         }
+        // The crevices between clods and grains darker, their tops lighter: millimetre relief the
+        // bounce light cannot resolve. In the stage's shadow, lit only from the sunlit ground
+        // round it, the normal map's relief does not show and this is all the texture the soil
+        // has (without it the shadowed soil read as smooth clay). In the sun it deepens the grain a
+        // little. About ±8 % in tone, the relief measured against its mean over 7 texels.
+        let relief = boxBlur(f.h, n: n, radius: 3)
+        for i in f.h.indices {
+            let c = f.h[i] - relief[i]
+            f.tone[i] += 0.2 * max(-1, min(1, c / 0.2))
+        }
         return finish(f, name: "regolith.near", strength: 0.9)
+    }
+
+    /// A periodic box blur of an n × n field (2r + 1 texels square), separable.
+    static func boxBlur(_ a: [Float], n: Int, radius r: Int) -> [Float] {
+        var tmp = [Float](repeating: 0, count: n * n)
+        var out = [Float](repeating: 0, count: n * n)
+        let w = 1 / Float(2 * r + 1)
+        a.withUnsafeBufferPointer { src in
+            tmp.withUnsafeMutableBufferPointer { dst in
+                let s = src.baseAddress!, d = dst.baseAddress!
+                DispatchQueue.concurrentPerform(iterations: n) { y in
+                    for x in 0..<n {
+                        var sum: Float = 0
+                        for k in -r...r { sum += s[y * n + (x + k + n) % n] }
+                        d[y * n + x] = sum * w
+                    }
+                }
+            }
+        }
+        tmp.withUnsafeBufferPointer { src in
+            out.withUnsafeMutableBufferPointer { dst in
+                let s = src.baseAddress!, d = dst.baseAddress!
+                DispatchQueue.concurrentPerform(iterations: n) { y in
+                    for x in 0..<n {
+                        var sum: Float = 0
+                        for k in -r...r { sum += s[((y + k + n) % n) * n + x] }
+                        d[y * n + x] = sum * w
+                    }
+                }
+            }
+        }
+        return out
     }
 
     static func makeFar(size n: Int, seed: UInt32) -> (TextureAsset, TextureAsset) {
