@@ -56,7 +56,7 @@ struct LanderMaterials {
         let foilORM = scene.add(foilMaps.orm)
         let foilAlbedo = scene.add(LanderTextures.foilAlbedo())
 
-        // The roughness is in the ORM texture (0.22-0.28 where the wrinkles are resolved, a little
+        // The roughness is in the ORM texture (0.29-0.35 where the wrinkles are resolved, a little
         // wider in its distant mips: `LanderTextures.foilMaps`), so the material's is a scale.
         func foil(_ name: String, _ color: SIMD3<Float>, roughness: Float = 1) -> MaterialID {
             // Kapton is a tinted film over the aluminium, not bare metal: a fifth of diffuse body
@@ -67,7 +67,11 @@ struct LanderMaterials {
             m.baseColorTexture = foilAlbedo
             m.normalTexture = foilNormal
             m.ormTexture = foilORM
-            m.normalScale = 1
+            // The wrinkles at 0.8 and the satin at ~0.32 (`LanderTextures.foilGloss`): in shade, with the
+            // full relief and 0.25, each wrinkle flank tilted up mirrored the black sky and each one
+            // tilted down the sunlit ground beyond the stage's shadow, and the panels showed dappled,
+            // leaf-like blotches; in sun the wrinkles' long highlights are much the same.
+            m.normalScale = 0.8
             return scene.add(m)
         }
         amber = foil("lander.foil.amber", SIMD3(0.62, 0.30, 0.10))

@@ -299,7 +299,9 @@ final class LanderTests: XCTestCase {
         let r0 = meanRoughness(0), r3 = meanRoughness(3), r6 = meanRoughness(6)
         print("foil roughness mip 0/3/6: \(r0) \(r3) \(r6)")
         XCTAssertGreaterThan(r0, 0.18, "dulled film, not a mirror of the sky and the ground")
-        XCTAssertLessThan(r0, 0.32, "a sheen where the wrinkles are resolved")
+        // (Below 0.3, in shade each long wrinkle mirrored either the black sky or the sunlit ground
+        // beyond the stage's shadow: dappled, leaf-like blotches on the shaded faces.)
+        XCTAssertLessThan(r0, 0.38, "a sheen where the wrinkles are resolved")
         XCTAssertGreaterThan(r3, r0)
         XCTAssertGreaterThan(r6, r3)
         XCTAssertLessThan(r6, r0 + 0.12, "the same sheen far off, not flat paint")

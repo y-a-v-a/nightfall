@@ -168,15 +168,17 @@ enum LanderTextures {
         return s
     }
 
-    /// Roughness of the film where its relief is resolved: 0.22-0.28, varying over a few
+    /// Roughness of the film where its relief is resolved: 0.29-0.35, varying over a few
     /// centimetres. Half a century of ultraviolet has dulled the Kapton: a sheen that shows the
     /// wrinkles as soft elongated highlights rather than a mirror of the ground and the sky (at
-    /// 0.15-0.33 over sharp facets each facet in shade still mirrored one or the other; at 0.3 the
-    /// sunlit panels read as satin cloth). (Broad patches of gloss made
-    /// broad patches of crisp and blurred reflection: blotches.)
+    /// 0.15-0.33 over sharp facets each facet in shade still mirrored one or the other; at
+    /// 0.22-0.28 over the long wrinkles the shaded faces still showed dappled, leaf-like blotches of
+    /// sky and sunlit ground; with the wrinkles at 0.8 (`LanderMaterials`) the sunlit panels keep
+    /// their long highlights). (Broad patches of gloss made broad patches of crisp and blurred
+    /// reflection: blotches.)
     static func foilGloss(_ u: Float, _ v: Float) -> Float {
         let n = Noise.tileableFBM(u * 16, v * 16, period: 16, octaves: 3, seed: 11)
-        return min(max(0.25 + 0.03 * (n - 0.5) * 2, 0.22), 0.28)
+        return min(max(0.32 + 0.03 * (n - 0.5) * 2, 0.29), 0.35)
     }
 
     /// Toksvig-filtered roughness: GGX α² of a texel grows by the spread of the unit normals it
