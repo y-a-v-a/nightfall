@@ -84,9 +84,10 @@ enum LanderEquipment {
                  inside: p + n, style: .taut, pinned: [.v0])
     }
 
-    /// The MESA pallet, swung down and out: aluminium frame and trays, the things that stayed on
-    /// it (TV wide-angle lens, empty tripod and rock-box stowage, S-band cable bag, tools,
-    /// packing material), shreds of the pulled-off blankets, and its support cables.
+    /// The MESA pallet, swung down and out: aluminium frame and compartments, the emptied TV and
+    /// rock-box bays open with their covers hanging, the tool bay still covered and strapped,
+    /// shreds of the pulled-off blankets, handles, and its support cables. (Three closed white
+    /// covers read as a plain white box.)
     static func pallet(_ kit: inout LanderKit, _ f: FaceFrame) {
         let (h, ax, ln, up) = mesaFrame()
         let sz = mesaSize
@@ -156,13 +157,16 @@ enum LanderEquipment {
         // Hinge.
         kit.rod(P(-sz.x / 2 - 0.05, 0, 0), P(sz.x / 2 + 0.05, 0, 0), radius: 0.02, kit.m.darkMetal, sides: 12)
 
-        // The working face: each of the three bays under a thermal-blanket cover tucked in at the
-        // frame (white beta cloth, the middle one aluminised Mylar, satin), what is stowed under
-        // it showing as outlines (`mesaStowage`), strapped down.
+        // The working face: three bays. The two nearest the hinge were emptied on the surface and
+        // stand open, their covers peeled back over the pallet's sides and hanging (`openBays`); the
+        // far one, the tools and bags, is still under its thermal-blanket cover tucked in at the
+        // frame (white beta cloth), what is stowed under it showing as outlines (`mesaStowage`),
+        // strapped down.
         let bays: [ClosedRange<Float>] = [0.012...(sz.y * 0.36), (sz.y * 0.36)...(sz.y * 0.68), (sz.y * 0.68)...(sz.y - 0.012)]
         let half = sz.x / 2 - 0.012
         let face = sz.z + 0.004
-        for (k, bay) in bays.enumerated() {
+        openBays(&kit, bays: Array(bays.prefix(2)), P: P, axes: axes)
+        for (k, bay) in bays.enumerated() where k == 2 {
             let l0 = bay.lowerBound + 0.008, l1 = bay.upperBound - 0.008
             let items = mesaStowage.filter { $0.l > l0 && $0.l < l1 }
             let height: (Float, Float) -> Float = { a, l in mesaCover(a, l, items: items) }
@@ -196,15 +200,129 @@ enum LanderEquipment {
             let end = f.point(u - (a < 0 ? -0.05 : 0.05), mesaOpening.y.upperBound - 0.05, out: 0.02)
             kit.rod(start, end, radius: 0.0035, kit.m.darkMetal, sides: 6)
         }
+        // Handles: the D-ring of the release lanyard at the far end, a grab bar on each side.
+        let dl = sz.y + 0.002
+        let dr: [SIMD3<Float>] = [P(-0.07, dl, sz.z - 0.03), P(-0.07, dl + 0.06, sz.z - 0.03), P(0.07, dl + 0.06, sz.z - 0.03),
+                                  P(0.07, dl, sz.z - 0.03)]
+        for i in 0..<3 { kit.rod(dr[i], dr[i + 1], radius: 0.006, kit.m.aluminium, sides: 8) }
+        ribbon(&kit, [P(0, dl + 0.06, sz.z - 0.03), P(0.02, dl + 0.1, sz.z - 0.12), P(0.03, dl + 0.11, sz.z - 0.3)], width: 0.018)
+        for s in [Float(-1), 1] {
+            let a = s * (sz.x / 2 + 0.045)
+            let g0 = P(s * (sz.x / 2 + 0.01), sz.y * 0.8, sz.z * 0.55), g1 = P(s * (sz.x / 2 + 0.01), sz.y * 0.95, sz.z * 0.55)
+            let o0 = P(a, sz.y * 0.8, sz.z * 0.55), o1 = P(a, sz.y * 0.95, sz.z * 0.55)
+            kit.rod(g0, o0, radius: 0.007, kit.m.aluminium, sides: 8)
+            kit.rod(o0, o1, radius: 0.008, kit.m.aluminium, sides: 8)
+            kit.rod(o1, g1, radius: 0.007, kit.m.aluminium, sides: 8)
+        }
     }
 
-    /// What stays stowed under the MESA's covers, in pallet coordinates (across, along from the
-    /// hinge; metres): the TV camera's case and its cable reel, the tripod, the two rock-box
-    /// cradles, the hand-tool carrier and the sample bags. Each shows through its cover as a soft
-    /// raised outline `height` high.
+    /// The MESA's emptied bays, open on the working face. Near the hinge the TV camera's bay: its
+    /// mounting bracket (the camera went to its tripod), the reel the cable was paid out from, a
+    /// coil of slack. Then the sample-return-container bay: two cradles side by side, each a
+    /// floor plate between guide rails, with the latch blocks and a lift strap that held the rock
+    /// box, a wall between them. Each bay's white cover, its straps undone, hangs open over the
+    /// pallet's side, and the loose straps hang from the frame.
+    static func openBays(_ kit: inout LanderKit, bays: [ClosedRange<Float>], P: (Float, Float, Float) -> SIMD3<Float>,
+                         axes: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)) {
+        let sz = mesaSize
+        let (ax, ln, up) = axes
+        let alu = kit.m.satin
+        let half = sz.x / 2 - 0.012
+        let down = SIMD3<Float>(0, -1, 0)
+        for (k, bay) in bays.enumerated() {
+            let l0 = bay.lowerBound + 0.008, l1 = bay.upperBound - 0.008, lm = (l0 + l1) / 2, ll = l1 - l0
+            // Floor, sunk in the box: bare aluminium with a darker anodised liner.
+            let floor: Float = k == 0 ? 0.1 : 0.07
+            kit.box(centre: P(0, lm, floor), axes: axes, size: SIMD3(2 * half, ll, 0.006), alu)
+            kit.box(centre: P(0, lm, floor + 0.004), axes: axes, size: SIMD3(2 * half - 0.04, ll - 0.04, 0.003), kit.m.darkMetal)
+            // The walls of the bay closed to the face (the dividers stop short), lined in black.
+            for l in [l0, l1] {
+                kit.box(centre: P(0, l, (floor + sz.z) / 2), axes: axes, size: SIMD3(2 * half, 0.004, sz.z - floor), kit.m.black)
+            }
+            if k == 0 {
+                // TV camera bracket: base plate, two cheeks and the dovetail the camera slid onto, a
+                // quick-release lever.
+                let c = P(-0.22, lm - 0.02, floor)
+                kit.box(centre: c + up * 0.012, axes: axes, size: SIMD3(0.18, 0.2, 0.018), kit.m.darkMetal, chamfer: 0.003)
+                for s in [Float(-1), 1] {
+                    kit.box(centre: c + ax * (s * 0.08) + up * 0.07, axes: axes, size: SIMD3(0.012, 0.16, 0.1), alu, chamfer: 0.002)
+                }
+                kit.box(centre: c + up * 0.125, axes: axes, size: SIMD3(0.17, 0.05, 0.012), alu, chamfer: 0.002)
+                kit.box(centre: c + up * 0.135, axes: axes, size: SIMD3(0.12, 0.03, 0.01), kit.m.darkMetal, chamfer: 0.002)
+                kit.rod(c + ax * 0.09 + up * 0.11, c + ax * 0.14 + up * 0.16 + ln * 0.04, radius: 0.006, kit.m.black, sides: 8)
+                // The cable reel, axle across the bay, most of its 100 ft paid out.
+                let r = P(0.19, lm + 0.01, floor + 0.12)
+                for s in [Float(-1), 1] { kit.rod(r + ax * (s * 0.1), r + ax * (s * 0.108), radius: 0.11, alu, sides: 20) }
+                kit.rod(r - ax * 0.1, r + ax * 0.1, radius: 0.055, kit.m.black, sides: 16)
+                kit.rod(r - ax * 0.13, r + ax * 0.13, radius: 0.012, kit.m.darkMetal, sides: 8)
+                for s in [Float(-1), 1] {
+                    kit.box(centre: P(0.19 + s * 0.12, lm + 0.01, floor + 0.06), axes: axes, size: SIMD3(0.008, 0.06, 0.12), alu)
+                }
+            } else {
+                // Two rock-box cradles and the wall between them.
+                kit.box(centre: P(0, lm, (floor + sz.z) / 2), axes: axes, size: SIMD3(0.006, ll, sz.z - floor), alu)
+                for s in [Float(-1), 1] {
+                    let ca = s * 0.215
+                    for e in [Float(-1), 1] {
+                        kit.rod(P(ca + e * 0.16, l0 + 0.03, floor + 0.025), P(ca + e * 0.16, l1 - 0.03, floor + 0.025), radius: 0.008, alu,
+                                sides: 8)
+                    }
+                    // Latch blocks at the inner end, swung open, and the stop at the outer end.
+                    for e in [Float(-1), 1] {
+                        kit.box(centre: P(ca + e * 0.1, l1 - 0.03, floor + 0.035), axes: axes, size: SIMD3(0.05, 0.03, 0.05), kit.m.darkMetal,
+                                chamfer: 0.004)
+                    }
+                    kit.box(centre: P(ca, l0 + 0.025, floor + 0.03), axes: axes, size: SIMD3(0.24, 0.015, 0.05), alu, chamfer: 0.003)
+                    // The lift strap left lying in the cradle.
+                    let y = floor + 0.02
+                    ribbon(&kit, [P(ca - 0.05, l0 + 0.06, y), P(ca - 0.02, lm, y), P(ca + 0.04, l1 - 0.08, y), P(ca + 0.06, l1 - 0.05, y + 0.03)],
+                           width: 0.022)
+                }
+            }
+            // The cover, peeled off over the side and hanging: its inner edge along the frame, the
+            // rest fallen under its own stiffness. White beta cloth, the TV bay's on the far side.
+            let s: Float = k == 0 ? -1 : 1
+            let edge = s * (half + 0.03)
+            let e0 = P(edge, l0 + 0.01, sz.z + 0.006), e1 = P(edge, l1 - 0.01, sz.z + 0.006)
+            // Straight down from the frame's edge runs along the pallet's side wall (the working face
+            // is tilted 45°), so the cover first lies out over the edge, then falls clear of the wall.
+            let out = ax * s
+            let m0 = e0 + out * kit.rng.range(0.1, 0.14) + up * 0.02 + down * 0.05
+            let m1 = e1 + out * kit.rng.range(0.13, 0.18) + up * 0.02 + down * 0.06
+            let h0 = m0 + out * 0.01 + down * kit.rng.range(0.24, 0.3) + ln * kit.rng.range(0.0, 0.04)
+            let h1 = m1 + out * 0.03 + down * kit.rng.range(0.26, 0.34) + ln * kit.rng.range(-0.06, -0.01)
+            // Limp and creased from being stowed folded: a crinkled sheet, not a board.
+            var st = Blanket.Style.foil
+            st.billow = 0.045
+            st.cell = 0.03
+            st.lumps = 0.012
+            let tint = SIMD3<Float>(repeating: kit.rng.range(1.15, 1.3))
+            let inside = P(0, lm, sz.z * 0.3)
+            for (a0, a1, b0, b1) in [(e0, e1, m0, m1), (m0, m1, h0, h1)] {
+                kit.skin(.tape, a0, a1, b0, b1, inside: inside, style: st, pinned: [.v0], tint: tint)
+                let back = (a1 - a0 == .zero ? up : simd_normalize(simd_cross(a1 - a0, b0 - a0))) * 0.004
+                let bk = simd_dot(back, inside - a0) > 0 ? back : -back
+                kit.skin(.tape, a1 + bk, a0 + bk, b1 + bk, b0 + bk, inside: inside + (a0 - inside) * 3, style: .taut, pinned: [.v0],
+                         tint: tint * 0.8)
+            }
+            // Its two straps, undone, hanging from the frame on the other side with their buckles.
+            for fr in [Float(0.3), 0.72] {
+                let l = l0 + ll * fr
+                let top = P(-edge, l, sz.z + 0.01)
+                let len = kit.rng.range(0.14, 0.24)
+                let pts = [top, top - ax * (s * 0.025) + down * 0.03, top - ax * (s * 0.03) + down * (len * 0.6) + ln * 0.01,
+                           top - ax * (s * 0.028) + down * len + ln * 0.015]
+                ribbon(&kit, pts, width: 0.025)
+                kit.box(centre: pts[3] + down * 0.012, axes: (ln, ax, down), size: SIMD3(0.035, 0.008, 0.03), kit.m.aluminium, chamfer: 0.002)
+            }
+        }
+    }
+
+    /// What stays stowed under the MESA's far cover, in pallet coordinates (across, along from the
+    /// hinge; metres): the hand-tool carrier, the sample bags and a film magazine box. Each shows
+    /// through the cover as a soft raised outline `height` high. (The two bays nearer the hinge,
+    /// the TV camera's and the rock boxes', stand open and empty: `openBays`.)
     static let mesaStowage: [(a: Float, l: Float, size: SIMD2<Float>, height: Float)] = [
-        (-0.24, 0.19, SIMD2(0.2, 0.17), 0.075), (0.2, 0.22, SIMD2(0.3, 0.28), 0.05), (-0.2, 0.4, SIMD2(0.34, 0.09), 0.03),
-        (-0.2, 0.7, SIMD2(0.34, 0.36), 0.045), (0.2, 0.71, SIMD2(0.34, 0.36), 0.04),
         (0.0, 1.06, SIMD2(0.72, 0.12), 0.04), (-0.12, 1.24, SIMD2(0.48, 0.09), 0.025), (0.3, 1.22, SIMD2(0.14, 0.13), 0.06),
     ]
 
