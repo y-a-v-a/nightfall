@@ -56,6 +56,9 @@ enum TerrainDetail {
         Focus(centre: SIMD2(12.2, 13.4), radius: 1.3, cell: 0.0125, slope: 0.03),     // the visitor's prints
         Focus(centre: SIMD2(5.4, 12.1), radius: 2.0, cell: 0.0125, slope: 0.03),      // our long shadow, down-sun (visitor-shadow, hero)
         Focus(centre: SIMD2(-5.8, -3.8), radius: 1.5, cell: 0.0125, slope: 0.03),     // eye level over the trampled core
+        // The overshoes close-up, in the stage's shadow: 2.5 cm cells and so the clod-scale material
+        // (at 5 cm the soil round them had only the coarse detail texture and read as smooth clay).
+        Focus(centre: SIMD2(-6.25, -0.3), radius: 1.4, cell: 0.025, slope: 0.02),
         Focus(centre: SIMD2(51.8, 7.9), radius: 1.6, cell: 0.0125, slope: 0.03),      // Little West rim, looking back
         Focus(centre: SIMD2(56.1, 8.6), radius: 4, cell: 0.025, slope: 0.009),
         Focus(centre: SIMD2(30.5, 9.4), radius: 1.5, cell: 0.0125, slope: 0.03),      // grazing view along the run
