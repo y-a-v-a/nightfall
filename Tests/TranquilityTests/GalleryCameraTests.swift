@@ -30,11 +30,14 @@ final class GalleryCameraTests: XCTestCase {
 
     // MARK: The Earth
 
-    /// Both Earth pictures have the whole disc in frame and make it a subject, not a dot.
+    /// Both Earth pictures have the whole disc in frame and make it a subject, not a dot. The earthrise
+    /// trades size for the stage under it: through a long lens (a sixth of the frame's height) the stage
+    /// could only show a strut and a bundle in a black frame, so it is a 45 mm lens and the disc
+    /// about a fourteenth of the height (100 pixels in the gallery's 1440).
     func testEarthCamerasFrameTheEarthLargeEnough() throws {
         let earth = TranquilityConfig().earthDirection
         let radius = SkyBuilder.earthAngularRadius
-        for (name, minimumShare) in [("earth", Float(0.4)), ("earthrise", 0.15)] {
+        for (name, minimumShare) in [("earth", Float(0.4)), ("earthrise", 0.07)] {
             let c = try camera(name)
             let far = c.position + earth * 1000
             let f = try XCTUnwrap(frame(c, far), name)
@@ -49,12 +52,12 @@ final class GalleryCameraTests: XCTestCase {
 
     /// The earthrise has the descent stage under the Earth: the Earth stands 59° up, so the camera is
     /// low and within ~3 m of the stage, looking along the Earth's azimuth, with the Earth centred
-    /// across the frame and in its upper part, above the north leg's sunlit primary strut where
-    /// it meets the stage (the close-up blanket bundles on the deck's corners that filled the lower
-    /// half from beside the east face were the complaint before; three quarters black sky before that).
-    /// Nothing of the body nearer than 2.4 m: the NE quad's foil, 2 m off at the frame's left edge,
-    /// read as smeared and low-resolution. Keeping it out puts the strut's top half a frame-width
-    /// left of the Earth (0.5 of the half-width, where it was within 0.3).
+    /// across the frame and in its upper part, above the sunlit aft face and the aft leg's primary
+    /// strut where it meets the stage. The stage fills the lower half: the top of the aft face
+    /// is near the frame's middle. (Through a 95 mm lens from the north-east corner the frame was
+    /// almost all black sky over a strut and a blanket bundle; before that, close-up blanket bundles
+    /// on the deck's corners filled the lower half.) Nothing of the body nearer than 2.4 m: close
+    /// foil at the frame's edge read as smeared and low-resolution.
     func testEarthriseHasTheStageUnderTheEarth() throws {
         let c = try camera("earthrise")
         let earth = try XCTUnwrap(frame(c, c.position + TranquilityConfig().earthDirection * 1000))
@@ -64,9 +67,20 @@ final class GalleryCameraTests: XCTestCase {
         let flat = simd_length(SIMD2(c.position.x, c.position.z))
         XCTAssertGreaterThan(flat, LanderLayout.acrossCorners / 2 + 0.3, "the camera is under the stage")
         XCTAssertLessThan(c.position.y - LunarTerrain.shared.height(x: c.position.x, z: c.position.z), 1, "the camera is not low")
-        // The strut's top (where it meets the outrigger) under the Earth: in frame, below the Earth and
+        // The sunlit aft face, its top edge near the frame's middle and well under the Earth: the
+        // stage fills the lower half of the frame, not a strip along its bottom.
+        let faceTop = Site.world(lander: SIMD3(-LanderLayout.beamEnd, LanderLayout.upperDeck, 0))
+        let ft = try XCTUnwrap(frame(c, faceTop), "the aft face is behind the camera")
+        XCTAssertLessThan(abs(ft.x), 0.5, "the aft face is off to the side: \(ft)")
+        XCTAssertLessThan(abs(ft.y), 0.3, "the aft face's top is at \(ft), not near the middle")
+        XCTAssertLessThan(ft.y, earth.y - 0.4, "the Earth is not clear of the stage: \(ft) vs \(earth)")
+        let sun = TranquilityConfig().sunDirection
+        let n = Site.world(lander: LanderLayout.faceNormal(LanderLayout.Face.aft.rawValue)) - Site.world(lander: .zero)
+        XCTAssertGreaterThan(simd_dot(simd_normalize(SIMD3(n.x, 0, n.z)), simd_normalize(SIMD3(sun.x, 0, sun.z))), 0.9,
+                             "the aft face is not the one the sun falls on")
+        // The aft strut's top (where it meets the outrigger) under the Earth: in frame, below the Earth and
         // near the middle, close enough to the camera to be a subject.
-        let top = Site.world(lander: LanderLayout.strutTop(.north))
+        let top = Site.world(lander: LanderLayout.strutTop(.aft))
         XCTAssertLessThan(simd_distance(c.position, top), 4, "the strut is too far off to be under the Earth")
         let s = try XCTUnwrap(frame(c, top), "the strut's top is behind the camera")
         XCTAssertLessThan(max(abs(s.x), abs(s.y)), 0.6, "the strut's top is at \(s), not near the middle")
