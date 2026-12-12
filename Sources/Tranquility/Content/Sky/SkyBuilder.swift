@@ -35,8 +35,10 @@ enum SkyBuilder {
         // Mean albedo of the cloudy disc: what reflections and bounce light see.
         earth.color = SIMD3(0.30, 0.33, 0.40)
         // The air at the limb: a thin blue rim round the lit edge (Rayleigh light seen through
-        // a long path of atmosphere), fading past the terminator.
-        earth.limbGlow = SIMD3(0.25, 0.45, 1.0) * 0.6
+        // a long path of atmosphere). The renderer lets it reach a little past the terminator; at
+        // 0.6 that strip along the night side's edge read as a blue fog bank under the disc, so it
+        // is the physical strength now: a hairline on the lit limb, nothing on the dark one.
+        earth.limbGlow = SIMD3(0.25, 0.45, 1.0) * 0.15
         env.planet = earth
 
         // No air: the stars are steady and far more numerous than from any place on Earth.
