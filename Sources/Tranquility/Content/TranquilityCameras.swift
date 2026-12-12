@@ -32,16 +32,15 @@ enum TranquilityCameras {
         cams["earth"] = aimed(x: 6, z: -1, bearing: 272.96, pitch: 59.09 + 0.3, focal: 400, aperture: 8, shutter: 1.0 / 320,
                               focus: 1000)
         // The Earth above the descent stage (after AS11-40-5924, which has the ascent stage under it; that
-        // left in 1969). The Earth stands 59° up, so the stage can only be under it from close by and
-        // low: here 2.7 m out from the aft face, the one the morning sun falls on, looking west and up
-        // through a 45 mm lens. The face's amber foil in full sun, the black quilted blankets of the
-        // quads either side and the aft leg's gold strut climbing to the deck fill the lower half; the
-        // Earth stands in the black sky just above the deck's edge. f/16 at 1/60 s, the same exposure
-        // as f/8 at 1/250 s (right for the sunlit foil and the Earth's clouds), focused at 5 m so the
-        // stage and the Earth are both sharp. (Before: a 95 mm lens from the north-east corner, the
-        // Earth a sixth of the frame's height but the frame almost all black sky, a strut and a
-        // blanket bundle under it; the stage cannot fill a long lens's frame below the Earth.)
-        cams["earthrise"] = aimed(x: 4.75, z: -0.15, height: 0.3, bearing: 273.5, pitch: 51, focal: 45, aperture: 16,
+        // left in 1969). The Earth stands 59° up, so only a very wide lens holds it, the stage and the
+        // horizon in one frame: a 14 mm lens 4 m out from the aft face, the one the morning sun falls on,
+        // low and looking west and up. The horizon runs along the bottom either side of the stage, the
+        // stage in full sun fills the lower half (the aft leg's gold strut climbing to the deck, the
+        // quads' black blankets either side), and the Earth, small, stands in the black sky above it.
+        // f/16 at 1/60 s, the same exposure as f/8 at 1/250 s (right for the sunlit foil and the
+        // Earth's clouds). (Before: a 45 mm lens from 2.7 m, the Earth a fourteenth of the frame's
+        // height over close-up foil and blanket bundles, no horizon: not an earthrise.)
+        cams["earthrise"] = aimed(x: 5.8, z: -0.4, height: 0.4, bearing: 271, pitch: 32, focal: 14, aperture: 16,
                                   shutter: 1.0 / 60, focus: 5.0)
         cams["overview"] = aimed(x: 45, z: 45, height: 30, bearing: 315, pitch: -25)
         cams.merge(regraded) { current, _ in current }

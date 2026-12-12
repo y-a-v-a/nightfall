@@ -299,7 +299,9 @@ final class LanderTests: XCTestCase {
         let r0 = meanRoughness(0), r3 = meanRoughness(3), r6 = meanRoughness(6)
         print("foil roughness mip 0/3/6: \(r0) \(r3) \(r6)")
         XCTAssertGreaterThan(r0, 0.18, "dulled film, not a mirror of the sky and the ground")
-        XCTAssertLessThan(r0, 0.32, "a sheen where the wrinkles are resolved")
+        // (Below 0.3, in shade each long wrinkle mirrored either the black sky or the sunlit ground
+        // beyond the stage's shadow: dappled, leaf-like blotches on the shaded faces.)
+        XCTAssertLessThan(r0, 0.38, "a sheen where the wrinkles are resolved")
         XCTAssertGreaterThan(r3, r0)
         XCTAssertGreaterThan(r6, r3)
         XCTAssertLessThan(r6, r0 + 0.12, "the same sheen far off, not flat paint")
@@ -355,7 +357,7 @@ final class LanderTests: XCTestCase {
         func local(_ g: MeshGeometry?) -> [SIMD3<Float>] {
             (g?.vertices ?? []).map { m.transformPoint($0.position) }
         }
-        let shell = local(k.batch.parts[k.m.silver]), cover = local(k.batch.parts[k.m.gold])
+        let shell = local(k.batch.parts[k.m.rim]), cover = local(k.batch.parts[k.m.padFilm])
         XCTAssertFalse(shell.isEmpty)
         XCTAssertFalse(cover.isEmpty)
         let R = LanderLayout.padDiameter / 2
@@ -415,7 +417,7 @@ final class LanderTests: XCTestCase {
         // Built: the blanket and its tapes.
         var (_, k) = kit()
         k.bundle(.black, centre: SIMD3(0, 3.2, 0), radii: SIMD3(0.15, 0.12, 0.13))
-        XCTAssertNotNil(k.batch.parts[k.m.black])
+        XCTAssertNotNil(k.batch.parts[k.m.quilt], "a stitched blanket")
         XCTAssertGreaterThan(k.batch.parts[k.m.cloth]?.indices.count ?? 0, 100, "taped")
     }
 
@@ -527,7 +529,8 @@ final class LanderTests: XCTestCase {
         XCTAssertGreaterThan(tris, 200_000)
         XCTAssertLessThanOrEqual(tris, 1_500_000)
         // The quilted black blankets added ~39 k triangles to the 551 k stage, the taped bundles,
-        // the MESA's covers and the pad rings a few more; the stage stays under 750 k.
+        // the MESA's covers, its hinge and hanging beta-cloth covers, the pad rings and the strut
+        // bands' rounded edges a few more; the stage stays under 750 k (747 k).
         XCTAssertLessThanOrEqual(tris, 750_000, "blanket geometry within its budget")
         print("lander.stage triangles: \(tris)")
         let draws = scene.instances.reduce(0) { $0 + scene.meshes[$1.mesh.index].submeshes.count }

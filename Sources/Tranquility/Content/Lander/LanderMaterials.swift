@@ -24,6 +24,9 @@ struct LanderMaterials {
     let dusty: MaterialID       // facets of film coated with settled regolith
     let satin: MaterialID       // MESA pallet structure
     let mylar: MaterialID       // MESA covers: aluminised Mylar blanket, satin
+    let beta: MaterialID        // MESA thermal blankets: quilted white beta cloth
+    let rim: MaterialID         // footpad rims: rough crumpled nickel foil
+    let padFilm: MaterialID     // footpad tops: gold film dulled with dust
 
     /// Vertex tints (multiplied with the base colours above).
     enum Tint {
@@ -56,7 +59,7 @@ struct LanderMaterials {
         let foilORM = scene.add(foilMaps.orm)
         let foilAlbedo = scene.add(LanderTextures.foilAlbedo())
 
-        // The roughness is in the ORM texture (0.22-0.28 where the wrinkles are resolved, a little
+        // The roughness is in the ORM texture (0.29-0.35 where the wrinkles are resolved, a little
         // wider in its distant mips: `LanderTextures.foilMaps`), so the material's is a scale.
         func foil(_ name: String, _ color: SIMD3<Float>, roughness: Float = 1) -> MaterialID {
             // Kapton is a tinted film over the aluminium, not bare metal: a fifth of diffuse body
@@ -67,7 +70,11 @@ struct LanderMaterials {
             m.baseColorTexture = foilAlbedo
             m.normalTexture = foilNormal
             m.ormTexture = foilORM
-            m.normalScale = 1
+            // The wrinkles at 0.8 and the satin at ~0.32 (`LanderTextures.foilGloss`): in shade, with the
+            // full relief and 0.25, each wrinkle flank tilted up mirrored the black sky and each one
+            // tilted down the sunlit ground beyond the stage's shadow, and the panels showed dappled,
+            // leaf-like blotches; in sun the wrinkles' long highlights are much the same.
+            m.normalScale = 0.8
             return scene.add(m)
         }
         amber = foil("lander.foil.amber", SIMD3(0.62, 0.30, 0.10))
@@ -163,5 +170,36 @@ struct LanderMaterials {
         m = Material(name: "lander.mesa.mylar", baseColor: SIMD3(0.74, 0.74, 0.76), metallic: 1, roughness: 0.42)
         m.normalTexture = clothNormal
         mylar = scene.add(m)
+
+        // The MESA's thermal blankets: quilted white beta cloth, aged and dusty (`LanderTextures.betaMaps`).
+        // A woven glass fabric: matte, a faint sheen on the cushions.
+        let betaMaps = LanderTextures.betaMaps()
+        m = Material(name: "lander.mesa.beta", baseColor: SIMD3(1, 1, 1), roughness: 0.82)
+        m.baseColorTexture = scene.add(betaMaps.albedo)
+        m.normalTexture = scene.add(betaMaps.normal)
+        m.ormTexture = scene.add(betaMaps.orm)
+        beta = scene.add(m)
+
+        // The footpads' rolled rims: nickel foil crumpled over the honeycomb and scuffed with soil
+        // when the pads slid in: rough (0.85) and not much metal left showing. Looking into the sun, at the foil's
+        // satin 0.25 (and still at 0.55) the whole ring of the lip lit up at once, a glowing halo
+        // round each pad. The foil's normal map at a lower scale keeps the crumple in the light.
+        m = Material(name: "lander.pad.rim", baseColor: SIMD3(0.42, 0.42, 0.4), metallic: 0.4, roughness: 0.85)
+        m.normalTexture = foilNormal
+        m.normalScale = 0.6
+        rim = scene.add(m)
+
+        // The gold film over the footpads, filmed over with the dust the pads threw up as they
+        // landed and slid: it scatters the light as the soil does (`ShadingModel.regolith`: no
+        // specular lobe), about twice as bright and warmed by the gold under it. The sun is 14° up,
+        // so looking into it the pad tops lie at the mirror angle: as satin gold film (and still at
+        // roughness 0.72, a third metallic) every one was a blown-out disc, like a lamp on the
+        // ground, against the soil that is dim towards the sun.
+        m = Material(name: "lander.pad.film", baseColor: SIMD3(0.24, 0.175, 0.075), roughness: 0.95)
+        m.shadingModel = .regolith
+        m.baseColorTexture = foilAlbedo
+        m.normalTexture = foilNormal
+        m.normalScale = 0.7
+        padFilm = scene.add(m)
     }
 }

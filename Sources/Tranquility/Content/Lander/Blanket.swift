@@ -270,11 +270,12 @@ struct Pillows {
     }
 }
 
-/// A bundle of black blanket wrapped loosely round a fitting and taped (`LanderKit.bundle`): a
-/// rounded box (superellipsoid, exponent 2.6-3.4) of its own proportions, leaning a little to one
-/// side, pressed flat on 3-5 sides where it lies against the structure or was pressed by hand
-/// (planes cutting 10-28 % into it, blended over ~1.5 cm), with 2-4 fold lines across it (soft
-/// tent creases, ridges and valleys, 2-4 cm wide) and a faint crumple. The sheet over it runs u
+/// A bundle of black blanket wrapped round a fitting and taped (`LanderKit.bundle`): a rounded box
+/// (superellipsoid, exponent 3.6-4.6) of its own proportions, leaning a little to one side, pressed
+/// flat on 4-6 sides where it lies against the structure or was pressed by hand (planes cutting
+/// 16-34 % into it, blended over ~1.5 cm), with 3-5 low fold lines across it (soft tent creases,
+/// ridges and valleys) and the faintest crumple. (Rounder boxes with deeper folds and crumple, in
+/// plain film, read in the earthrise's close-up as lumpy bin bags.) The sheet over it runs u
 /// round its girth (0…`size.x`) and v from the bottom pole to the top (0…`size.y`).
 struct BlanketBundle {
     let centre: SIMD3<Float>
@@ -301,15 +302,15 @@ struct BlanketBundle {
         let x = x0 * cos(spin) + y0 * sin(spin), y = simd_cross(z, x)
         axes = (x, y, z)
         radii = r * SIMD3(rng.range(0.9, 1.1), rng.range(0.85, 1.05), rng.range(0.85, 1.0))
-        exponent = rng.range(3.0, 4.0)
+        exponent = rng.range(3.6, 4.6)
         let la = rng.range(0, 2 * .pi)
-        lean = SIMD3(cos(la), sin(la), rng.range(-0.3, 0.3)) * rng.range(0.06, 0.14)
+        lean = SIMD3(cos(la), sin(la), rng.range(-0.3, 0.3)) * rng.range(0.04, 0.09)
         var ps: [(n: SIMD3<Float>, d: Float)] = []
         for _ in 0..<(4 + rng.int(3)) {
             // Mostly round the sides and over the top; the bottom sits in the structure.
             let a = rng.range(0, 2 * .pi), el = rng.range(-0.35, 0.95)
             let n = simd_normalize(SIMD3(cos(a) * cos(el), sin(a) * cos(el), sin(el)))
-            ps.append((n, rng.range(0.68, 0.88)))
+            ps.append((n, rng.range(0.66, 0.84)))
         }
         planes = ps
         var fs: [(m: SIMD3<Float>, e: SIMD3<Float>, halfAngle: Float, width: Float, amp: Float)] = []
@@ -318,7 +319,7 @@ struct BlanketBundle {
             var m = simd_cross(e, simd_normalize(SIMD3(rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 1))))
             if simd_length_squared(m) < 1e-4 { m = Shapes.basis(e).0 }
             m = simd_normalize(m)
-            fs.append((m, e, rng.range(0.5, 1.2), rng.range(0.1, 0.2), (rng.chance(0.6) ? 1 : -1) * rng.range(0.008, 0.016)))
+            fs.append((m, e, rng.range(0.5, 1.2), rng.range(0.1, 0.2), (rng.chance(0.6) ? 1 : -1) * rng.range(0.005, 0.01)))
         }
         folds = fs
         belt = rng.range(0.4, 0.55)
@@ -369,8 +370,8 @@ struct BlanketBundle {
         let th = atan2(d.y, d.x)
         let gather = pow(abs(sin(th * Float(gathers) * 0.5 + 0.8 * Noise.fbm(th * 1.7, 0.3, octaves: 2, seed: seed &+ 3))), 0.6)
         r -= cinch * exp(-near * near)
-        r += 0.005 * gather * exp(-abs(frac - belt) / 0.07) * min(1, abs(near))
-        r += 0.002 * Noise.fbm(d.x * 3 + d.z, d.y * 3 - d.z * 2, octaves: 3, seed: seed)
+        r += 0.003 * gather * exp(-abs(frac - belt) / 0.07) * min(1, abs(near))
+        r += 0.001 * Noise.fbm(d.x * 3 + d.z, d.y * 3 - d.z * 2, octaves: 3, seed: seed)
         return r
     }
 
@@ -420,6 +421,9 @@ enum Blanket {
         var borderLift: Float = 0.004
         /// Grid spacing of the mesh.
         var cell: Float = 0.025
+        /// Grid spacing along u if finer than `cell` (round a tube: a smooth outline without
+        /// a dense mesh along it).
+        var cellU: Float? = nil
         /// Random per-facet brightness variation (± fraction).
         var facetTint: Float = 0.10
         /// uv units per metre (texture repeat = 1 / scale metres).
@@ -515,7 +519,7 @@ enum Blanket {
         // (Hashed, not drawn: the stream, and so every later sheet, stays as it was.)
         let twist = wrapU ? 0 : style.uvTwist * (2 * Hash.unit(0, 0, 5, seed: UInt64(lumpSeed)) - 1)
         let uvTurn = simd_float2x2(SIMD2(cos(twist), sin(twist)), SIMD2(-sin(twist), cos(twist)))
-        let nu = max(1, Int((size.x / style.cell).rounded(.up)))
+        let nu = max(1, Int((size.x / min(style.cell, style.cellU ?? style.cell)).rounded(.up)))
         let nv = max(1, Int((size.y / style.cell).rounded(.up)))
         let du = size.x / Float(nu), dv = size.y / Float(nv)
         let quilt = style.standoff > 0 && style.billow > 0 && !wrapU
@@ -787,6 +791,9 @@ enum Blanket {
         s.billow = bulge
         // Keep at least ~10 facets round small tubes.
         s.cell = min(style.cell, size.x / 10)
+        // ... and at least 24 round, for a round outline close up (13 facets round the black
+        // secondary struts read as low-poly beside the plaque).
+        s.cellU = min(s.cell, size.x / 24)
         return sheet(size: size, style: s, rng: &rng, pinned: pinnedEnds ? [.v0, .v1] : [], wrapU: true, tint: tint, base: base)
     }
 }
