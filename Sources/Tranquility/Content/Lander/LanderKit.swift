@@ -130,6 +130,9 @@ struct LanderKit {
     static let filmLumps: Float = 0.4
     /// How far each film panel's wrinkles turn from running up and down it (radians, either way).
     static let filmTwist: Float = 0.3
+    /// How much each film panel's crinkle is finer or coarser than the map's (e^±this: 0.67-1.5×).
+    /// (At one scale on every panel the stage read as one repeated texture.)
+    static let filmScaleJitter: Float = 0.4
     /// Per-vertex brightness variation of a film sheet (± fraction): one film colour per sheet.
     static let filmVertexTint: Float = 0.015
 
@@ -155,7 +158,8 @@ struct LanderKit {
             s.facetTint = min(style.facetTint, filmVertexTint)
             s.lumps = style.lumps * filmLumps
             s.uvScale = 1 / LanderTextures.foilRepeat
-            s.uvTwist = filmTwist
+            s.uvTwist = max(style.uvTwist, filmTwist)
+            s.uvScaleJitter = filmScaleJitter
         }
         return s
     }

@@ -26,7 +26,7 @@ struct LanderMaterials {
     let satin: MaterialID       // MESA pallet structure
     let mylar: MaterialID       // MESA covers: aluminised Mylar blanket, satin
     let beta: MaterialID        // MESA thermal blankets: quilted white beta cloth
-    let rim: MaterialID         // footpad rims: thin aluminium lip, satin, scuffed
+    let rim: MaterialID         // footpad rims and probes: thin aluminium, dull, dusty
     let padFilm: MaterialID     // footpad tops: crumpled gold film, dusted with soil towards the rim
 
     /// Vertex tints (multiplied with the base colours above).
@@ -73,7 +73,7 @@ struct LanderMaterials {
             m.normalTexture = foilNormal
             m.ormTexture = foilORM
             // The full relief: the crumple's facets of a few centimetres (`LanderTextures.foilCrumple`)
-            // and a glossy ~0.21 (`LanderTextures.foilGloss`) give the crisp glints and the fine
+            // and a glossy ~0.28 (`LanderTextures.foilGloss`) give the crisp glints and the fine
             // broken tone of thin metallised film. (Long soft wrinkles at 0.8 under a satin 0.32
             // shaded like paper or cloth; the shade blotches of the earlier facets came from tilts
             // 10-30 cm across, which the crumple breaks up.)
@@ -119,9 +119,9 @@ struct LanderMaterials {
 
         // Black film wrapped tight round the secondary struts and rods: the same film as the
         // blankets but thin and crumpled, so it takes the foil's crinkle (`LanderTextures.foilMaps`)
-        // and a semi-gloss (~0.34, the foil's 0.21 scaled): each facet a dull sheen of the sky light
+        // and a semi-gloss (~0.34, the foil's 0.28 scaled): each facet a dull sheen of the sky light
         // or the ground, where the blankets' matte lobe made the struts flat black shapes in shade.
-        m = Material(name: "lander.wrap.black", baseColor: SIMD3(0.034, 0.028, 0.022), metallic: 0.8, roughness: 1.6)
+        m = Material(name: "lander.wrap.black", baseColor: SIMD3(0.034, 0.028, 0.022), metallic: 0.8, roughness: 1.2)
         m.baseColorTexture = foilAlbedo
         m.normalTexture = foilNormal
         m.ormTexture = foilORM
@@ -194,11 +194,13 @@ struct LanderMaterials {
         m.ormTexture = scene.add(betaMaps.orm)
         beta = scene.add(m)
 
-        // The footpads' rims: the honeycomb dish's thin rolled aluminium lip, satin and scuffed by
-        // the soil it slid through (`LanderGear.footpad`: the soil line greys it). Looking into the
-        // sun the lip carries a thin line of highlight; the old fat crumpled-foil rim, at the foil's
-        // satin, lit up as a glowing halo round each pad, and matte (0.85) it read as grey rubber.
-        m = Material(name: "lander.pad.rim", baseColor: SIMD3(0.55, 0.55, 0.54), metallic: 0.9, roughness: 0.4)
+        // The footpads' rims and the contact probes: thin aluminium, scuffed and dulled by the soil
+        // they slid through and the dust thrown over them at landing (`LanderGear.footpad`: patches
+        // of dust and the soil line grey it). A dull, broad sheen: at 0.4 and 90 % metal the lip
+        // was a clean chrome ring round each pad and a probe lying in the sun a white rod on the
+        // ground; the old fat crumpled-foil rim lit up as a glowing halo, and matte (0.85) and
+        // non-metallic it read as grey rubber.
+        m = Material(name: "lander.pad.rim", baseColor: SIMD3(0.50, 0.495, 0.48), metallic: 0.55, roughness: 0.62)
         m.normalTexture = aluNormal
         m.ormTexture = scene.add(LanderTextures.aluminiumORM())
         rim = scene.add(m)

@@ -57,10 +57,17 @@ enum LanderGear {
         var rim = Shapes.lathe(profile, segments: 160)
         // Soil pressed against the bowl and splashed up it: greyer near and just above the soil line.
         let soilLine = LanderLayout.padPenetration
+        // Dust lies in patches round the lip (dimmer, slightly warm), thickest on the side the pad slid to.
+        let dustSeed = UInt32(fit.leg.rawValue) &* 7919 &+ 4243
         for i in rim.vertices.indices {
-            let y = rim.vertices[i].position.y
+            let q = rim.vertices[i].position
+            let y = q.y
             let k = CrinkleField.smooth((y - soilLine + 0.01) / 0.06)
-            rim.vertices[i].color = ColorMath.packRGBA8(SIMD4(SIMD3(repeating: 0.55 + 0.45 * k), 1))
+            let angle = atan2(q.z, q.x)
+            let patch = Noise.fbm(cos(angle) * 6 + 11, sin(angle) * 6 + y * 30, octaves: 3, seed: dustSeed)
+            let dust = min(max(0.45 + 0.9 * patch, 0), 1)
+            let c = SIMD3<Float>(repeating: 0.55 + 0.45 * k) * (1 - 0.35 * dust) * SIMD3(1, 0.985, 0.96)
+            rim.vertices[i].color = ColorMath.packRGBA8(SIMD4(c, 1))
         }
         kit.add(rim.transformed(by: m), kit.m.rim)
         // Bottom (buried).
@@ -267,8 +274,10 @@ enum LanderGear {
             let sink: Float = length > 1.55 ? (length - 1.55) * 0.12 : 0.002
             pts.append(kit.ground.point(p.x, p.y, lift: r - sink))
         }
-        // Wrapped rod: grey foil, gold tape bands every few decimetres.
-        kit.add(Shapes.tinted(Soft.tube(pts, radius: r, sides: 10), SIMD3(repeating: 0.45)), kit.m.silver)
+        // The rod: dull aluminium dusted grey (the rims' material; as grey foil, metal and glossy, a
+        // probe lying in the sun was an over-bright white rod on the ground), gold tape bands every
+        // few decimetres.
+        kit.add(Shapes.tinted(Soft.tube(pts, radius: r, sides: 10), SIMD3(repeating: 0.62)), kit.m.rim)
         for i in 0..<(pts.count - 1) {
             let a = pts[i], b = pts[i + 1]
             if i % 2 == 1 {

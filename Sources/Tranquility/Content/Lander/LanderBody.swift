@@ -297,6 +297,9 @@ enum LanderBody {
             let p01 = SIMD3(a.x, y, a.y), p11 = SIMD3(b.x, y, b.y)
             var s = Blanket.Style.foil
             s.billow = 0.03
+            // Each sector's wrinkles run their own way: laid radially in all eight, their long
+            // parallel streaks, seen edge-on from a low camera, read as wood grain.
+            s.uvTwist = .pi / 2
             let c: Cover = kit.rng.chance(0.3) ? .silver : .amber
             let t = c == .amber ? kit.tint(.amber) * 0.8 : SIMD3(repeating: 0.5)
             kit.skin(c, p00, p10, p01, p11, inside: SIMD3(0, y + 1, 0), style: s, tint: t)

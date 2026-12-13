@@ -432,6 +432,10 @@ enum Blanket {
         /// Each sheet (not a tube's wrap) turns its uvs by up to this much (radians) either way, so
         /// a texture with a grain (the films' wrinkles) runs a little differently on every panel.
         var uvTwist: Float = 0
+        /// Each sheet (not a tube's wrap) scales its uvs by up to e^±this, so the texture's crinkle
+        /// is finer on one panel and coarser on the next (the films were crumpled by hand, sheet by
+        /// sheet).
+        var uvScaleJitter: Float = 0
 
         /// Crease direction preference: creases run along this (u, v) direction with probability `creaseBias`.
         var creaseAlong: SIMD2<Float>? = nil
@@ -520,7 +524,8 @@ enum Blanket {
         let uvOffset = SIMD2(rng.range(0, 7), rng.range(0, 7))
         // (Hashed, not drawn: the stream, and so every later sheet, stays as it was.)
         let twist = wrapU ? 0 : style.uvTwist * (2 * Hash.unit(0, 0, 5, seed: UInt64(lumpSeed)) - 1)
-        let uvTurn = simd_float2x2(SIMD2(cos(twist), sin(twist)), SIMD2(-sin(twist), cos(twist)))
+        let jitter = wrapU ? 1 : exp(style.uvScaleJitter * (2 * Hash.unit(0, 0, 6, seed: UInt64(lumpSeed)) - 1))
+        let uvTurn = simd_float2x2(SIMD2(cos(twist), sin(twist)), SIMD2(-sin(twist), cos(twist))) * jitter
         let nu = max(1, Int((size.x / min(style.cell, style.cellU ?? style.cell)).rounded(.up)))
         let nv = max(1, Int((size.y / style.cell).rounded(.up)))
         let du = size.x / Float(nu), dv = size.y / Float(nv)
