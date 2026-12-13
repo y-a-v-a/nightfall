@@ -283,6 +283,30 @@ final class VisitorsTests: XCTestCase {
         XCTAssertGreaterThan(shin, 0.6)
     }
 
+    /// The helmet shell is smooth paint: its relief is a few microns of fine peel and hairline scratches
+    /// (at 50–60 µm it shaded as hammered dents along the terminator). The garment is sewn from panels
+    /// that take the cloth at their own scale and grain, the weave itself shows (threads over and
+    /// under), the limbs' big folds are sharp-crested, and the shoulder caps have stitched seams.
+    func testHelmetIsSmoothAndTheGarmentIsSewnFromPanels() throws {
+        XCTAssertLessThan(abs(VisitorMaterials.scuffRelief(peel: 1, scratch: 0)), 0.00001)
+        XCTAssertLessThan(abs(VisitorMaterials.scuffRelief(peel: 0, scratch: 1)), 0.00002)
+        let panels: [SuitFigure.Panel] = [.leftLeg, .rightLeg, .arm, .brief, .torso, .pack, .shoulder]
+        XCTAssertGreaterThanOrEqual(Set(panels.map { "\($0.scale) \($0.angle)" }).count, 5, "one texture over every panel")
+        // Over and under: a thread's crown in one cell is a gap in the next.
+        let t: Float = 160
+        let a = VisitorMaterials.plainWeave(0.5 / t, 0.05 / t, threads: t), b = VisitorMaterials.plainWeave(1.5 / t, 0.05 / t, threads: t)
+        XCTAssertGreaterThan(abs(a - b), 0.3, "no weave")
+        // A ridge: a narrow crest well above its mean, a broad valley a little below it.
+        let samples = (0..<360).map { SuitFigure.ridge(sin(Float($0) * .pi / 180)) }
+        XCTAssertEqual(samples.reduce(0, +) / 360, 0, accuracy: 0.03)
+        XCTAssertGreaterThan(samples.max()!, 1)
+        XCTAssertGreaterThan(Float(samples.filter { $0 < 0 }.count) / 360, 0.6, "the folds are not narrow")
+        // The shoulder caps' seams: cords with darker stitches along them.
+        let cord = SuitFigure.stitchedCord((0...40).map { SIMD3(Float($0) * 0.002, 0, 0) }, radius: 0.0017)
+        let tones = cord.vertices.map { ItemWeather.unpack($0.color).x }
+        XCTAssertGreaterThan(tones.max()! - tones.min()!, 0.15, "no stitches")
+    }
+
     // MARK: Budgets, validity, determinism
 
     func testBudgets() {

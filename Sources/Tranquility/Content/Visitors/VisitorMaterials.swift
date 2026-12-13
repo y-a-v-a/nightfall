@@ -87,27 +87,35 @@ struct VisitorMaterials {
     /// Tile size of the fabric textures (metres per repeat).
     static let weaveTile: Float = 0.2
 
-    /// Ripstop: a plain weave with a heavier thread every 6.25 mm both ways, a soft pucker of the
-    /// coated cloth at a few centimetres, and the small creases a worn garment takes everywhere it
-    /// flexes (ridged noise drawn out along a few directions: narrow crease lines a few centimetres
-    /// long, crossing). Without the creases the cloth between the modelled folds was as smooth as a
-    /// moulding and the suit read as a plastic toy.
+    /// Ripstop: a plain weave of ~1.25 mm threads, over and under, with a heavier thread every 6.25 mm
+    /// both ways (the ripstop grid, which reads up close as a woven cloth, not a moulded or sculpted
+    /// surface), a soft pucker of the coated cloth at a few centimetres, and fine creases where a worn
+    /// garment flexes. The garment's big folds are geometry (`SuitFigure`); the creases here are
+    /// small and shallow, and each panel takes the texture at its own scale and grain
+    /// (`SuitFigure.Panel`), so one crumple map no longer covers the whole suit.
     static func weaveHeight(_ u: Float, _ v: Float) -> Float {
         let cells: Float = 32          // ripstop squares per tile
-        let threads: Float = 256       // plain-weave threads per tile
+        let threads: Float = 160       // plain-weave threads per tile
         let ru = abs(sin(.pi * u * cells)), rv = abs(sin(.pi * v * cells))
-        let rip = pow(1 - ru, 24) + pow(1 - rv, 24)
-        let weave = 0.5 + 0.25 * (sin(2 * .pi * u * threads) * sin(.pi * v * threads))
+        let rip = pow(1 - ru, 14) + pow(1 - rv, 14)
         let pucker = Noise.tileableFBM(u * 5, v * 5, period: 5, octaves: 3, seed: 41)
         let c1 = Noise.tileableFBM(u * 4, v * 12, period: 4, octaves: 3, seed: 43)
         let c2 = Noise.tileableFBM(u * 11, v * 5, period: 5, octaves: 3, seed: 44)
         let c3 = Noise.tileableFBM(u * 7 + v * 7, v * 7 - u * 7, period: 7, octaves: 2, seed: 45)
         let creases = pow(1 - abs(c1 - 0.5) * 2, 4) + 0.8 * pow(1 - abs(c2 - 0.5) * 2, 5) + 0.6 * pow(1 - abs(c3 - 0.5) * 2, 5)
-        return 0.00012 * rip + 0.00003 * weave + 0.0006 * pucker + 0.0009 * creases
+        return 0.00016 * rip + 0.00007 * plainWeave(u, v, threads: threads) + 0.0005 * pucker + 0.0005 * creases
+    }
+
+    /// A plain weave in [0, 1]: `threads` per unit each way, over and under, each thread a rounded ridge.
+    static func plainWeave(_ u: Float, _ v: Float, threads: Float) -> Float {
+        let fu = u * threads, fv = v * threads
+        let over = (Int(floor(fu)) + Int(floor(fv))) & 1 == 0
+        let a = sin((fu - floor(fu)) * .pi), b = sin((fv - floor(fv)) * .pi)
+        return over ? a * (0.6 + 0.4 * b) : b * (0.6 + 0.4 * a)
     }
 
     static func weaveNormal() -> TextureAsset {
-        TextureGen.normalMap(name: "visitor.weave.n", width: 512, texelSize: weaveTile / 512, strength: 1) { u, v in
+        TextureGen.normalMap(name: "visitor.weave.n", width: 1024, texelSize: weaveTile / 1024, strength: 1) { u, v in
             weaveHeight(u, v)
         }
     }
@@ -123,12 +131,18 @@ struct VisitorMaterials {
         return (peel, scratch * ItemTextures.smooth01((wear - 0.45) / 0.2), wear)
     }
 
+    /// The paint's relief: a faint, fine orange peel and hairline scratches only, a few microns. (At
+    /// 50–60 µm over millimetre texels the peel and the scratches shaded as dents along the helmet's
+    /// terminator: a hammered metal shell.) The scuffs read in the gloss (`scuffORM`).
     static func scuffNormal() -> TextureAsset {
         TextureGen.normalMap(name: "visitor.scuff.n", width: 1024, texelSize: 1.0 / 1024, strength: 1) { u, v in
             let s = scuff(u, v)
-            return 0.00005 * s.peel - 0.00006 * s.scratch
+            return scuffRelief(peel: s.peel, scratch: s.scratch)
         }
     }
+
+    /// Height (m) of the paint's relief for `scuffNormal`.
+    static func scuffRelief(peel: Float, scratch: Float) -> Float { 0.000004 * peel - 0.000008 * scratch }
 
     /// Satin paint (roughness ~0.45), duller in the worn patches and along the scratches.
     static func scuffORM() -> TextureAsset {
@@ -138,11 +152,16 @@ struct VisitorMaterials {
         }
     }
 
+    /// The cloth's albedo: a faint mottle and flecks, and the weave itself a shade lighter on the
+    /// threads' crowns and darker along the ripstop's heavy threads, so the grain shows in flat light.
     static func weaveAlbedo() -> TextureAsset {
-        TextureGen.color(name: "visitor.weave.a", width: 256) { u, v in
+        TextureGen.color(name: "visitor.weave.a", width: 1024) { u, v in
             let n = Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 4, seed: 7)
             let fleck = Noise.tileable(u * 48, v * 48, period: 48, seed: 9)
-            let k = 0.965 + 0.03 * n - 0.025 * max(0, fleck - 0.25)
+            let ru = abs(sin(.pi * u * 32)), rv = abs(sin(.pi * v * 32))
+            let rip = min(1, pow(1 - ru, 14) + pow(1 - rv, 14))
+            let w = plainWeave(u, v, threads: 160)
+            let k = 0.955 + 0.03 * n - 0.025 * max(0, fleck - 0.25) + 0.03 * (w - 0.5) - 0.035 * rip
             return SIMD4(k, k, k * 0.995, 1)
         }
     }

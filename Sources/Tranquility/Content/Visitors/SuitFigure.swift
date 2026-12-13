@@ -198,6 +198,80 @@ enum SuitFigure {
         return out
     }
 
+    /// A sharp-crested fold from a sine: a narrow crest at its peak and a broad, flat valley, mean ~0.
+    /// (A plain sine ripples a tube evenly, like a corrugated pipe.)
+    static func ridge(_ x: Float) -> Float {
+        let p = max(0, x)
+        return 1.6 * p * p * p - 0.34
+    }
+
+    /// A cut panel of the garment takes the cloth at its own grain and scale: its metre uvs turned by
+    /// `angle`, divided by `scale` and moved by `offset`, then its tangents rebuilt. The suit is sewn from
+    /// panels of a few fabrics (ripstop in two weights, a heavier cloth over the shoulders and the
+    /// pack), not printed with one texture.
+    struct Panel {
+        var scale: Float
+        var angle: Float
+        var offset: SIMD2<Float>
+
+        static let leftLeg = Panel(scale: 1, angle: 0, offset: SIMD2(0.13, 0.41))
+        static let rightLeg = Panel(scale: 1, angle: 0, offset: SIMD2(0.57, 0.08))
+        static let arm = Panel(scale: 0.8, angle: .pi / 2, offset: SIMD2(0.31, 0.77))
+        static let brief = Panel(scale: 1.2, angle: 0, offset: SIMD2(0.7, 0.2))
+        static let torso = Panel(scale: 0.9, angle: .pi / 2, offset: SIMD2(0.05, 0.66))
+        static let pack = Panel(scale: 1.35, angle: 0.3, offset: SIMD2(0.42, 0.35))
+        static let shoulder = Panel(scale: 1.5, angle: 0.5, offset: SIMD2(0.21, 0.5))
+    }
+
+    static func panel(_ g: MeshGeometry, _ p: Panel) -> MeshGeometry {
+        var out = g
+        let c = cos(p.angle), s = sin(p.angle)
+        for i in out.vertices.indices {
+            let q = out.vertices[i].uv0
+            out.vertices[i].uv0 = SIMD2(c * q.x - s * q.y, s * q.x + c * q.y) / p.scale + p.offset * VisitorMaterials.weaveTile
+        }
+        out.generateTangents()
+        return out
+    }
+
+    /// A band of the unit sphere between elevations `el` (radians), `rows` × `segments` cells, normals
+    /// radial, uvs from `uv(point)`: one panel of a padded cap, before it is shaped.
+    static func capPanel(el: ClosedRange<Float>, rows: Int, segments: Int, uv: (SIMD3<Float>) -> SIMD2<Float>) -> MeshGeometry {
+        var g = MeshGeometry()
+        for j in 0...rows {
+            let e = el.lowerBound + (el.upperBound - el.lowerBound) * Float(j) / Float(rows)
+            for i in 0...segments {
+                let a = Float(i) / Float(segments) * 2 * .pi
+                let p = SIMD3(cos(e) * sin(a), sin(e), cos(e) * cos(a))
+                let t = SIMD3<Float>(cos(a), 0, -sin(a))
+                g.vertices.append(Vertex(position: p, normal: p, tangent: SIMD4(t, 1), uv0: uv(p)))
+            }
+        }
+        let row = UInt32(segments + 1)
+        for j in 0..<UInt32(rows) {
+            for i in 0..<UInt32(segments) {
+                let a = j * row + i, b = a + 1, c = a + row + 1, d = a + row
+                let pa = g.vertices[Int(a)].position, pb = g.vertices[Int(b)].position, pd = g.vertices[Int(d)].position
+                let n = g.vertices[Int(a)].normal + g.vertices[Int(c)].normal
+                if simd_dot(simd_cross(pb - pa, pd - pa), n) >= 0 { g.indices += [a, b, c, a, c, d] } else { g.indices += [a, c, b, a, d, c] }
+            }
+        }
+        return g
+    }
+
+    /// A stitched seam: a thin cord along `path`, the thread showing as darker dashes along it.
+    static func stitchedCord(_ path: [SIMD3<Float>], radius: Float) -> MeshGeometry {
+        var arc: [Float] = [0]
+        for i in 1..<path.count { arc.append(arc[i - 1] + simd_distance(path[i], path[i - 1])) }
+        return SuitShapes.painted(Soft.tube(path, radius: radius, sides: 5, caps: false)) { p in
+            var best = 0
+            var d = Float.infinity
+            for (i, q) in path.enumerated() where simd_distance_squared(p, q) < d { d = simd_distance_squared(p, q); best = i }
+            let dash = 0.5 + 0.5 * sin(arc[best] / 0.006 * 2 * .pi)
+            return SIMD3(repeating: 0.86 - 0.22 * dash)
+        }
+    }
+
     // MARK: Full figure
 
     private static func buildFull(_ sk: SuitSkeleton, m: VisitorMaterials, accents: Accents, seed: UInt32) -> Built {
@@ -238,18 +312,25 @@ enum SuitFigure {
                 let c = cos(a), sn = sin(a)
                 let crease = Noise.fbm(c * 1.4 + sv * 3, sv * 34 + sn * 1.4, octaves: 3, seed: legSeed)
                 let sag = Noise.fbm(c * 0.7, sv * 9 + sn * 0.7, octaves: 2, seed: legSeed &+ 3)
-                // Diagonal pull folds on the thigh from the crotch to the outside of the knee, strongest
-                // at the crotch where the cloth is gathered into the brief.
-                let diag = sin((sv * 26 + a * 1.6) + 2.0 * Noise.perlin(c * 1.1, sv * 6 + sn * 1.1, seed: legSeed &+ 7))
-                r += (0.0035 + 0.003 * (1 - SuitShapes.smoothstep(0.1, 0.3, sv))) * diag
+                // Pull lines on the thigh from the crotch, round to the outside of the knee: sharp-crested,
+                // strongest at the crotch and on the inside of the thigh, where the cloth is gathered into
+                // the brief.
+                let inner: Float = s > 0 ? .pi : 0
+                let diag = sin((sv * 20 + a * 2) + 2.0 * Noise.perlin(c * 1.1, sv * 6 + sn * 1.1, seed: legSeed &+ 7))
+                r += (0.004 + 0.0045 * (1 - SuitShapes.smoothstep(0.1, 0.3, sv))) * ridge(diag) * (0.55 + 0.45 * cos(a - inner))
                     * (1 - SuitShapes.smoothstep(0.25, sKnee - 0.04, sv)) * SuitShapes.smoothstep(0.06, 0.13, sv)
-                // Slack folds hanging on the shin below the knee, slanting round the leg.
-                let shin = sin(sv * 30 - a * 2.2 + 2.5 * Noise.perlin(c * 1.3, sv * 5 + sn * 1.3, seed: legSeed &+ 13))
-                r += 0.003 * shin * SuitShapes.smoothstep(sKnee + 0.08, sKnee + 0.16, sv) * (1 - SuitShapes.smoothstep(total - 0.2, total - 0.12, sv))
-                r += 0.0065 * crease + 0.006 * sag
+                // Hanging folds: the slack of the leg falls in three long folds down the thigh and the shin,
+                // narrow crests between broad flat valleys, slanting a little round the leg, dying out at
+                // the knee's bellows and in the bunching over the boot.
+                let hang = sin(3 * a + 4.5 * sv + 1.4 * Noise.perlin(c * 0.9 + 2, sv * 2.5 + sn * 0.9, seed: legSeed &+ 17))
+                let thighHang = SuitShapes.smoothstep(0.16, 0.26, sv) * (1 - SuitShapes.smoothstep(sKnee - 0.08, sKnee - 0.03, sv))
+                let shinHang = SuitShapes.smoothstep(sKnee + 0.06, sKnee + 0.12, sv) * (1 - SuitShapes.smoothstep(total - 0.17, total - 0.1, sv))
+                r += ridge(hang) * (0.0065 * thighHang + 0.009 * shinHang)
+                // The small creases and sag between: the garment's big folds carry the cloth now.
+                r += 0.003 * crease + 0.005 * sag
                 return r
             }
-            let geo = SuitShapes.sweep(rings, sides: 32, radius: legRadius)
+            let geo = panel(SuitShapes.sweep(rings, sides: 32, radius: legRadius), s > 0 ? .leftLeg : .rightLeg)
             fabric.append(stripe(geo, from: leg.hip, along: simd_normalize(leg.knee - leg.hip),
                                  range: 0.25...0.285, accents: accents))
             // Seams: down the outside and the inside of the leg, and round it either side of the knee.
@@ -301,7 +382,7 @@ enum SuitFigure {
             q += out * (0.0032 * waist + 0.0036 * crotch + 0.004 * lumps)
             return q
         }
-        fabric.append(brief, transform: pelvis)
+        fabric.append(panel(brief, .brief), transform: pelvis)
 
         // Waist bearing between the brief and the hard upper torso.
         let waist = pelvis.transformPoint(SIMD3(0, sk.body.waistAboveHips + 0.005, 0))
@@ -330,7 +411,7 @@ enum SuitFigure {
             q += out * (0.0028 * arcs + 0.0022 * low + 0.0025 * Noise.fbm(p.x * 11, p.y * 11 + p.z * 11, octaves: 2, seed: hutSeed &+ 2))
             return q
         }
-        fabric.append(hut, transform: chest)
+        fabric.append(panel(hut, .torso), transform: chest)
         // Chest unit: controls in a hard housing on the front of the torso.
         let unit = Soft.box(SIMD3(-0.105, -0.29, 0.15), SIMD3(0.105, -0.165, 0.225), radius: 0.022, arc: 3)
         hard.add(unit, m.hard, transform: chest)
@@ -362,7 +443,7 @@ enum SuitFigure {
         IG.lumpy(&packCover, seed: packSeed, amount: 0.0022, scale: 12)
         IG.wrinkle(&packCover, rng: &packRNG, count: 16, amount: 0.004, width: 0.022, centre: (packLo + packHi) / 2,
                    extent: (packHi - packLo) / 2)
-        fabric.append(SuitShapes.painted(packCover) { p in
+        fabric.append(SuitShapes.painted(panel(packCover, .pack)) { p in
             let n = Noise.fbm(p.x * 12 + 2, p.y * 10 + p.z * 9, octaves: 4, seed: packSeed &+ 1)
             let grime = 0.45 * (1 - SuitShapes.smoothstep(packLo.y, packLo.y + 0.2, p.y + 0.05 * n))
                 + 0.3 * max(0, n - 0.05) + 0.25 * SuitShapes.smoothstep(0.17, 0.215, abs(p.x)) * max(0, n + 0.25)
@@ -557,19 +638,21 @@ enum SuitFigure {
                 let c = cos(a), sn = sin(a)
                 let crease = Noise.fbm(c * 1.3 + sv * 3, sv * 38 + sn * 1.3, octaves: 3, seed: armSeed)
                 let sag = Noise.fbm(c * 0.7, sv * 10 + sn * 0.7, octaves: 2, seed: armSeed &+ 3)
-                r += 0.0055 * crease + 0.0045 * sag
-                // Pull folds running from the armpit down round the upper arm, and the slack of the
-                // sleeve falling in folds on the forearm.
-                let pull = sin(sv * 34 + a * 2 + 2 * Noise.perlin(c, sv * 7 + sn, seed: armSeed &+ 5))
-                r += 0.003 * pull * SuitShapes.smoothstep(0.03, 0.08, sv) * (1 - SuitShapes.smoothstep(0.16, 0.22, sv))
-                let slack = sin(sv * 36 - a * 1.7 + 2 * Noise.perlin(c * 1.2, sv * 6 + sn * 1.2, seed: armSeed &+ 9))
-                r += 0.0026 * slack * SuitShapes.smoothstep(sElbow + 0.08, sElbow + 0.13, sv) * (1 - SuitShapes.smoothstep(total - 0.1, total - 0.06, sv))
+                r += 0.0025 * crease + 0.004 * sag
+                // Pull lines running from the shoulder and the armpit down round the upper arm, sharp-crested.
+                let pull = sin(sv * 22 + a * 2 + 2 * Noise.perlin(c, sv * 7 + sn, seed: armSeed &+ 5))
+                r += 0.0055 * ridge(pull) * SuitShapes.smoothstep(0.02, 0.07, sv) * (1 - SuitShapes.smoothstep(0.15, 0.22, sv))
+                // The sleeve's slack hanging in three long folds down the upper arm and the forearm.
+                let hang = sin(3 * a + 5 * sv + 1.4 * Noise.perlin(c * 0.9, sv * 3 + sn * 0.9, seed: armSeed &+ 15))
+                let upperHang = SuitShapes.smoothstep(0.17, 0.22, sv) * (1 - SuitShapes.smoothstep(sElbow - 0.07, sElbow - 0.03, sv))
+                let foreHang = SuitShapes.smoothstep(sElbow + 0.06, sElbow + 0.11, sv) * (1 - SuitShapes.smoothstep(total - 0.1, total - 0.06, sv))
+                r += ridge(hang) * (0.0055 * upperHang + 0.007 * foreHang)
                 // Cloth bunched at the wrist.
                 r += SuitShapes.bellows(s: sv, a: a, centre: total - 0.035, count: 2, pitch: 0.022, depth: 0.004,
                                         inside: .pi / 2, bendGain: 0.2)
                 return r
             }
-            let geo = SuitShapes.sweep(rings, sides: 28, radius: armRadius)
+            let geo = panel(SuitShapes.sweep(rings, sides: 28, radius: armRadius), .arm)
             fabric.append(stripe(geo, from: arm.shoulder, along: dir, range: 0.16...0.188, accents: accents))
             // Seam along the back of the arm, and round it above and below the elbow.
             fabric.append(stripe(SuitShapes.seam(rings, angle: 1.5 * .pi, from: 0.07, to: total - 0.05, radius: armRadius),
@@ -599,12 +682,34 @@ enum SuitFigure {
             // Shoulder: the bearing is under a padded cap of the outer garment.
             let capCentre = chest.transformPoint(SIMD3(s * 0.2, -0.045, -0.005))
             let capFrame = simd_float4x4(translation: capCentre) * simd_float4x4(simd_quatf(chest.upperLeft3x3))
-            // Padded, and folded where the sleeve's cloth bunches over the bearing as the arm hangs.
-            let cap = SuitShapes.deformed(MeshBuilder.sphere(radius: 1, segments: 32, rings: 18)) { p in
+            // Padded, and folded where the sleeve's cloth bunches over the bearing as the arm hangs. It is
+            // sewn from two panels: a crown over the top and a band round the outside and down onto the
+            // arm, each cut on its own grain, joined by a stitched seam, with a second seam down the
+            // outside of the band. (One smooth ball with one texture read as sculpted clay up close.)
+            func capShape(_ p: SIMD3<Float>) -> SIMD3<Float> {
                 let folds = sin((p.y * 0.85 + p.z * 0.5) * 13 + 2.2 * Noise.perlin(p.x * 2 + 1, p.z * 2.5, seed: armSeed &+ 11))
-                return SIMD3(p.x * 0.085, p.y * 0.078, p.z * 0.098) * (1 + 0.03 * Noise.perlin(p.x * 3 + 7, p.y * 3 + p.z * 3) + 0.022 * folds)
+                return SIMD3(p.x * 0.085, p.y * 0.078, p.z * 0.098) * (1 + 0.03 * Noise.perlin(p.x * 3 + 7, p.y * 3 + p.z * 3) + 0.018 * folds)
             }
-            fabric.append(cap, transform: capFrame)
+            let seamEl: Float = 35 * .pi / 180
+            let crown = capPanel(el: seamEl...(.pi / 2), rows: 5, segments: 32) { p in SIMD2(p.x * 0.085, p.z * 0.098) }
+            let bandPanel = capPanel(el: (-.pi / 2)...seamEl, rows: 12, segments: 32) { p in
+                SIMD2(atan2(p.z, p.x * s) * 0.09, asin(max(-1, min(1, p.y))) * 0.08)
+            }
+            fabric.append(panel(SuitShapes.deformed(crown, capShape), .shoulder), transform: capFrame)
+            fabric.append(panel(SuitShapes.deformed(bandPanel, capShape), .shoulder), transform: capFrame)
+            // The seams: a cord along each join, a little proud, stitched (darker dashes every 6 mm).
+            func onCap(_ el: Float, _ az: Float) -> SIMD3<Float> {
+                let p = SIMD3(cos(el) * sin(az), sin(el), cos(el) * cos(az))
+                let q = capShape(p)
+                return q + simd_normalize(q) * 0.0012
+            }
+            var ring: [SIMD3<Float>] = [], meridian: [SIMD3<Float>] = []
+            let outer: Float = s > 0 ? .pi / 2 : -.pi / 2
+            for k in 0...96 { ring.append(onCap(seamEl, outer + (Float(k) / 96 - 0.5) * 1.15 * .pi)) }
+            for k in 0...26 { meridian.append(onCap(seamEl - Float(k) / 26 * 1.15, outer)) }
+            for path in [ring, meridian] {
+                fabric.append(stitchedCord(path, radius: 0.0017), transform: capFrame)
+            }
             // Wrist disconnect: an anodised ring with a dark locking collar.
             let fdir = simd_normalize(arm.wrist - arm.elbow)
             let tint = s > 0 ? accents.leftWrist : accents.rightWrist
