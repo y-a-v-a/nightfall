@@ -271,11 +271,12 @@ struct Pillows {
 }
 
 /// A bundle of black blanket wrapped round a fitting and taped (`LanderKit.bundle`): a rounded box
-/// (superellipsoid, exponent 3.6-4.6) of its own proportions, leaning a little to one side, pressed
+/// (superellipsoid, exponent 5-6.5) of its own proportions, leaning a little to one side, pressed
 /// flat on 4-6 sides where it lies against the structure or was pressed by hand (planes cutting
 /// 16-34 % into it, blended over ~1.5 cm), with 3-5 low fold lines across it (soft tent creases,
 /// ridges and valleys) and the faintest crumple. (Rounder boxes with deeper folds and crumple, in
-/// plain film, read in the earthrise's close-up as lumpy bin bags.) The sheet over it runs u
+/// plain film, read in the earthrise's close-up as lumpy bin bags; at exponent 3.6-4.6, leaning
+/// 4-9 cm, with 5-10 mm folds, they still read as bags in the hero.) The sheet over it runs u
 /// round its girth (0…`size.x`) and v from the bottom pole to the top (0…`size.y`).
 struct BlanketBundle {
     let centre: SIMD3<Float>
@@ -302,9 +303,9 @@ struct BlanketBundle {
         let x = x0 * cos(spin) + y0 * sin(spin), y = simd_cross(z, x)
         axes = (x, y, z)
         radii = r * SIMD3(rng.range(0.9, 1.1), rng.range(0.85, 1.05), rng.range(0.85, 1.0))
-        exponent = rng.range(3.6, 4.6)
+        exponent = rng.range(5.0, 6.5)
         let la = rng.range(0, 2 * .pi)
-        lean = SIMD3(cos(la), sin(la), rng.range(-0.3, 0.3)) * rng.range(0.04, 0.09)
+        lean = SIMD3(cos(la), sin(la), rng.range(-0.3, 0.3)) * rng.range(0.02, 0.05)
         var ps: [(n: SIMD3<Float>, d: Float)] = []
         for _ in 0..<(4 + rng.int(3)) {
             // Mostly round the sides and over the top; the bottom sits in the structure.
@@ -319,7 +320,7 @@ struct BlanketBundle {
             var m = simd_cross(e, simd_normalize(SIMD3(rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 1))))
             if simd_length_squared(m) < 1e-4 { m = Shapes.basis(e).0 }
             m = simd_normalize(m)
-            fs.append((m, e, rng.range(0.5, 1.2), rng.range(0.1, 0.2), (rng.chance(0.6) ? 1 : -1) * rng.range(0.005, 0.01)))
+            fs.append((m, e, rng.range(0.5, 1.2), rng.range(0.1, 0.2), (rng.chance(0.6) ? 1 : -1) * rng.range(0.003, 0.006)))
         }
         folds = fs
         belt = rng.range(0.4, 0.55)
@@ -466,13 +467,14 @@ enum Blanket {
         /// Big glossy facets (the forward face, pad tops).
         static let glossy = Style(density: 26, width: 0.04...0.32, length: 0.12...0.9, slope: 0.3...0.75, billow: 0.04,
                                   lumps: 0.01, cell: 0.022, facetTint: 0.05, sizeSkew: 1.4)
-        /// Thick black blanket: quilted, swelling 1-2 cm between standoffs ~30 cm apart and its
-        /// stud rows, buckled in broad soft folds where it was pressed round the structure (the
-        /// normal map carries the smaller wrinkles), its loose hems wavy. (Cushions 3-5 cm deep,
-        /// darkened in every dimple, read with the old buttons as tufted upholstery.)
-        static let black = Style(density: 16, width: 0.1...0.3, length: 0.3...0.9, slope: 0.03...0.07, billow: 0.026,
+        /// Thick black blanket: quilted, swelling under a centimetre between standoffs ~30 cm apart
+        /// and its stud rows, buckled in broad soft folds where it was pressed round the structure
+        /// (the normal map carries the smaller wrinkles), its loose hems wavy. (Cushions 3-5 cm
+        /// deep, darkened in every dimple, read with the old buttons as tufted upholstery; at 2.6 cm
+        /// and darkened by 45 % they still did in the hero close-up.)
+        static let black = Style(density: 16, width: 0.1...0.3, length: 0.3...0.9, slope: 0.03...0.07, billow: 0.015,
                                  lumps: 0.006, lumpScale: 0.3, cell: 0.024, facetTint: 0.03, smooth: true,
-                                 standoff: 0.3, hem: 0.012, pillowShade: 0.45)
+                                 standoff: 0.3, hem: 0.012, pillowShade: 0.22)
         /// Tight wraps on struts and rods: creases mostly along the tube, segments bulging.
         static let wrap = Style(density: 60, width: 0.02...0.07, length: 0.08...0.3, slope: 0.08...0.25, billow: 0.008,
                                 lumps: 0.002, lumpScale: 0.2, pin: 0.03, borderLift: 0.002, cell: 0.016,
