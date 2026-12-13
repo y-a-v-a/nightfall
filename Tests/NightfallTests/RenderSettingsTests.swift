@@ -60,4 +60,14 @@ final class RenderSettingsTests: XCTestCase {
             XCTAssertEqual(s.distantLights.haloStrength, 0, name)
         }
     }
+
+    /// The low-sun shadow options are opt-in for the scene (the Moon turns them on): every preset,
+    /// and the plain defaults, keep the square cascades and the lit early-out the night scenes were
+    /// tuned with.
+    func testLowSunShadowOptionsAreOffByDefault() {
+        for s in presets + [RenderSettings()] {
+            XCTAssertFalse(s.shadows.narrowFilterWithoutBlockers, "\(s.quality)")
+            XCTAssertFalse(s.shadows.fitCascadeHeight, "\(s.quality)")
+        }
+    }
 }

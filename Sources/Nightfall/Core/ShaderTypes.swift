@@ -241,8 +241,11 @@ public struct NFShadowData {
     public var cascadeCount: UInt32 = 0
     public var localShadowCount: UInt32 = 0
     public var rayHitBias: Float = 0
-    public var _pad1: UInt32 = 0
+    /// NFShadowFlags (ShaderTypes.h).
+    public var flags: UInt32 = 0
     public init() {}
+    public static let flagNarrowFilterWithoutBlockers: UInt32 = 1 << 0
+    public static let flagFittedHeight: UInt32 = 1 << 1
 }
 
 public struct NFLocalShadow {

@@ -560,6 +560,32 @@ public final class ShadowPass: RenderPass {
         drawAll()
     }
 
+    /// Heights (world y) of the caster chunks that reach into the sphere, with half a metre of
+    /// margin, rounded out to steps of radius / 32 (at least 25 cm) so the fitted cascade
+    /// (`RenderSettings.Shadows.fitCascadeHeight`) changes only when they change by a step. Every
+    /// receiver that also casts lies in between; one that does not and lies outside falls through
+    /// to the next cascade. nil: nothing casts there.
+    private static func casterHeights(_ casters: [Caster], center: SIMD3<Float>, radius: Float) -> ClosedRange<Float>? {
+        var lo = Float.greatestFiniteMagnitude, hi = -Float.greatestFiniteMagnitude
+        func add(_ b: AABB) {
+            guard box(b, intersectsSphere: center, radius) else { return }
+            lo = min(lo, b.min.y)
+            hi = max(hi, b.max.y)
+        }
+        for c in casters where box(c.bounds, intersectsSphere: center, radius) {
+            // Nothing new to learn from its chunks; or all of it is inside: its own bounds will do.
+            if c.bounds.min.y >= lo && c.bounds.max.y <= hi { continue }
+            let far = simd_max(abs(c.bounds.min - center), abs(c.bounds.max - center))
+            if simd_length_squared(far) <= radius * radius { add(c.bounds); continue }
+            for d in c.opaque { add(d.bounds) }
+            for d in c.masked { add(d.bounds) }
+            if !c.translucent.isEmpty { add(c.bounds) }
+        }
+        guard lo <= hi else { return nil }
+        let step = max(0.25, radius / 32)
+        return ((lo - 0.5) / step).rounded(.down) * step ... ((hi + 0.5) / step).rounded(.up) * step
+    }
+
     private static func box(_ b: AABB, intersectsSphere c: SIMD3<Float>, _ r: Float) -> Bool {
         let q = simd_clamp(c, b.min, b.max)
         return simd_length_squared(q - c) <= r * r
@@ -609,7 +635,8 @@ public final class ShadowPass: RenderPass {
         let fitted = CascadeFitting.fit(cameraView: u.view, tanHalfFovY: u.tanHalfFovY, aspect: u.aspect, near: u.nearPlane,
                                         maxDistance: s.maxDistance, count: count, resolution: s.cascadeResolution,
                                         towardsLight: light.direction, casterBounds: casterBounds,
-                                        snapFraction: cascadeSnapFraction, splitLambda: s.splitLambda)
+                                        snapFraction: cascadeSnapFraction, splitLambda: s.splitLambda,
+                                        heightRange: s.fitCascadeHeight ? { Self.casterHeights(casters, center: $0, radius: $1) } : nil)
         if cascadeRecords.count != count { cascadeRecords = Array(repeating: nil, count: count) }
         let depth = frame.texture(.shadowCascades)
         let cache = frame.texture(Self.cascadeCacheKey)
@@ -751,6 +778,8 @@ public final class ShadowPass: RenderPass {
         data.params = SIMD4(light.angularRadius, cascadeDepthBias, cascadeNormalBias * texels[0], 1)
         data.cascadeCount = UInt32(published.count)
         data.rayHitBias = s.rayHitBias
+        if s.narrowFilterWithoutBlockers { data.flags |= NFShadowData.flagNarrowFilterWithoutBlockers }
+        if s.fitCascadeHeight { data.flags |= NFShadowData.flagFittedHeight }
         frame.buffer(.shadowData).contents().storeBytes(of: data, as: NFShadowData.self)
     }
 

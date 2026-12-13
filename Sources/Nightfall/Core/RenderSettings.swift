@@ -42,6 +42,21 @@ public struct RenderSettings: Equatable, Sendable {
         /// kilometres away with centimetre detail at the feet) want values close to 1 so the
         /// first cascade stays small.
         public var splitLambda: Float = 0.9
+        /// Directional light, PCSS: a receiver whose blocker search finds no blocker is still
+        /// filtered with the narrowest kernel (one texel) instead of being taken as fully lit. The
+        /// search compares its taps with a bias that grows with the receiver's slope to the light
+        /// across the search disc; under a low sun on open ground that is tens of centimetres along
+        /// the light, so a caster lying that close above the ground (a shoe on the soil) is never
+        /// found, and its shadow comes out lit, speckled where the normal map tilts the slope. Costs
+        /// four comparison taps on every sunlit pixel. Off by default.
+        public var narrowFilterWithoutBlockers = false
+        /// Directional light: fit each cascade's height in light space to the casters inside its
+        /// slice (their heights above the scene's floor) instead of the slice's bounding sphere.
+        /// Under a low sun over flat ground the sphere is mostly empty in that direction, and a
+        /// shadow-map texel lies on the ground 1 / sin(elevation) times longer than it is wide; a
+        /// tighter fit gives finer texels along the light, where shadow edges stair-step. The
+        /// filters scale their taps to stay round in world space. Off by default (square maps).
+        public var fitCascadeHeight = false
         /// Work out shadow visibility at half resolution and upsample it
         /// with a depth-aware filter (cheaper; edges a little softer). On in
         /// every real-time preset (saves 3-4 ms on an M2 at 1440p output; the

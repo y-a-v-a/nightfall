@@ -947,6 +947,36 @@ final class TerrainTests: XCTestCase {
         let alongGround = cascade.texelWorldSize / sun.y
         print("LROC shadow texel: \(cascade.texelWorldSize) m across, \(alongGround) m along low-sun ground")
         XCTAssertGreaterThan(alongGround, 0.3)
+
+        // The scene fits its cascades to the heights of what is in them (ShadowPass takes them from the
+        // casters; here the ground under the sphere plus the stage): along the sun the texel on the
+        // ground gets several times shorter than with the square map, so the crater's shadow edge does
+        // not stair-step.
+        XCTAssertTrue(settings.shadows.fitCascadeHeight)
+        XCTAssertTrue(settings.shadows.narrowFilterWithoutBlockers)
+        XCTAssertFalse(settings.shadows.halfResolutionVisibility)
+        let fitted = CascadeFitting.fit(cameraView: camera.viewMatrix,
+            tanHalfFovY: tan(camera.verticalFOV(aspect: 16 / 9) * 0.5), aspect: 16 / 9,
+            near: camera.nearPlane, maxDistance: settings.shadows.maxDistance,
+            count: settings.shadows.cascadeCount, resolution: settings.shadows.cascadeResolution,
+            towardsLight: sun, casterBounds: AABB(min: SIMD3(repeating: -14000), max: SIMD3(repeating: 14000)),
+            splitLambda: settings.shadows.splitLambda,
+            heightRange: { centre, radius in
+                var lo: Float = 0, hi: Float = 4   // the stage
+                for x in stride(from: -radius, through: radius, by: radius / 24) {
+                    for z in stride(from: -radius, through: radius, by: radius / 24) where x * x + z * z <= radius * radius {
+                        let h = self.terrain.height(x: centre.x + x, z: centre.z + z)
+                        lo = min(lo, h); hi = max(hi, h)
+                    }
+                }
+                return (lo - 0.5)...(hi + 0.5)
+            })
+        let fittedCascade = try XCTUnwrap(fitted.first { $0.splitFar >= 100 })
+        let m = fittedCascade.viewProj
+        let texelY = 2 / (Float(settings.shadows.cascadeResolution) * simd_length(SIMD3(m.columns.0.y, m.columns.1.y, m.columns.2.y)))
+        let fittedAlongGround = texelY / sun.y
+        print("LROC fitted shadow texel: \(fittedAlongGround) m along low-sun ground")
+        XCTAssertLessThan(fittedAlongGround, alongGround / 2.5)
     }
 
     func testFarReliefBreaksHorizonWithoutChangingLandingArea() {

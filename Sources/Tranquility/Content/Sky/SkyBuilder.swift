@@ -68,6 +68,19 @@ enum SkyBuilder {
         settings.shadows.splitLambda = 0.99
         if settings.quality == .film { settings.shadows.cascadeResolution = 4096 }
         settings.shadows.directionalContactShadows = true
+        // A cascade's bounding sphere is mostly empty over flat ground: fitted to the heights of what
+        // is in it, its texels along the light get 3-4 times finer past the first ~10 m (the long
+        // shadow edges in the far cascades stair-stepped in 40 cm steps on the ground, ground.lroc).
+        settings.shadows.fitCascadeHeight = true
+        // The PCSS blocker search tolerates the ground's slope to the light over its whole disc,
+        // under this sun about 0.4 m along the light: a shoe lying on the soil was never found as a
+        // blocker, and its shadow came out lit with black speckle where the normal map tipped the
+        // slope (overshoes, jettison.sun). Where the search finds nothing the narrowest filter decides.
+        settings.shadows.narrowFilterWithoutBlockers = true
+        // The long, thin shadows run at a shallow angle across the frame; worked out at half the
+        // (already reduced) render resolution and upsampled, their edges stair-stepped in the
+        // real-time presets. Full resolution, as `film` does.
+        settings.shadows.halfResolutionVisibility = false
         settings.gi.exactSkyAboveScene = true
         // The ray-tracing ground lies up to 7 cm under the drawn ground; under the 14 degree sun that
         // is 0.29 m along the light, inside the drawn ground's shadow.
