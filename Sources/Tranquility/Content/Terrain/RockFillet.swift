@@ -21,7 +21,7 @@ enum RockFillet {
     /// appreciably from the coarse proxy. Small merged rocks use their rendered subdivision.
     static func subdivisions(_ r: RockPlacement) -> Int {
         if r.name != nil || r.diameter >= 0.5 { return simd_length(r.position) < 40 ? 5 : 3 }
-        return RockMeshes.mergedSubdivisions(r.diameter)
+        return RockMeshes.mergedSubdivisions(r)
     }
 
     /// Smooth around the seam, unique to this placement, independent of ring resolution.

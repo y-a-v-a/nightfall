@@ -787,6 +787,28 @@ final class TerrainTests: XCTestCase {
         XCTAssertEqual(checked, 600)
     }
 
+    /// Within one 5 m patch the rocks are of visibly mixed sizes (the power law: many pebbles and a
+    /// few fist- or head-sized blocks) and crowd into knots with bare ground between.
+    func testRockSizeMixWithinAPatch() {
+        var ratios: [Float] = [], knots: [Float] = []
+        let rocks = layout.rocks.filter { $0.name == nil && $0.kind != .glass && simd_length($0.position) < 70 }
+        var grid: [SIMD2<Int32>: [RockPlacement]] = [:]
+        for r in rocks { grid[SIMD2(Int32(floor(r.position.x / 5)), Int32(floor(r.position.y / 5))), default: []].append(r) }
+        for (_, patch) in grid where patch.count >= 25 {
+            let d = patch.map(\.diameter).sorted()
+            ratios.append(d.last! / d[d.count / 2])
+            // Knots: the share of the patch's rocks in its most crowded 1 m² cell versus an even spread.
+            var cells: [SIMD2<Int32>: Int] = [:]
+            for r in patch { cells[SIMD2(Int32(floor(r.position.x)), Int32(floor(r.position.y))), default: 0] += 1 }
+            knots.append(Float(cells.values.max()!) / (Float(patch.count) / 25))
+        }
+        let sorted = ratios.sorted(), k = knots.sorted()
+        print("Rock patches: \(ratios.count), largest/median diameter median \(sorted[sorted.count / 2]), crowding median \(k[k.count / 2])")
+        XCTAssertGreaterThan(ratios.count, 20)
+        XCTAssertGreaterThan(sorted[sorted.count / 2], 3, "a few big blocks among many pebbles in most patches")
+        XCTAssertGreaterThan(k[k.count / 2], 4, "knots of rocks, not an even sowing")
+    }
+
     /// Fragments are blocks, not pyramids or shards: the mesh fills a good part of its box at every
     /// mesh resolution a camera sees (a tetrahedron fills 1/6, a pyramid 1/3, an ellipsoid 0.52).
     /// Blocks with tapering flanks and a tilted top fill a little under 0.4.
@@ -829,25 +851,54 @@ final class TerrainTests: XCTestCase {
             return sum / Float(max(g.vertices.count, 1))
         }
         let soil = terrain.albedo(x: 200, z: -150)
+        let mare: Float = 0.095            // the mare soil's red albedo, untrodden
         let look = TerrainBuilder.RockLook.self
         for index in [0, 3, 4, 11] {
             let s = RockMeshes.shape(index)
-            let near = meanAlbedo(RockMeshes.geometry(s, subdivisions: 4, kind: .basalt, colorScale: TerrainBuilder.Materials.rockColorScale,
-                                                      tone: look.blockTone, dust: look.blockDust, lumps: look.blockLumps, topDust: look.blockTopDust))
+            let nearMesh = RockMeshes.geometry(s, subdivisions: 4, kind: .basalt, colorScale: TerrainBuilder.Materials.rockColorScale,
+                                               tone: look.blockTone, dust: look.blockDust, lumps: look.blockLumps, topDust: look.blockTopDust)
+            let near = meanAlbedo(nearMesh)
             let far = meanAlbedo(RockMeshes.geometry(s, subdivisions: 2, kind: .basalt, colorScale: TerrainBuilder.Materials.rockColorScale,
                                                      tone: look.lodTone[2], erosion: look.lodErosion[2], dust: look.lodDust[2],
                                                      lumps: look.blockLumps, topDust: look.blockTopDust))
-            let small = meanAlbedo(RockMeshes.geometry(s, subdivisions: 2, kind: .basalt, colorScale: TerrainBuilder.Materials.rockColorScale,
-                                                       tone: look.smallTone, erosion: look.smallErosion[index % 3], dust: look.smallDust,
-                                                       lumps: look.smallLumps, topDust: look.blockTopDust))
-            XCTAssertLessThan(near.x, soil.x, "shape \(index): dark close-up")
-            XCTAssertEqual(far.x, near.x, accuracy: 0.018, "shape \(index): stable LOD albedo")
+            let smallMesh = RockMeshes.geometry(RockMeshes.merged(s, subdivisions: 2), subdivisions: 2, kind: .basalt,
+                                                colorScale: TerrainBuilder.Materials.rockColorScale,
+                                                tone: look.smallTone, erosion: look.smallErosion[index % 3], dust: look.smallDust,
+                                                lumps: look.smallLumps, topDust: look.blockTopDust, crease: look.smallCrease)
+            let small = meanAlbedo(smallMesh)
+            XCTAssertEqual(far.x, near.x, accuracy: 0.012, "shape \(index): stable LOD albedo")
+            // The dust mantle (shaded as soil) has the soil's albedo; the bare stone (Lambertian) a little
+            // over half of it, so that cross-sun its lit faces are two to three times as bright as the
+            // soil, and down-sun a little darker. Under the soil's model at 0.6 of the soil's albedo
+            // the rocks were black flakes.
+            for (name, g) in [("near", nearMesh), ("small", smallMesh)] {
+                let (dusty, bare) = RockMeshes.mantle(g)
+                XCTAssertFalse(dusty.indices.isEmpty, "shape \(index) \(name): a dust mantle")
+                XCTAssertFalse(bare.indices.isEmpty, "shape \(index) \(name): bare flanks")
+                let d = meanAlbedo(dusty), b = meanAlbedo(bare)
+                print("Rock \(index) \(name): dust mantle \(d.x / mare) of the soil, bare stone \(b.x / mare)")
+                XCTAssertEqual(d.x / mare, 1, accuracy: 0.2, "shape \(index) \(name): the mantle is soil")
+                XCTAssertGreaterThan(b.x / mare, 0.42, "shape \(index) \(name): stone, not black")
+                XCTAssertLessThan(b.x / mare, 0.8, "shape \(index) \(name): Lambertian stone this bright would glare cross-sun")
+            }
             print("Rock \(index), mean red albedo / soil: near \(near.x / soil.x), far \(far.x / soil.x), small \(small.x / soil.x)")
-            XCTAssertLessThan(small.x, 1.0 * soil.x, "shape \(index): small rocks are about the soil's tone")
-            XCTAssertGreaterThan(small.x, 0.5 * soil.x, "shape \(index): not black")
             // Warm like the soil, not a blue-grey chip.
             XCTAssertGreaterThan(small.x / max(small.z, 1e-4), 1.1)
         }
+        // Bare stone shades as stone (Lambertian: the face turned to the low sun is lit), the dust
+        // mantle as soil.
+        let scene = Scene()
+        let materials = TerrainBuilder.Materials(scene: scene, textures: RegolithTextures.make(size: 64))
+        XCTAssertEqual(scene.materials[materials.rock.index].shadingModel, .defaultLit)
+        XCTAssertEqual(scene.materials[materials.rockVesicular.index].shadingModel, .defaultLit)
+        XCTAssertEqual(scene.materials[materials.rockDust.index].shadingModel, .regolith)
+        // The small rocks' coarse meshes are smooth-shaded lumps, not cut gems: neighbouring
+        // vertex normals on one rock differ less than its face normals do.
+        let pebble = RockMeshes.geometry(RockMeshes.merged(RockMeshes.shape(5), subdivisions: 1), subdivisions: 1, kind: .basalt,
+                                         colorScale: 0.25, crease: look.smallCrease)
+        let facets = RockMeshes.geometry(RockMeshes.merged(RockMeshes.shape(5), subdivisions: 1), subdivisions: 1, kind: .basalt,
+                                         colorScale: 0.25)
+        XCTAssertLessThan(pebble.vertices.count, facets.vertices.count, "shared normals: fewer split vertices")
         // Swelling: a coarse mesh with lumps is not a convex polytope (some vertex lies inside the
         // hull of the plain one by several per cent).
         let s = RockMeshes.shape(2)
@@ -879,8 +930,9 @@ final class TerrainTests: XCTestCase {
             }
             top /= max(nt, 1); side /= max(ns, 1)
             XCTAssertEqual(top.x, RockMeshes.settledDust.x, accuracy: 0.02, "\(r.name!): dust on top")
-            XCTAssertLessThan(side.x, 0.75 * RockMeshes.cleanAlbedo(r.kind).x, "\(r.name!): darker stone on the sides")
-            XCTAssertGreaterThan(side.x, 0.3 * RockMeshes.cleanAlbedo(r.kind).x, "\(r.name!): not black")
+            XCTAssertLessThan(side.x, 1.25 * RockMeshes.cleanAlbedo(r.kind).x, "\(r.name!): stone on the sides, a little dust")
+            XCTAssertGreaterThan(side.x, 0.7 * RockMeshes.cleanAlbedo(r.kind).x, "\(r.name!): not black")
+            XCTAssertLessThan(side.x, top.x, "\(r.name!): the dust mantle on top is lighter than the flanks")
         }
         XCTAssertLessThan(RockMeshes.boulder(RockMeshes.shape(0)).rounding, 0.05, "light wear preserves fracture shoulders")
     }
@@ -912,8 +964,10 @@ final class TerrainTests: XCTestCase {
                     XCTAssertFalse(sides.isEmpty)
                     let top = tops.reduce(0, +) / Float(max(1, tops.count))
                     let side = sides.reduce(0, +) / Float(max(1, sides.count))
-                    XCTAssertGreaterThan(top, side * 1.15, "settled dust on upward faces")
-                    XCTAssertLessThan(side, 0.065, "steep fractures stay dark")
+                    XCTAssertGreaterThan(top, side * 1.03, "settled dust on upward faces")
+                    // Bare Lambertian stone, a little over half the soil's albedo (see `cleanAlbedo`).
+                    XCTAssertLessThan(side, 0.08, "steep fractures: clean stone")
+                    XCTAssertGreaterThan(side, 0.035, "steep fractures: not black")
                     let creases = normals.values.filter { ns in
                         ns.contains { a in ns.contains { simd_dot(a, $0) < 0.8 } }
                     }.count

@@ -59,11 +59,14 @@ enum RockScatter {
     /// Rocks lie in clusters with bare stretches between (fragments of buried blocks broken up
     /// together, ejecta of the small craters), not evenly sown: a log-normal field at 3-20 m,
     /// scaled to a mean of 1 over the site and capped at `clumpingMax`.
-    static let clumpingMax: Float = 6
+    static let clumpingMax: Float = 9
 
+    /// Clusters at three scales: fields of 10-20 m, patches of a few metres and knots of a metre
+    /// (a broken block's fragments), so one view holds crowded knots and bare stretches.
     private static func clumpingRaw(_ p: SIMD2<Float>) -> Float {
         let n = Noise.fbm(p.x / 11 + 17.3, p.y / 11 - 5.1, octaves: 3, seed: 61)
-            + 0.45 * Noise.perlin(p.x / 2.7 + 3.3, p.y / 2.7 - 1.1, seed: 62)
+            + 0.7 * Noise.perlin(p.x / 2.7 + 3.3, p.y / 2.7 - 1.1, seed: 62)
+            + 0.55 * Noise.perlin(p.x / 0.9 - 1.7, p.y / 0.9 + 4.9, seed: 63)
         return exp(4.2 * n)
     }
 
@@ -133,8 +136,10 @@ enum RockScatter {
         // (in the 30 m and LROC views as fresh blocks they read as pale boxes).
         rock("gt7", 5.3, 2.3, 0.7, 0.4, 0.55, yaw: 0.4, shape: 0, burial: 0.48, boulder: true)
         split("gt8", 14.1, 6.4, 2.0, 0.4, 0.7, yaw: 0.3, gap: 0.12, shape: 1, burial: 0.48, boulder: true)
-        rock("gt9", 5.8, 13.4, 0.7, 0.3, 0.5, yaw: 1.1, shape: 3, kind: .vesicular)
-        rock("gt10", 6.9, 14.9, 1.0, 0.4, 0.7, yaw: -0.5, shape: 4)
+        // Angular fracture blocks (shapes 3 and 4 are worn, sub-rounded ones: in the down-sun
+        // views beside our shadow they read as foam slabs).
+        rock("gt9", 5.8, 13.4, 0.7, 0.3, 0.5, yaw: 1.1, shape: 6, kind: .vesicular)
+        rock("gt10", 6.9, 14.9, 1.0, 0.4, 0.7, yaw: -0.5, shape: 8)
         split("gt11", -0.4, 25.9, 0.8, 0.35, 0.5, yaw: 0.9, gap: 0.08, shape: 3)
         split("gt2", 10.8, -24.4, 1.05, 0.4, 0.5, yaw: -0.7, gap: 0.06, shape: 7)
         rock("f", -25.3, -18.4, 0.5, 0.3, 0.4, yaw: 0.2, shape: 9, kind: .speckled)
@@ -210,11 +215,15 @@ enum RockScatter {
                         let d = RockLaw.diameter(u: rng.unit(), dmin: d0, dmax: d1)
                         let shape = Int(rng.unit() * Float(shapeCount)) % shapeCount
                         let yaw = rng.unit() * 2 * .pi
-                        // Pebbles are chunky fragments, not flat discs.
-                        let flat = (d < 0.12 ? 0.6 : 0.45) + 0.35 * rng.unit()
+                        // Pebbles are chunky fragments, not flat discs: at a few centimetres a flat
+                        // one half sunk in the soil showed as a paper scrap.
+                        let flatU = rng.unit()
+                        let flat = d < 0.12 ? 0.74 + 0.26 * flatU : 0.45 + 0.35 * flatU
                         let width = 0.6 + 0.35 * rng.unit()
                         // Rocks under half a metre sit deeper: many are humps half sunk in the soil.
-                        let burial = d < 0.5 ? 0.36 + 0.3 * rng.unit() : 0.3 + 0.28 * rng.unit()
+                        // The smallest stand a little prouder, so they keep a lit side.
+                        let burialU = rng.unit()
+                        let burial = d < 0.08 ? 0.34 + 0.22 * burialU : (d < 0.5 ? 0.36 + 0.3 * burialU : 0.3 + 0.28 * burialU)
                         let kindU = rng.unit()
                         let keep = rng.unit()
                         guard d >= dmin(p) else { continue }
