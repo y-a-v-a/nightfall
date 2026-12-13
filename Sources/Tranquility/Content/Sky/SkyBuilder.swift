@@ -15,6 +15,8 @@ enum SkyBuilder {
     static let subLunarLongitude: Float = -153.1
     /// The Earth's north pole, seen facing the Earth: this many degrees clockwise from "up".
     static let earthPoleAngle: Float = 70
+    /// Texels round the Earth's equator in the baked map.
+    static let earthTextureWidth = 4096
 
     static func apply(to scene: Scene, config: TranquilityConfig) {
         var env = Environment.airless(planetRadius: Site.moonRadius)
@@ -24,21 +26,25 @@ enum SkyBuilder {
         env.atmosphere.groundAlbedo = 0.085
 
         var earth = Environment.Planet(direction: config.earthDirection, angularRadius: earthAngularRadius)
-        // 4096 texels round the equator (~10 km): the 400 mm view spans the disc with ~1000
-        // pixels, so a 2048 map magnified its middle into soft cloud.
-        let albedo = EarthTexture.make(width: 4096, seed: config.seed)
-        if let path = config.debugPath("earth-albedo.png") { TextureGen.writePNG(albedo, to: path) }
-        earth.albedoTexture = scene.add(albedo)
-        earth.poleAxis = earthPole(towards: config.earthDirection)
-        // EarthTexture puts Greenwich at u = 0.5; the renderer puts longitude 0 at u = 0.
-        earth.rotation = (subLunarLongitude + 180) * .pi / 180
+        let view = earthView(config: config)
+        earth.poleAxis = view.pole
+        earth.rotation = view.rotation
+        // The sunlit disc, baked for this sun and this view (`EarthLighting`): the renderer's
+        // Lambert law multiplies the map by μ0, which the bake divides out, so the clouds, their
+        // relief and shadows, the glint, the air's reddening and its blue limb are all in the map.
+        // 4096 texels round the equator (~10 km): the 450 mm view spans the disc with ~1050 pixels.
+        let lit = EarthLighting.lit(width: earthTextureWidth, seed: config.seed, view: view)
+        if let path = config.debugPath("earth-albedo.png") { TextureGen.writePNG(EarthTexture.make(width: 2048, seed: config.seed), to: path) }
+        if let path = config.debugPath("earth-lit.png"), case .pixels(let bytes) = lit.source {
+            let values = bytes.withUnsafeBytes { Array($0.bindMemory(to: Float16.self)) }
+            TextureGen.writePNG(EarthLighting.preview(values, width: earthTextureWidth, view: view), to: path)
+        }
+        earth.albedoTexture = scene.add(lit)
         // Mean albedo of the cloudy disc: what reflections and bounce light see.
         earth.color = SIMD3(0.30, 0.33, 0.40)
-        // The air at the limb: a thin blue rim round the lit edge (Rayleigh light seen through
-        // a long path of atmosphere). The renderer lets it reach a little past the terminator; at
-        // 0.6 that strip along the night side's edge read as a blue fog bank under the disc, so it
-        // is the physical strength now: a hairline on the lit limb, nothing on the dark one.
-        earth.limbGlow = SIMD3(0.25, 0.45, 1.0) * 0.15
+        // The air's blue rim is in the bake, on the lit limb only. (The renderer's limb glow reached
+        // past the terminator and drew a faint blue band along the night side.)
+        earth.limbGlow = .zero
         env.planet = earth
 
         // No air: the stars are steady and far more numerous than from any place on Earth.
@@ -92,6 +98,13 @@ enum SkyBuilder {
         settings.post.minEV100 = config.time == .day ? 11 : -1
         settings.post.maxEV100 = config.time == .day ? 15 : 3
         settings.post.meteringLowPercentile = 0.6
+    }
+
+    /// How the site sees the Earth: the sun, the Earth's direction, its pole and rotation.
+    static func earthView(config: TranquilityConfig) -> EarthLighting.View {
+        // EarthTexture puts Greenwich at u = 0.5; the renderer puts longitude 0 at u = 0.
+        EarthLighting.View(sun: config.sunDirection, toward: config.earthDirection,
+                           pole: earthPole(towards: config.earthDirection), rotation: (subLunarLongitude + 180) * .pi / 180)
     }
 
     /// World direction of the Earth's north pole for an observer looking along `direction`.

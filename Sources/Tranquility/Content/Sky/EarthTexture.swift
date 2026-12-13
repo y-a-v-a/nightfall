@@ -3,7 +3,9 @@ import Foundation
 import Nightfall
 import simd
 
-/// A small geographic atlas with spherical weather and surface detail.
+/// The Earth of 21 July 1969 as the Moon saw it: geography (`EarthGeography`), the surface's
+/// colours, and the weather as optical depth and cloud-top height. `make` is the plain albedo map
+/// (clouds over the surface); `EarthLighting.lit` bakes the sunlit disc as Tranquility Base sees it.
 enum EarthTexture {
     /// Equirectangular albedo of the Earth, RGBA8 sRGB, `width` x `width/2`.
     /// u = 0 is longitude 180° W, u = 1 is 180° E (u = 0.5 is Greenwich); v = 0 is the north pole.
@@ -17,8 +19,7 @@ enum EarthTexture {
         guard latitude.isFinite, longitude.isFinite else { return false }
         let lat = min(90, max(-90, latitude))
         let lon = wrappedLongitude(longitude)
-        let p = sphere(latitude: lat, longitude: lon)
-        return coast(latitude: lat, longitude: lon, point: p, seed: foldedSeed(1969)) > 0
+        return coast(latitude: lat, longitude: lon, point: sphere(latitude: lat, longitude: lon), seed: foldedSeed(1969)) > 0
     }
 
     /// The raw pixels, for tests and debug dumps.
@@ -37,11 +38,9 @@ enum EarthTexture {
                 let phi = lat * .pi / 180, radius = max(0, cos(phi))
                 for x in 0..<width {
                     let p = SIMD3(radius * cosLon[x], sin(phi), radius * sinLon[x])
-                    let distance = coast(latitude: lat, longitude: longitudes[x], point: p, seed: key)
-                    let surface = surfaceColor(latitude: lat, longitude: longitudes[x], point: p,
-                                               distance: distance, seed: key)
-                    let cloud = cloudOpacity(latitude: lat, point: p, inland: distance, seed: key)
-                    let color = mix(surface, SIMD3(0.7, 0.72, 0.74), cloud)
+                    let s = sample(latitude: lat, longitude: longitudes[x], point: p, seed: key)
+                    let a = cloudAlbedo(s.cloud.tau)
+                    let color = s.surface.albedo * (1 - a) + cloudWhite * a
                     let i = (y * width + x) * 4
                     for c in 0..<3 {
                         let index = Int(min(1, max(0, color[c])) * 4095 + 0.5)
@@ -53,125 +52,165 @@ enum EarthTexture {
         return result
     }
 
-    // Cell centres: 87.5° N to 87.5° S, 177.5° W to 177.5° E; # is land.
-    // Five degrees per character. Small islands are deliberately enlarged to survive filtering.
-    private static let atlas = """
-    ........................................................................
-    .......................########.........................................
-    ............#########.##########......###.............####..............
-    ##........#############.########.......###....###.....###########...####
-    #..####################..########.....##################################
-    ..###############..####...##...##....##################################.
-    ....#####.#######...####...........##################################...
-    ..........##############..........##.############################..#....
-    ...........#######..####...........#############################........
-    ...........###########............###.########################..#.......
-    ............#########.............##..#.#####################..#........
-    .............######...............##########################..#.........
-    .............###...#.............##########################..#..........
-    ..............##...###...........#####################..##..#...........
-    ...............##.#..##..........###########.##....##...##..#...........
-    ..................##.###.........############......#....##..#...........
-    ...................#######.......############.......#..#..##.#..........
-    ....................######............#######...........#.##.#..........
-    ....................#######..........#######............#.##..####......
-    ....................#########.........######.............##.#.####......
-    ....................#########..........#####.#................###.......
-    .....................#######...........####..#...............####.......
-    ......................######...........####..#.............#######......
-    ......................#####............####................########.....
-    ......................####.............###.................########.....
-    .....................####.......................................##.....#
-    .....................###.........................................#....#.
-    .....................##..............................................#..
-    .....................##.................................................
-    ........................................................................
-    .......................##...............................................
-    ......................##..........################....##############....
-    ....................#####.......######################################..
-    ......##################........####################################....
-    ....##################################################################..
-    ########################################################################
-    """
+    /// What lies at one point: the surface and the cloud over it.
+    struct Sample {
+        var surface: Surface
+        var cloud: Cloud
+    }
 
-    /// Signed distance in atlas cells, periodic in longitude, positive inland.
-    private static let field: [Float] = {
-        let rows = atlas.split(separator: "\n").map { Array($0.utf8) }
-        precondition(rows.count == 36 && rows.allSatisfy { $0.count == 72 })
-        let land = rows.flatMap { $0 }.map { $0 == 35 }
-        return (0..<land.count).map { i in
-            let x = i % 72, y = i / 72
-            var nearest: Float = 16
-            for yy in max(0, y - 4)...min(35, y + 4) {
-                for dx in -4...4 {
-                    let xx = (x + dx + 72) % 72
-                    if land[yy * 72 + xx] != land[i] {
-                        nearest = min(nearest, Float(dx * dx + (yy - y) * (yy - y)))
-                    }
-                }
-            }
-            return (sqrt(nearest) - 0.5) * (land[i] ? 1 : -1)
-        }
-    }()
+    struct Surface {
+        /// Linear diffuse albedo.
+        var albedo: SIMD3<Float>
+        /// Open water (0…1): where the sun glints.
+        var water: Float
+    }
 
-    private static let srgb: [UInt8] = (0..<4096).map {
+    struct Cloud {
+        /// Optical depth (visible).
+        var tau: Float
+        /// Height of the tops (km).
+        var top: Float
+    }
+
+    /// The colour of a thick cloud's top (linear, before its albedo).
+    static let cloudWhite = SIMD3<Float>(0.93, 0.94, 0.96)
+
+    /// A cloud's albedo from its optical depth: two-stream, asymmetry 0.85 ((1 - g) τ / (2 + (1 - g) τ)).
+    /// Thin veils are nearly clear, a stratocumulus deck (τ ~ 10) reflects about 40 %, a
+    /// cumulonimbus top (τ ~ 80) 85 %.
+    @inline(__always) static func cloudAlbedo(_ tau: Float) -> Float {
+        let t = max(tau, 0) * 0.15
+        return t / (2 + t)
+    }
+
+    static func sample(latitude: Float, longitude: Float, point p: SIMD3<Float>, seed key: UInt32) -> Sample {
+        let distance = coast(latitude: latitude, longitude: longitude, point: p, seed: key)
+        return Sample(surface: surface(latitude: latitude, longitude: longitude, point: p, distance: distance, seed: key),
+                      cloud: cloud(latitude: latitude, point: p, inland: distance, seed: key))
+    }
+
+    static let srgb: [UInt8] = (0..<4096).map {
         UInt8(ColorMath.linearToSrgb(Float($0) / 4095) * 255 + 0.5)
     }
 
-    private static func wrappedLongitude(_ longitude: Float) -> Float {
+    static func wrappedLongitude(_ longitude: Float) -> Float {
         let value = longitude.truncatingRemainder(dividingBy: 360)
         return value < -180 ? value + 360 : (value >= 180 ? value - 360 : value)
     }
 
-    private static func sphere(latitude: Float, longitude: Float) -> SIMD3<Float> {
+    static func sphere(latitude: Float, longitude: Float) -> SIMD3<Float> {
         let lat = latitude * .pi / 180, lon = longitude * .pi / 180
         let radius = max(0, cos(lat))
         return SIMD3(radius * cos(lon), sin(lat), radius * sin(lon))
     }
 
-    private static func coast(latitude: Float, longitude: Float, point: SIMD3<Float>, seed: UInt32) -> Float {
-        let x = (wrappedLongitude(longitude) + 180) / 5 - 0.5
-        let y = min(35, max(0, (90 - latitude) / 5 - 0.5))
-        let ix = Int(floor(x)), iy = Int(y), tx = x - floor(x), ty = y - Float(iy)
-        let x0 = (ix + 72) % 72, x1 = (ix + 73) % 72, y1 = min(35, iy + 1)
-        let a = mix(field[iy * 72 + x0], field[iy * 72 + x1], tx)
-        let b = mix(field[y1 * 72 + x0], field[y1 * 72 + x1], tx)
-        let d = mix(a, b, ty)
-        return abs(d) < 0.5 ? d + fractal(point * 85, seed: seed, octaves: 3) * 0.22 : d
+    /// Signed distance to the coast (km, positive inland), roughened by fractal noise within
+    /// ~40 km of it: capes, bays and the odd islet at the scale of a few texels.
+    static func coast(latitude: Float, longitude: Float, point: SIMD3<Float>, seed: UInt32) -> Float {
+        let d = EarthGeography.distance(latitude: latitude, longitude: longitude)
+        guard abs(d) < 60 else { return d }
+        return d + fractal(point * 140, seed: seed, octaves: 4) * 24 + noise(point * 600, seed: seed &+ 3) * 4
     }
 
-    /// Linear reflectances; conversion to sRGB happens only when storing bytes.
-    private static func surfaceColor(latitude: Float, longitude: Float, point: SIMD3<Float>,
-                                     distance: Float, seed: UInt32) -> SIMD3<Float> {
-        let lat = abs(latitude)
-        let detail = fractal(point * 24, seed: seed &+ 19, octaves: 3)
-        var color: SIMD3<Float>
-        if distance <= 0 {
-            let shelf = 1 - smooth(0, 0.9, -distance)
-            color = mix(SIMD3(0.006, 0.022, 0.060), SIMD3(0.014, 0.065, 0.095), shelf)
-            let ice = smooth(71, 83, lat + detail * 5)
-            color = mix(color, SIMD3(0.65, 0.71, 0.74), ice)
-        } else {
-            let temperate = smooth(12, 45, lat)
-            color = mix(SIMD3(0.025, 0.095, 0.032), SIMD3(0.10, 0.13, 0.065), temperate)
-            // Dry belts are regional, leaving India, SE Asia and coastal forests green.
-            let sahara = smooth(-20, -8, longitude) * (1 - smooth(45, 60, longitude))
-                * smooth(10, 18, latitude) * (1 - smooth(30, 36, latitude))
-            let australia = smooth(112, 122, longitude) * (1 - smooth(140, 153, longitude))
-                * smooth(-36, -28, latitude) * (1 - smooth(-19, -12, latitude))
-            let southwest = smooth(-120, -113, longitude) * (1 - smooth(-105, -98, longitude))
-                * smooth(25, 30, latitude) * (1 - smooth(37, 42, latitude))
-            let desert = min(1, max(sahara, max(australia, southwest)) + detail * 0.18)
-            color = mix(color, SIMD3(0.38, 0.27, 0.13), desert)
-            color = mix(color, SIMD3(0.17, 0.16, 0.12), smooth(51, 70, lat))
-            color *= 1 + detail * 0.3
-            let greenland = smooth(-65, -50, longitude) * (1 - smooth(-30, -18, longitude))
-                * smooth(58, 68, latitude)
-            let ice = max(greenland, latitude < 0 ? smooth(64, 74, lat) : smooth(73, 82, lat))
-            color = mix(color, SIMD3(0.78, 0.82, 0.84), ice)
+    // MARK: The surface
+
+    /// Distance (degrees, roughly) from p to the polyline `line` of (longitude, latitude).
+    private static func lineDistance(latitude: Float, longitude: Float, _ line: [SIMD2<Float>]) -> Float {
+        var best: Float = 1e9
+        let c = cos(latitude * .pi / 180)
+        for k in 0..<(line.count - 1) {
+            let a = line[k], b = line[k + 1]
+            let pa = SIMD2((longitude - a.x) * c, latitude - a.y), ba = SIMD2((b.x - a.x) * c, b.y - a.y)
+            let t = min(1, max(0, simd_dot(pa, ba) / simd_dot(ba, ba)))
+            best = min(best, simd_length(pa - ba * t))
         }
-        return color
+        return best
     }
+
+    /// The Andes and the Cordillera from Alaska to Mexico (longitude, latitude).
+    private static let andes: [SIMD2<Float>] = [SIMD2(-73.5, 10.0), SIMD2(-74.5, 5.0), SIMD2(-77.8, 0.0), SIMD2(-78.5, -5.0),
+                                                 SIMD2(-75.5, -11.0), SIMD2(-71.0, -15.5), SIMD2(-68.5, -18.0), SIMD2(-67.8, -23.0),
+                                                 SIMD2(-69.3, -28.0), SIMD2(-70.0, -33.0), SIMD2(-71.0, -38.0), SIMD2(-72.0, -43.0),
+                                                 SIMD2(-73.2, -48.0), SIMD2(-73.0, -52.0)]
+    private static let cordillera: [SIMD2<Float>] = [SIMD2(-152.0, 62.0), SIMD2(-141.0, 61.0), SIMD2(-131.0, 57.0),
+                                                      SIMD2(-121.0, 51.0), SIMD2(-114.0, 47.0), SIMD2(-110.0, 43.5),
+                                                      SIMD2(-106.0, 39.5), SIMD2(-106.0, 35.0), SIMD2(-107.0, 29.0),
+                                                      SIMD2(-104.0, 23.0), SIMD2(-100.0, 19.0), SIMD2(-96.0, 17.0)]
+
+    /// A soft box in latitude and longitude (degrees), 1 inside, fading over `soft` degrees.
+    @inline(__always) static func box(_ latitude: Float, _ longitude: Float, _ la0: Float, _ la1: Float, _ lo0: Float, _ lo1: Float,
+                                      soft: Float = 4) -> Float {
+        smooth(la0 - soft, la0 + soft, latitude) * (1 - smooth(la1 - soft, la1 + soft, latitude))
+            * smooth(lo0 - soft, lo0 + soft, longitude) * (1 - smooth(lo1 - soft, lo1 + soft, longitude))
+    }
+
+    /// Linear reflectances of the ground and the sea in July, and where there is open water.
+    static func surface(latitude: Float, longitude: Float, point p: SIMD3<Float>, distance: Float, seed: UInt32) -> Surface {
+        let lat = abs(latitude), lon = longitude
+        let detail = fractal(p * 40, seed: seed &+ 19, octaves: 4)
+        let fine = fractal(p * 260, seed: seed &+ 23, octaves: 3)
+        if distance <= 0 {
+            // Deep water is dark and blue (the air above adds its own blue: `EarthLighting`); colder,
+            // greener and darker towards the poles, paler over the shelves and reefs.
+            var c = mix(SIMD3<Float>(0.006, 0.015, 0.042), SIMD3<Float>(0.008, 0.018, 0.032), smooth(30, 55, lat))
+            c *= 1 + 0.12 * detail
+            let shelfWidth: Float = 60 + 160 * max(box(latitude, lon, -10, 12, 99, 120), box(latitude, lon, -16, -7, 130, 142),
+                                                   box(latitude, lon, 21, 27, -80, -73, soft: 1.5), box(latitude, lon, 32, 40, 118, 127))
+            let shelf = 1 - smooth(0, shelfWidth, -distance)
+            let tropical = 1 - smooth(25, 35, lat)
+            c = mix(c, mix(SIMD3<Float>(0.020, 0.040, 0.050), SIMD3<Float>(0.030, 0.085, 0.095), tropical), shelf * (0.6 + 0.3 * detail))
+            // Sea ice: in July the Antarctic pack reaches 58-64° S, the Arctic's has drawn back to
+            // about 75° N, Hudson Bay's breaking up.
+            let edge = latitude < 0 ? 61 + 3 * sin(longitude * .pi / 90 + 1) + 2.5 * detail : 76 + 3 * detail
+            var ice = smooth(edge - 1.5, edge + 3, lat + 1.5 * fine)
+            if latitude > 0 { ice = max(ice, 0.55 * box(latitude, lon, 55, 66, -95, -77, soft: 2)) }
+            // Leads and floes: the pack is broken towards its edge.
+            ice *= smooth(-0.45, 0.25, fine * 0.8 + detail * 0.6 + (smooth(edge, edge + 8, lat) - 0.5) * 0.8)
+            c = mix(c, SIMD3(0.55, 0.60, 0.66) * (0.9 + 0.15 * detail), ice)
+            return Surface(albedo: c, water: 1 - ice)
+        }
+        // Land. Ice sheets first: Antarctica, Greenland's interior.
+        let greenland = box(latitude, lon, 60, 84, -73, -12, soft: 1)
+        if latitude < -60 || greenland * smooth(15, 70, distance) > 0.5 {
+            return Surface(albedo: SIMD3(0.80, 0.83, 0.87) * (0.96 + 0.05 * detail), water: 0)
+        }
+        // Dryness (0 wet … 1 desert): the dry belts by region, roughened.
+        var dry = max(box(latitude, lon, 14, 32, -17, 60, soft: 3),                  // Sahara, Arabia
+                      box(latitude, lon, -31, -19, 118, 141, soft: 5),               // Australia's deserts
+                      box(latitude, lon, 30, 42, -119, -108, soft: 3) * 0.85,        // Great Basin, Mojave, Sonora
+                      box(latitude, lon, 23, 32, -114, -104, soft: 2.5) * 0.8,       // north-west Mexico, Baja
+                      box(latitude, lon, -30, -4, -81, -69.5, soft: 1.2),            // the Peruvian and Atacama coast
+                      box(latitude, lon, -52, -38, -71, -63, soft: 2) * 0.75,        // Patagonia
+                      box(latitude, lon, 37, 47, 92, 114, soft: 3) * 0.9,            // the Gobi
+                      box(latitude, lon, -28, -18, 13, 26, soft: 3) * 0.8)           // the Kalahari and Namib
+        // Semi-arid: the Great Plains' west, Australia's rim, the Chaco, Mongolia's steppe, the Sahel.
+        let semi = max(box(latitude, lon, 31, 50, -106, -99, soft: 3), box(latitude, lon, -35, -14, 113, 150, soft: 4),
+                       box(latitude, lon, -28, -20, -64, -58, soft: 2), box(latitude, lon, 44, 52, 92, 120, soft: 4),
+                       box(latitude, lon, 11, 17, -15, 38, soft: 3), box(latitude, lon, -12, -4, -43, -36, soft: 2))
+        dry = min(1, max(dry, 0.5 * semi) + 0.22 * detail + 0.06 * fine)
+        let rainforest = (1 - smooth(8, 15, lat)) * (1 - dry)
+        let boreal = smooth(48, 54, lat) * (1 - smooth(63, 69, lat))
+        let tundra = smooth(62, 70, lat)
+        var c = mix(SIMD3<Float>(0.050, 0.075, 0.035), SIMD3<Float>(0.024, 0.052, 0.022), rainforest)   // temperate / tropical forest
+        c = mix(c, SIMD3(0.030, 0.045, 0.026), boreal)
+        c = mix(c, SIMD3(0.10, 0.10, 0.075), tundra)
+        c = mix(c, SIMD3(0.13, 0.12, 0.075), smooth(0.25, 0.55, dry))                           // steppe and savanna
+        // Australia's deserts are red, the American ones tan, the Atacama grey-brown.
+        let red = box(latitude, lon, -32, -16, 115, 142, soft: 4)
+        let sand = mix(SIMD3<Float>(0.34, 0.26, 0.16), SIMD3<Float>(0.36, 0.20, 0.10), red)
+        c = mix(c, sand, smooth(0.55, 0.9, dry))
+        // Mountains: grey-brown rock, snow on the high Andes in the southern winter and on Alaska's ranges.
+        let ridge = min(lineDistance(latitude: latitude, longitude: lon, andes), lineDistance(latitude: latitude, longitude: lon, cordillera))
+        let mountain = 1 - smooth(1.0, 3.2, ridge + 0.8 * detail)
+        c = mix(c, SIMD3(0.12, 0.11, 0.095), mountain * 0.7)
+        let snowline = latitude < 0 ? smooth(-24, -34, latitude) : smooth(55, 61, latitude) * 0.8
+        c = mix(c, SIMD3(0.70, 0.72, 0.76), mountain * snowline * smooth(0.0, 0.5, fine + 0.3))
+        c = mix(c, SIMD3(0.78, 0.81, 0.85), greenland)   // Greenland's coast under its ice
+        c *= 1 + 0.25 * detail + 0.12 * fine
+        return Surface(albedo: simd_max(c, .zero), water: 0)
+    }
+
+    // MARK: The weather
 
     /// A weather system: a low with its cloud, placed in the frame of `sphere`.
     ///
@@ -179,7 +218,7 @@ enum EarthTexture {
     /// the low, wound into a spiral head round the centre by the low's turning, and a broad cloud
     /// shield ahead of it, poleward and east. A tropical cyclone is a tight bright disc with spiral
     /// arms and an eye.
-    private struct Cyclone {
+    struct Cyclone {
         var centre: SIMD3<Float>
         /// Unit vectors east and north at the centre.
         var east: SIMD3<Float>
@@ -201,7 +240,7 @@ enum EarthTexture {
     /// family of depressions each, the southern one deeper and more of them; two tropical cyclones
     /// in the northern Pacific. Positions are jittered by the seed. The disc the Moon sees is the
     /// Pacific (the sub-lunar point is near 6° S, 153° W), so most of them are there.
-    private static func cyclones(seed: UInt32) -> [Cyclone] {
+    static func cyclones(seed: UInt32) -> [Cyclone] {
         // (latitude, longitude, radius °, twist, tail, tropical)
         let table: [(Float, Float, Float, Float, Float, Bool)] = [
             // Northern storm track (summer: fewer and weaker).
@@ -259,21 +298,27 @@ enum EarthTexture {
         return exp(-pow(across / width, 2)) * smooth(-fade, fade, along) * (1 - smooth(1 - fade, 1 + fade, along))
     }
 
-    /// Cloud cover in [0, 1], built as the weather is rather than as an even noise.
+    /// The cloud over a point: optical depth and the height of its tops, built as the weather is,
+    /// each kind of cloud with its own texture and height:
     ///
     ///   - The depressions of the storm tracks: comma clouds, a frontal band a few hundred km wide
     ///     trailing thousands of km equatorward and west, wound into a spiral head round the low, a
-    ///     shield ahead; clear, cellular air behind them.
-    ///   - The tropical cyclones: bright discs with spiral arms and an eye.
-    ///   - The belts: the ITCZ a narrow line of convective clusters a few degrees north of the
-    ///     equator, the South Pacific Convergence Zone slanting south-east from New Guinea, the
-    ///     monsoon over India and South-East Asia; the subtropical highs and the deserts clear but for
-    ///     trade cumulus and the stratocumulus decks off the western coasts.
-    ///   - Fine cells and tufts that break every edge, so decks read as crisp shapes from afar.
-    private static func cloudOpacity(latitude: Float, point: SIMD3<Float>, inland distance: Float, seed: UInt32) -> Float {
+    ///     shield ahead; thick and streaked along the flow, tops at 6-10 km. Behind them, in the cold
+    ///     air over the sea, open cells: rings of cumulus round clear centres.
+    ///   - The tropical cyclones: a dense disc with spiral arms and an eye, tops at 15 km.
+    ///   - The ITCZ, the South Pacific Convergence Zone and the monsoon: clusters of cumulonimbus,
+    ///     each a bright knot with an anvil of thin cirrus round it.
+    ///   - The stratocumulus decks off the western coasts: closed cells, bright cell tops with dark
+    ///     lanes between them, the deck breaking into separate cells at its edge, tops at 1.5 km.
+    ///   - The subtropical highs and the deserts: clear but for a thin veil of trade cumulus.
+    ///   - Cirrus streaks and scattered masses in the storm tracks, low cloud over the polar seas.
+    ///
+    /// Edges come from noise of 30-300 km, not from texel-scale noise: a deck's margin is soft over
+    /// a few tens of kilometres and broken into cells, not dithered.
+    static func cloud(latitude: Float, point: SIMD3<Float>, inland distance: Float, seed: UInt32) -> Cloud {
         let lat = abs(latitude)
         // The summer continents away from the monsoon have less stratiform cloud than the oceans.
-        let inland = smooth(0, 2, distance)
+        let inland = smooth(0, 250, distance)
         let lon = atan2(point.z, point.x) * 180 / .pi
         // Large, gentle warp so no band is ruler-straight.
         let w0 = point * 3.1
@@ -282,9 +327,9 @@ enum EarthTexture {
         let wp = simd_normalize(point + warp * 0.035)
 
         // Depressions and tropical cyclones. Each winds the texture it carries (`p`, the point the
-        // breakup noise is read at) and lays its own cloud.
+        // noise is read at) and lays its own cloud.
         var p = point
-        var systems: Float = 0, core: Float = 0, eye: Float = 0, behind: Float = 0
+        var systems: Float = 0, core: Float = 0, eye: Float = 0, behind: Float = 0, head: Float = 0
         // Fronts are ragged: their edges wander and they break into segments along their length.
         let wobble = fractal(point * 11 + warp * 1.2, seed: seed &+ 701, octaves: 3)
         let breaks = noise(point * 26 + warp * 2, seed: seed &+ 702)
@@ -317,86 +362,108 @@ enum EarthTexture {
             let front = exp(-pow(across / width, 2)) * smooth(-0.4, 0.15, along) * (1 - smooth(c.tail * 0.55, c.tail, along)) * (1 - 0.45 * smooth(0.6, 1.6, along) * smooth(0, 0.4, breaks))
             // The head, poleward and west of the low (wound into a spiral by the turn above), and the
             // shield ahead of the warm front, poleward and east.
-            let head = exp(-(pow(u + 0.15, 2) + pow(w - 0.35 * c.hemisphere, 2)) / 0.45)
+            let hd = exp(-(pow(u + 0.15, 2) + pow(w - 0.35 * c.hemisphere, 2)) / 0.45)
             let shield = exp(-(pow(u - 0.85, 2) * 0.7 + pow(w - 0.45 * c.hemisphere, 2)) / 0.5)
-            systems = max(systems, max(front, max(head * 0.95, shield * 0.7)))
+            systems = max(systems, max(front, max(hd * 0.95, shield * 0.7)))
+            head = max(head, hd)
             // Cold air behind the front (poleward and west of it): open cells, no deck.
             behind = max(behind, exp(-(pow(u + 1.1, 2) + pow(w + 0.3 * c.hemisphere, 2)) / 1.4) * (1 - front))
         }
 
-        // Breakup: medium systems for the variety of real decks, cells and tufts for their texture.
+        // Texture, read in the wound frame `p`: masses (~1000 km), medium (~250 km down to ~30 km),
+        // streaks along the flow, cluster scale, and two sizes of convective cell.
         let zonal: Float = 1.4 + 1.2 * smooth(28, 45, lat) * (1 - smooth(68, 80, lat))
         let q = SIMD3(p.x, p.y * zonal, p.z)
         let masses = fractal(q * 5.5 + warp * 0.6, seed: seed &+ 211, octaves: 4)
-        let cells = fractal(SIMD3(p.x, p.y * zonal * 0.8, p.z) * 38 + warp * 1.4, seed: seed &+ 307, octaves: 3)
-        let fibres = fractal(SIMD3(p.x, p.y * 2.2, p.z) * 18 + warp * 0.8, seed: seed &+ 401, octaves: 3)
+        let medium = fractal(SIMD3(p.x, p.y * zonal * 0.8, p.z) * 24 + warp * 1.4, seed: seed &+ 307, octaves: 4)
+        let fibres = fractal(SIMD3(p.x, p.y * 3.0, p.z) * 20 + warp * 0.8, seed: seed &+ 401, octaves: 4)
         let clusters = fractal(point * 9 + warp * 1.5, seed: seed &+ 601, octaves: 4) + 0.3 * masses
+        let detail = fractal(p * 80 + warp * 3, seed: seed &+ 509, octaves: 2)
+        // Puffs: |noise|, rounded tops with dark creases between them (cumulus seen from above) at
+        // ~100 km (towers in a convective cluster) and ~80 km (clumps of stratocumulus cells);
+        // ridges: 1 - |noise|, a wandering network of walls (open cells). Nothing finer than ~40 km:
+        // from the Moon a pixel is ~12 km, and texel-sized puffs read as grain, a sandpaper veil.
+        let towers = puffy(p * 60 + warp * 4, seed: seed &+ 913, octaves: 2)
+        let cells = puffy(SIMD3(p.x, p.y * 1.3, p.z) * 75 + warp * 6, seed: seed &+ 911, octaves: 1)
+        let walls = 1 - puffy(p * 60 + warp * 5, seed: seed &+ 917, octaves: 1)
 
         // The belts (July).
         let itcz = exp(-pow((latitude - 7.5 - 3 * warp.x) / 4, 2))
         let spcz = band(wp, from: sphere(latitude: -6, longitude: 150), to: sphere(latitude: -30, longitude: -138), width: 0.055)
-        func box(_ la0: Float, _ la1: Float, _ lo0: Float, _ lo1: Float) -> Float {
-            smooth(la0 - 4, la0 + 2, latitude) * (1 - smooth(la1 - 2, la1 + 4, latitude))
-                * smooth(lo0 - 6, lo0 + 3, lon) * (1 - smooth(lo1 - 3, lo1 + 6, lon))
-        }
-        let monsoon = box(8, 27, 68, 110)
-        let deck = max(box(18, 34, -138, -118), max(box(-26, -6, -92, -74), box(-28, -10, -6, 12)))
-        let desert = max(box(14, 33, -16, 58), max(box(-30, -18, 118, 142), box(24, 36, -118, -104)))
+        let monsoon = box(latitude, lon, 8, 27, 68, 110, soft: 4)
+        let mexico = box(latitude, lon, 12, 26, -108, -92, soft: 3) * smooth(0, 120, distance)
+        let deck = max(box(latitude, lon, 18, 34, -138, -118, soft: 4), box(latitude, lon, -26, -6, -92, -74, soft: 4),
+                       box(latitude, lon, -28, -10, -6, 12, soft: 4), box(latitude, lon, -34, -22, 100, 113, soft: 3) * 0.6)
+        let desert = max(box(latitude, lon, 14, 33, -16, 58, soft: 4), box(latitude, lon, -30, -18, 118, 142, soft: 4),
+                         box(latitude, lon, 24, 36, -118, -104, soft: 4))
         let subtropics = smooth(13, 20, lat) * (1 - smooth(33, 40, lat))
         let storm = smooth(36, 46, lat) * (1 - smooth(66, 76, lat)) * (latitude < 0 ? 1.0 : 0.75)
         let polar = smooth(62, 72, lat) * (latitude < 0 ? 0.9 : 0.6)
 
-        var weather: Float = -0.04
-        // The systems, ragged inside: thin spots and brighter cores.
-        weather += systems * (0.44 + 0.6 * masses + 0.05 * cells + 0.1 * fibres)
-        weather += core * 0.25
-        // Convective clusters: the ITCZ, the SPCZ, the monsoon.
-        let convective = max(itcz, max(spcz * 0.9, monsoon * 0.8))
-        weather += convective * (0.05 + 0.5 * smooth(-0.05, 0.35, clusters)) * (0.8 + 0.2 * cells)
-        // Between the systems in the storm tracks: scattered masses and cirrus streaks, open cells behind fronts.
-        weather += storm * (1 - inland * 0.5) * (0.0 + 0.4 * smooth(-0.05, 0.35, masses) + 0.1 * fibres) * (1 - 0.6 * systems)
-        weather += behind * storm * smooth(-0.1, 0.3, masses) * 0.2
-        // Trade cumulus over the subtropical oceans: from the Moon each cloud is far under a pixel, so a
-        // field of them is a thin, soft veil in broad patches (drawn as cells ~170 km across, it read
-        // as confetti); the stratocumulus decks off the western coasts, solid with soft breaks.
-        weather += (1 - subtropics * 0.3) * (1 - inland * 0.5) * smooth(-0.1, 0.35, masses) * (0.1 + 0.04 * clusters)
-        weather += deck * (0.2 + 0.16 * smooth(-0.2, 0.3, masses))
-        weather -= subtropics * 0.08 + desert * 0.3
-        weather += polar * (0.18 + 0.12 * masses)
-        let density = weather + 0.1
-        // Cloud has edges: from far off a deck ends within a few tens of kilometres, its margin
-        // broken into tufts and streets, and inside it the tops are bright with only thin gaps.
-        // The margin is a narrow threshold on the density, broken by fine cells (convective tops
-        // ~20-60 km across, a few texels of the 4096 map), so an edge is a crisp, lumpy line and the
-        // thin veils come apart into cells; a wide, smooth ramp drew every edge as a smear, and the
-        // 400 mm view magnifies the map to about a texel a pixel.
-        let tufts = fractal(SIMD3(p.x, p.y * zonal * 0.8, p.z) * 40 + warp * 2.2, seed: seed &+ 503, octaves: 3)
-        let fine = noise(p * 110 + warp * 3, seed: seed &+ 509) * 0.65 + noise(p * 230 + warp * 5, seed: seed &+ 511) * 0.35
-        let edged = density + 0.035 * tufts + 0.015 * cells + 0.045 * fine
-        var cover = smooth(0.07, 0.125, edged) * (0.5 + 0.5 * smooth(0.12, 0.5, density))
-        // Inside a deck: brighter tops and shadowed lanes between the cells.
-        cover *= 0.92 + 0.08 * smooth(-0.5, 0.5, fine + 0.6 * cells)
-        cover *= 1 - eye
-        return cover
+        var tau: Float = 0, weighted: Float = 0
+        func add(_ t: Float, top: Float) {
+            let t = max(t, 0)
+            tau += t
+            weighted += t * top
+        }
+        // The systems: thick, streaked, brighter cores; their edges broken over ~100 km.
+        let sysEdge = systems + 0.22 * medium + 0.08 * detail + 0.08 * fibres
+        let sysCover = smooth(0.28, 0.5, sysEdge)
+        add(sysCover * (5 + 30 * smooth(0.35, 0.95, sysEdge + 0.25 * masses)) * (0.8 + 0.35 * fibres + 0.25 * detail),
+            top: 6 + 3 * systems + 2 * head)
+        add(core * 70 * smooth(-0.2, 0.3, detail + 0.6), top: 15)
+        // Convective clusters: towers of cumulonimbus, bright and rounded, under a spread of anvil cirrus.
+        let convective = max(itcz, spcz * 0.9, monsoon * 0.85, mexico * 0.7)
+        let cluster = convective * smooth(-0.05, 0.3, clusters)
+        // (The towers rise out of their anvils: with clear sea between them the clusters were
+        // tiled like paving.)
+        let tower = smooth(0.2, 0.9, towers + 0.3 * clusters)
+        add(cluster * (7 + 2 * fibres + 26 * tower * (0.7 + 0.5 * detail)), top: 11 + 4 * tower)
+        // Stratocumulus decks: solid cells with darker creases between them, breaking at the edge
+        // into clumps of cells.
+        let deckD = deck * (0.75 + 0.45 * medium + 0.25 * masses) + 0.25 * subtropics * smooth(0.1, 0.5, masses) * (1 - inland)
+        add(smooth(0.25, 0.5, deckD + 0.3 * (cells - 0.5) + 0.12 * masses) * (6 + 6 * smooth(0, 0.7, cells)) * (0.8 + 0.4 * detail), top: 1.5)
+        // Open cells in the cold air behind the fronts: a network of cumulus walls round clear centres.
+        add(behind * storm * (1 - inland) * smooth(-0.15, 0.25, masses) * smooth(0.55, 0.85, walls) * 5, top: 2.5)
+        // The storm tracks between the systems: scattered masses, and cirrus streaks.
+        add(storm * (1 - inland * 0.5) * (1 - 0.7 * systems) * smooth(-0.05, 0.35, masses + 0.25 * medium) * (4 + 8 * smooth(-0.2, 0.4, detail)),
+            top: 4)
+        let cirrus = smooth(0.15, 0.55, fibres + 0.3 * masses) * (0.4 * storm + 0.6 * convective + 0.25)
+        add(cirrus * 1.8 * (0.6 + 0.6 * detail), top: 10)
+        // Trade cumulus: from the Moon each cloud is far under a pixel, so a field of them is a thin
+        // veil in broad, soft patches, with clear sea between them.
+        add((1 - subtropics * 0.3) * (1 - inland * 0.5) * smooth(0, 0.4, masses) * 2.8 * smooth(-0.1, 0.45, medium + 0.3 * masses),
+            top: 2)
+        // Polar seas: low cloud.
+        add(polar * (2 + 6 * smooth(-0.2, 0.4, masses + 0.3 * medium)), top: 2)
+        // Clear skies over the subtropical highs and the deserts.
+        let top = tau > 1e-4 ? weighted / tau : 2
+        let clearing = 1 - 0.6 * desert - 0.25 * subtropics * (1 - deck)
+        tau *= max(clearing, 0) * (1 - eye)
+        return Cloud(tau: tau, top: min(max(top, 0.5), 16))
     }
 
-    private static func foldedSeed(_ seed: UInt64) -> UInt32 {
+    static func foldedSeed(_ seed: UInt64) -> UInt32 {
         UInt32(truncatingIfNeeded: seed) ^ (UInt32(truncatingIfNeeded: seed >> 32) &* 0x9E37_79B9)
+    }
+
+    // MARK: Noise
+
+    @inline(__always) private static func hash(_ x: Int32, _ y: Int32, _ z: Int32, _ seed: UInt32) -> UInt32 {
+        var h = UInt32(bitPattern: x) &* 0x8DA6_B343 ^ UInt32(bitPattern: y) &* 0xD816_3841 ^ UInt32(bitPattern: z) &* 0xCB1A_B31F ^ seed
+        h ^= h >> 16; h = h &* 0x7FEB_352D; h ^= h >> 15
+        h = h &* 0x846C_A68B; h ^= h >> 16
+        return h
     }
 
     /// Value noise on a 3D lattice, shared by coasts, biomes and clouds.
     @inline(__always)
-    private static func noise(_ p: SIMD3<Float>, seed: UInt32) -> Float {
+    static func noise(_ p: SIMD3<Float>, seed: UInt32) -> Float {
         let f = p.rounded(.down), t = p - f
         let s = t * t * t * (t * (t * 6 - 15) + 10)
         let x = Int32(f.x), y = Int32(f.y), z = Int32(f.z)
         func value(_ dx: Int32, _ dy: Int32, _ dz: Int32) -> Float {
-            var h = UInt32(bitPattern: x &+ dx) &* 0x8DA6_B343
-                ^ UInt32(bitPattern: y &+ dy) &* 0xD816_3841
-                ^ UInt32(bitPattern: z &+ dz) &* 0xCB1A_B31F ^ seed
-            h ^= h >> 16; h = h &* 0x7FEB_352D; h ^= h >> 15
-            h = h &* 0x846C_A68B; h ^= h >> 16
-            return Float(h & 0xFFFF) * (2 / 65535) - 1
+            Float(hash(x &+ dx, y &+ dy, z &+ dz, seed) & 0xFFFF) * (2 / 65535) - 1
         }
         let a = mix(value(0, 0, 0), value(1, 0, 0), s.x)
         let b = mix(value(0, 1, 0), value(1, 1, 0), s.x)
@@ -406,7 +473,7 @@ enum EarthTexture {
     }
 
     @inline(__always)
-    private static func fractal(_ point: SIMD3<Float>, seed: UInt32, octaves: Int) -> Float {
+    static func fractal(_ point: SIMD3<Float>, seed: UInt32, octaves: Int) -> Float {
         var p = point, sum: Float = 0, amplitude: Float = 1, total: Float = 0
         for octave in 0..<octaves {
             sum += noise(p, seed: seed &+ UInt32(octave) &* 7919) * amplitude
@@ -417,16 +484,32 @@ enum EarthTexture {
         return sum / total
     }
 
+    /// Billowy noise: octaves of a softened |value noise|, about 0…1, rounded lumps with creases
+    /// between them. (The plain |noise| drew each crease a hairline: from the Moon the cloud
+    /// masses looked crazed, like dried mud.)
     @inline(__always)
-    private static func mix<T: SIMD>(_ a: T, _ b: T, _ t: Float) -> T where T.Scalar == Float {
+    static func puffy(_ point: SIMD3<Float>, seed: UInt32, octaves: Int) -> Float {
+        var p = point, sum: Float = 0, amplitude: Float = 1, total: Float = 0
+        for octave in 0..<octaves {
+            let n = noise(p, seed: seed &+ UInt32(octave) &* 7919)
+            sum += (sqrt(n * n + 0.0225) - 0.15) * amplitude
+            total += amplitude
+            amplitude *= 0.5
+            p = p * 2.03 + SIMD3(3.1, 1.7, 2.3)
+        }
+        return min(sum / total * 2.2, 1)
+    }
+
+    @inline(__always)
+    static func mix<T: SIMD>(_ a: T, _ b: T, _ t: Float) -> T where T.Scalar == Float {
         a + (b - a) * t
     }
 
     @inline(__always)
-    private static func mix(_ a: Float, _ b: Float, _ t: Float) -> Float { a + (b - a) * t }
+    static func mix(_ a: Float, _ b: Float, _ t: Float) -> Float { a + (b - a) * t }
 
     @inline(__always)
-    private static func smooth(_ a: Float, _ b: Float, _ x: Float) -> Float {
+    static func smooth(_ a: Float, _ b: Float, _ x: Float) -> Float {
         let t = min(1, max(0, (x - a) / (b - a)))
         return t * t * (3 - 2 * t)
     }
