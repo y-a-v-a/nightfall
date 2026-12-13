@@ -40,7 +40,7 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 | ![easep](easep.png) | The seismometer, the retroreflector beyond it, and Eagle | `easep` |
 | ![lrrr](lrrr.png) | The laser retroreflector, still in use | `lrrr` |
 | ![flag](flag.png) | The flag, blown over at lift-off and bleached by the sun | `flag` |
-| ![flag.close](flag.close.png) | The cloth close up: bleached evenly, the stripes a dull brick red and the canton a greyed navy, the fifty stars plain; thin nylon lying slack in narrow folds, its low parts sunk in the soil, grey dust in the valleys and soil drifted over the hems; the folded-back corner shows the greyer back of the print | `flag.close` |
+| ![flag.close](flag.close.png) | The cloth close up: bleached evenly, the stripes a dull brick red and the canton a greyed navy, the fifty stars plain; thin nylon lying slack in long narrow folds with sharp crests, a few fallen over and a few pinched, each casting a thin black line of shadow in the low sun; light grey dust in the valleys and along the edges, the hems stitched double and standing a little off the soil in places, soil drifted over a stretch of the bottom hem; the folded-back corner shows the greyer back of the print | `flag.close` |
 | ![tv](tv.png) | The TV camera on its stand, at the end of the cable | `tv` |
 | ![jettison](jettison.png) | What was thrown out of the hatch before lift-off: the backpacks, the overshoes, the LiOH canisters and trash bags, each settled into the soil | `jettison` |
 | ![jettison.sun](jettison.sun.png) | The sunlit edge of the pile, looking south out of the stage's shadow: a LiOH canister and the conveyor strap, a trash bag, a backpack on its side | `jettison.sun` |

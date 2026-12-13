@@ -555,6 +555,9 @@ final class SurfaceItemsTests: XCTestCase {
             let c = ItemWeather.unpack(v.color)
             let k = (c.x + c.y + c.z) / 3
             let h = v.position.y - ground
+            // (The cloth's edge, a thin wall standing on the soil round the hems, keeps its colour where
+            // no soil drifted over it: only the cloth's face counts here.)
+            guard abs(v.normal.y) > 0.5 else { continue }
             if h < 0.001 { near.append(k) } else if h > 0.008 { clear.append(k) }
             highest = max(highest, h)
         }
@@ -581,6 +584,95 @@ final class SurfaceItemsTests: XCTestCase {
             }
         }
         XCTAssertEqual(gu / gv, 1, accuracy: 0.35, "relief slopes along and across the cloth differ: \(gu / gv)")
+    }
+
+    /// Thin nylon: the folds are narrow and sharp-crested with broad soft valleys (a Gaussian crest read
+    /// as low blobby bumps); there are long drape folds, a few fallen over to one side, and pinches where
+    /// short creases run out from one point.
+    func testFlagFoldsAreNarrowSharpAndVaried() {
+        // Sharper at the crest than a Gaussian of the same width, softer in its tails.
+        XCTAssertLessThan(FlagBuilder.Fold.profile(0.3), exp(-0.09) - 0.15, "the crest is round")
+        XCTAssertGreaterThan(FlagBuilder.Fold.profile(2), 1.5 * exp(-4), "the valleys are steep")
+        var rng = ContentRNG(seed: 11)
+        let folds = FlagBuilder.folds(W: 1.52, H: 0.91, rng: &rng)
+        let long = folds.filter { !$0.fromStart && $0.half > 0.25 }
+        XCTAssertGreaterThanOrEqual(long.count, 5)
+        XCTAssertLessThan(long.map(\.width).max()!, 0.035, "the drape folds are broad")
+        XCTAssertGreaterThanOrEqual(long.filter { abs($0.lean) > 0.65 }.count, 2, "no fold has fallen over")
+        let hem = folds.filter { $0.fromStart && $0.half > 0.1 }
+        XCTAssertLessThan(hem.map(\.width).max()!, 0.025, "the hem's ripples are broad")
+        XCTAssertGreaterThanOrEqual(folds.filter { $0.fromStart && $0.half < 0.07 }.count, 9, "no pinches")
+        XCTAssertGreaterThanOrEqual(FlagBuilder.clothColumns, 200, "too coarse a grid for narrow folds")
+    }
+
+    /// The fine dust on the cloth is a light-to-mid grey: away from the soil drifted over the hems it
+    /// never takes the cloth below the dust's own tone (dark soil-toned patches inside the cloth read as
+    /// black ink smears), and the dust's patches are soft-edged.
+    func testFlagDustIsLightAndSoft() throws {
+        let flag = try piece("flag")
+        let cloth = try XCTUnwrap(flag.batch.parts[try material("items.flag")])
+        func luma(_ c: SIMD3<Float>) -> Float { simd_dot(c, SIMD3(0.2126, 0.7152, 0.0722)) }
+        var checked = 0
+        for v in cloth.vertices {
+            let ground = max(terrain.height(x: v.position.x, z: v.position.z), terrain.height(x: v.position.x, z: v.position.z, footprint: 0.05))
+            guard v.position.y - ground > 0.004 else { continue }
+            // Away from the free hems (the fly and the bottom), where the soil drifted over them is
+            // allowed to take the cloth to its own tone before the ground closes over it.
+            let edge = min((1 - v.uv0.x) * 1.52, (1 - v.uv0.y) * 0.91)
+            guard edge > 1.25 * FlagBuilder.Dust.driftWidth else { continue }
+            let d = ItemTextures.flagDesign(x: v.uv0.x * 1.52, y: v.uv0.y * 0.91, texel: 0.01)
+            let design = simd_mix(simd_mix(ItemTextures.flagWhite, ItemTextures.flagRed, SIMD3(repeating: d.red)),
+                                  ItemTextures.flagBlue, SIMD3(repeating: d.blue))
+            let c = ItemWeather.unpack(v.color)
+            let albedo = design * SIMD3(c.x, c.y, c.z)
+            XCTAssertGreaterThan(luma(albedo), 0.6 * min(luma(design), FlagBuilder.Dust.albedo), "dust darker than the soil's fine dust")
+            checked += 1
+        }
+        XCTAssertGreaterThan(checked, 20_000)
+        XCTAssertGreaterThanOrEqual(FlagBuilder.Dust.albedo, 0.28)
+    }
+
+    /// The top hem is a sleeve over the crossbar: lying on the bar, the cloth is lifted over it, so no
+    /// part of the gold tube shows through (a thin gold line across the canton).
+    func testFlagSleeveCoversTheBar() {
+        let bar = FlagBuilder.Bar(start: SIMD3(0, 0.0065, 0), end: SIMD3(1, 0.0065, 0), radius: 0.0095, joint: 0.62, step: 0.0018)
+        var g = MeshGeometry()
+        for j in 0...40 {
+            for i in 0...100 {
+                g.vertices.append(Vertex(position: SIMD3(Float(i) / 100, 0.004, -0.03 + Float(j) * 0.0015), normal: SIMD3(0, 1, 0)))
+            }
+        }
+        FlagBuilder.wrapBar(&g, bar, clothSide: SIMD2(0, 1))
+        for v in g.vertices where v.position.x > 0.01 && v.position.x < 0.99 {
+            let d = abs(v.position.z)
+            let r = v.position.x < 0.62 ? bar.radius : bar.radius - bar.step
+            if d < r { XCTAssertGreaterThan(v.position.y, 0.0065 + sqrt(r * r - d * d), "the bar pokes through at \(v.position)") }
+        }
+        // On the cloth's side it drapes off the bar, not straight down from its top: just past the bar's
+        // side the cloth is still well above where it lies (4 mm), and it reaches the ground within a few
+        // centimetres.
+        let off = g.vertices.filter { $0.position.z > 0.012 && $0.position.z < 0.016 && $0.position.x > 0.3 && $0.position.x < 0.4 }
+        XCTAssertFalse(off.isEmpty)
+        XCTAssertTrue(off.allSatisfy { $0.position.y > 0.0052 }, "no drape off the bar")
+        let down = g.vertices.filter { $0.position.z > 0.025 && $0.position.x > 0.3 && $0.position.x < 0.4 }
+        XCTAssertTrue(down.allSatisfy { $0.position.y < 0.0045 }, "the cloth stands off the ground beyond the bar")
+    }
+
+    /// The cloth has an edge: a turned-down skirt round it (its thickness, a rounded hem), and here and
+    /// there along the free edges it has curled a few millimetres off the soil, so it casts a contact
+    /// shadow (lying flat everywhere it read as a decal).
+    func testFlagEdgesHaveThicknessAndLiftInPlaces() throws {
+        let flag = try piece("flag")
+        let cloth = try XCTUnwrap(flag.batch.parts[try material("items.flag")])
+        var steep = 0
+        for t in stride(from: 0, to: cloth.indices.count - 2, by: 3) {
+            let p = (0..<3).map { cloth.vertices[Int(cloth.indices[t + $0])].position }
+            let n = simd_cross(p[1] - p[0], p[2] - p[0])
+            if simd_length(n) > 1e-10 && abs(simd_normalize(n).y) < 0.35 { steep += 1 }
+        }
+        XCTAssertGreaterThan(steep, 400, "no thickness at the cloth's edges")
+        XCTAssertLessThan(FlagBuilder.Dust.edgeWidth, 0.08)
+        XCTAssertGreaterThanOrEqual(FlagBuilder.Hem.curl, 0.004, "the free edges lie flat everywhere")
     }
 
     // MARK: The flag's design
