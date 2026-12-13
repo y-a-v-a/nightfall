@@ -47,6 +47,17 @@ struct Bootprint: Sendable {
     var lengthScale: Float = 1
     /// Positive: toe loaded, negative: heel loaded; zero is a full sole contact.
     var partial: Float = 0
+    /// Horizontal run of the wall as a fraction of the depth: ~0.25 a crisp, near-vertical cut,
+    /// ~0.9 a wall that crumbled back as the boot lifted.
+    var wall: Float = 0.36
+    /// How much powder this print pushed up round its edge (1 = the old uniform lip; loose,
+    /// lightly loaded prints have almost none, a twisting step heaps more on one side).
+    var rim: Float = 1
+    /// The sole slid this far forward (m) while it pressed: a longer outline, shallow at the toe end.
+    var drag: Float = 0
+
+    /// A per-print hash seed for the clods and the irregular outline.
+    var grain: UInt32 { TMath.hash(UInt32(truncatingIfNeeded: Int(random * 16_777_216)) ^ 0x51ED_270B) }
 
     /// Most walked soil has lost its small ribs to scuffing and subsequent traffic.
     /// A seeded minority of firmly loaded, little-blurred prints retain clear relief.
@@ -64,7 +75,7 @@ struct Bootprint: Sendable {
     }
 
     /// Influence radius round the centre (print, crumbled rim, scuff).
-    var influence: Float { 0.17 * max(1, lengthScale) + 0.14 + scuff }
+    var influence: Float { 0.17 * max(1, lengthScale) + 0.14 + scuff + drag }
 
     @inline(__always)
     func local(_ p: SIMD2<Float>) -> SIMD2<Float> {
@@ -151,37 +162,77 @@ struct Bootprint: Sendable {
     /// round it (≥ 0), and how far inside the print the point is (0-1).
     @inline(__always)
     func evaluate(_ p: SIMD2<Float>, footprint: Float) -> (cut: Float, raised: Float, inside: Float) {
-        let q = soleCoordinates(p)
-        // A crumbled, uneven edge: lumps of a few millimetres every few centimetres, unique to
-        // each print (a clean capsule outline stamped thousands of times read as pills).
+        var q = soleCoordinates(p)
         let r = random
-        let edgeWear = 0.0012 * sin(q.x * 173 + r * 83) * sin(q.y * 219 + r * 41)
-            + (pristine ? 0 : 0.0035) * sin(q.x * 47 + q.y * 31 + r * 59) * sin(q.y * 61 - q.x * 23 + r * 17)
+        // A sole that slid forward while it pressed: the outline is swept along by `drag`, the
+        // swept part shallower towards its far end and without ribs (smeared by the slide).
+        var slid: Float = 0
+        if drag > 0 && !pristine && q.x > 0 {
+            slid = min(q.x, drag) / drag
+            q.x -= min(q.x, drag)
+        }
+        // A crumbled, uneven edge: lumps of a few millimetres every few centimetres, unique to
+        // each print (a clean capsule outline stamped thousands of times read as pills). Ordinary
+        // prints also wander by up to a centimetre over a few centimetres, and swell or pinch
+        // as a whole, so no two outlines are the same stamp.
+        var edgeWear = 0.0012 * sin(q.x * 173 + r * 83) * sin(q.y * 219 + r * 41)
+        if !pristine {
+            edgeWear += 0.0035 * sin(q.x * 47 + q.y * 31 + r * 59) * sin(q.y * 61 - q.x * 23 + r * 17)
+            let a = atan2(q.y, q.x * 0.45)
+            edgeWear += 0.006 * sin(2 * a + r * 37) * sin(r * 11) + 0.004 * sin(3 * a - r * 23)
+                + 0.008 * (TMath.valueNoise(q * 22, seed: grain) - 0.5)
+        }
         let s = outline(q) + edgeWear
         let soft = softening
-        // Walls hold ~70° (reference 3.3): a horizontal run of 0.36 × depth. Stretches of each wall
-        // have slumped back into the print, gentler and lower.
-        let slump: Float = pristine ? 0 : TMath.smoothstep(0.2, 0.9, sin(atan2(q.y, q.x) * 3 + r * 29) * 0.6 + 0.5 * sin(atan2(q.y, q.x) * 5 - r * 13))
-        let wall = max(0.36 * depth * (1 + 3 * soft) * (1 + 1.3 * slump), 0.7 * footprint, 0.002)
+        // Walls hold ~70° (reference 3.3): a horizontal run of `wall` × depth, from a crisp cut to a
+        // crumbled slope by print. Stretches of each wall have slumped back into the print,
+        // gentler and lower.
+        let angle = atan2(q.y, q.x)
+        let slump: Float = pristine ? 0 : TMath.smoothstep(0.2, 0.9, sin(angle * 3 + r * 29) * 0.6 + 0.5 * sin(angle * 5 - r * 13))
+        let wallRun = pristine ? 0.36 : wall
+        let wallWidth = max(wallRun * depth * (1 + 3 * soft) * (1 + 1.3 * slump), 0.7 * footprint, 0.002)
         let along = TMath.clamp01(q.x / 0.165 * 0.5 + 0.5)       // 0 heel … 1 toe
-        let floorDepth = depth * (1 + tilt * (along * 2 - 1) + 0.12 * sin(random * 73) * q.y / 0.075) * (1 - 0.35 * soft)
+        var floorDepth = depth * (1 + tilt * (along * 2 - 1) + 0.12 * sin(random * 73) * q.y / 0.075) * (1 - 0.35 * soft)
+        if !pristine {
+            // Uneven loading: ball and heel pressed deeper than the arch, by print.
+            floorDepth *= 1 + 0.16 * sin(q.x * 26 + r * 71) + 0.1 * (TMath.valueNoise(q * 9, seed: grain &+ 3) - 0.5)
+            floorDepth *= 1 - 0.55 * slid
+        }
         var cut: Float = 0, raised: Float = 0, inside: Float = 0
-        if s < wall {
-            inside = TMath.smoothstep(wall, -wall * 0.15, s)
+        if s < wallWidth {
+            inside = TMath.smoothstep(wallWidth, -wallWidth * 0.15, s)
             // Ordinary ribs rise only a few mm inside the floor. The famous
             // isolated impression keeps its deeper photographic detail.
-            let ribHeight = (pristine ? min(0.38 * floorDepth, 0.0075) : min(0.16 * floorDepth, 0.0025)) * (1 - soft)
+            let ribHeight = (pristine ? min(0.38 * floorDepth, 0.0075) : min(0.16 * floorDepth, 0.0025)) * (1 - soft) * (1 - slid)
             let relief = tread(q, s, footprint: footprint) * ribHeight
             cut = -(floorDepth - relief) * inside
         }
-        // A narrow bank of displaced powder. Break it into crumbs, never a
-        // tessellated crust: the loose mare fines do not fracture into paving slabs.
-        if s > -wall && s < 0.045 {
-            let band = max(0.018, footprint)
-            let edge = TMath.smoothstep(-wall, 0, s)
-            let crumb = 0.65 + 0.35 * sin(q.x * 241 + random * 97) * sin(q.y * 317 - random * 53)
-            let lip = 0.24 * floorDepth * max(0, 1 - max(s, 0) / band) * edge
-            raised = lip * crumb * (1 - soft)
+        if pristine {
+            // The famous print keeps its photographed narrow bank.
+            if s > -wallWidth && s < 0.045 {
+                let band = max(0.018, footprint)
+                let edge = TMath.smoothstep(-wallWidth, 0, s)
+                let crumb = 0.65 + 0.35 * sin(q.x * 241 + random * 97) * sin(q.y * 317 - random * 53)
+                let lip = 0.24 * floorDepth * max(0, 1 - max(s, 0) / band) * edge
+                raised = lip * crumb * (1 - soft)
+            }
+        } else if s > -wallWidth && s < 0.07 {
+            // The displaced powder: low, broken into clods with gaps between them, heaped more on
+            // some stretches than others and fallen back into the print where the wall slumped.
+            // Never a smooth extruded bead along the whole outline.
+            let a = atan2(q.y, q.x * 0.45)
+            let heap = TMath.clamp01(0.55 + 0.5 * sin(a * 2 + r * 41) * sin(a * 3 - r * 23) + 0.45 * (TMath.valueNoise(SIMD2(cos(a), sin(a)) * 1.8 + r * 7, seed: grain &+ 5) - 0.5))
+            let band = max(0.012 + 0.03 * heap, footprint)
+            let edge = TMath.smoothstep(-wallWidth, 0, s)
+            let out = max(s, 0) / band
+            let profile = out < 1 ? (1 - out) * (1 - out) * (1 + out) : 0
+            // Clods a few centimetres across; the finest only where the mesh can carry them.
+            let fine = 1 - TMath.smoothstep(0.012, 0.03, footprint)
+            let coarse = TMath.clods(q / max(0.045, 0.9 * footprint), seed: grain &+ 7)
+            let small = TMath.clods(q / 0.018, seed: grain &+ 9)
+            let lumps = 0.25 + 0.95 * coarse + fine * 0.55 * (small - 0.3)
+            let lip = 0.2 * rim * floorDepth * (0.2 + 0.8 * heap) * (1 - 0.8 * slump) * profile * edge
+            raised = max(0, lip * lumps) * (1 - soft)
         }
         // A small fan of kicked soil at the toe; sparse irregular ridges rather
         // than a second complete outline. Each print has its own fan direction.
@@ -274,8 +325,14 @@ struct PrintField: Sendable {
         (origin, origin + SIMD2(Float(nx), Float(nz)) * cell)
     }
 
-    /// Combined effect at p: pressed soil is the lowest of the overlapping prints; the
-    /// raised edges add up where no print has pressed them flat again.
+    /// How much of an older hollow survives under a later sole pressed into it.
+    static let underlying: Float = 0.5
+
+    /// Combined effect at p, in the order the prints were made: a later sole presses the soil
+    /// inside its outline down to its own floor, flattening the rims and ribs of the earlier prints
+    /// there (a little of an older hollow remains: that soil was already lower), and its own
+    /// displaced powder spills over the soil round it. So an overlap reads as one print cutting
+    /// another, not as two floors interleaved into a corrugated sheet.
     @inline(__always)
     func evaluate(_ p: SIMD2<Float>, footprint: Float) -> (height: Float, inside: Float) {
         let fx = (p.x - origin.x) / cell, fz = (p.y - origin.y) / cell
@@ -285,22 +342,30 @@ struct PrintField: Sendable {
         let b = iz * nx + ix
         let s0 = Int(starts[b]), s1 = Int(starts[b + 1])
         guard s1 > s0 else { return (0, 0) }
-        var cut: Float = 0, raised: Float = 0, inside: Float = 0
-        for k in s0..<s1 {
+        var h: Float = 0, inside: Float = 0
+        for k in s0..<s1 {                       // ascending print index: the order they were made
             let pr = prints[Int(items[k])]
             let d = p - pr.centre
             let r = pr.influence
             if d.x * d.x + d.y * d.y > r * r { continue }
             let e = pr.evaluate(p, footprint: footprint)
-            cut = min(cut, e.cut)
-            raised = max(raised, e.raised)
+            h = Self.press(h, e)
             inside = max(inside, e.inside)
         }
-        return (cut + raised * (1 - inside), inside)
+        return (h, inside)
     }
 
-    /// The print whose floor is the surface at p (the lowest cut there, as in `evaluate`), with
-    /// how far inside its pressed floor p lies, at full resolution. Nil where no print presses.
+    /// One print laid over the surface `h` made by the earlier ones.
+    @inline(__always)
+    static func press(_ h: Float, _ e: (cut: Float, raised: Float, inside: Float)) -> Float {
+        let w = e.inside
+        let pressed = h * (1 - w) + e.cut + w * underlying * min(h, 0)
+        let lip = e.raised * (1 - w)
+        return pressed + max(0, lip - max(pressed, 0))
+    }
+
+    /// The print whose floor is the surface at p (the latest one pressed there, as in `evaluate`),
+    /// with how far inside its pressed floor p lies, at full resolution. Nil where no print presses.
     @inline(__always)
     func dominant(_ p: SIMD2<Float>) -> (index: Int, inside: Float)? {
         let fx = (p.x - origin.x) / cell, fz = (p.y - origin.y) / cell
@@ -309,7 +374,7 @@ struct PrintField: Sendable {
         guard ix < nx, iz < nz else { return nil }
         let b = iz * nx + ix
         let s0 = Int(starts[b]), s1 = Int(starts[b + 1])
-        var best: Float = -0.001, index = -1, inside: Float = 0
+        var index = -1, inside: Float = 0
         for k in s0..<s1 {
             let i = Int(items[k])
             let pr = prints[i]
@@ -317,7 +382,7 @@ struct PrintField: Sendable {
             let r = pr.influence
             if d.x * d.x + d.y * d.y > r * r { continue }
             let e = pr.evaluate(p, footprint: LunarTerrain.finestFootprint)
-            if e.cut < best { best = e.cut; index = i; inside = e.inside }
+            if e.cut < -0.001 && e.inside > 0.5 { index = i; inside = e.inside }
         }
         return index < 0 ? nil : (index, inside)
     }

@@ -204,7 +204,8 @@ final class TerrainTests: XCTestCase {
             for z in -16...16 {
                 let q = SIMD2<Float>(Float(x) * 0.01, Float(z) * 0.01)
                 let e = pr.evaluate(q, footprint: 0.001)
-                if pr.outline(pr.local(q)) > 0.05 {
+                // The outline wanders by up to ~2 cm per print now, and its bank reaches up to ~4 cm.
+                if pr.outline(pr.local(q)) > 0.075 {
                     XCTAssertEqual(e.raised, 0, "no polygonal slabs outside the narrow rim")
                 }
                 lip = max(lip, e.raised)
@@ -387,6 +388,20 @@ final class TerrainTests: XCTestCase {
         XCTAssertGreaterThan(relief(.modern), 0.0015)
         XCTAssertGreaterThan(relief(.crisp), relief(.smeared))
         XCTAssertGreaterThan(relief(.smeared), relief(.churned) * 0.8)
+        // The bars are not machined: each stands to its own height and sharpness, some broken.
+        var peaks: [Float] = []
+        for bar in 0..<8 {
+            var best = -Float.greatestFiniteMagnitude
+            for i in 0..<25 {
+                let u = -0.1 + Float(bar) * Bootprint.ribPitch + Float(i) * 0.001
+                best = max(best, TreadTextures.texel(u: u, t: 0.015, style: .crisp, seed: 3).height)
+            }
+            peaks.append(best)
+        }
+        let mean = peaks.reduce(0, +) / Float(peaks.count)
+        let sd = sqrt(peaks.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Float(peaks.count))
+        print("Crisp tread bar peaks (mm): \(peaks.map { $0 * 1000 })")
+        XCTAssertGreaterThan(sd / mean, 0.12, "uneven bars")
         for style in TreadTextures.Style.allCases {
             for k in 0..<40 {
                 let u = -0.2 + Float(k) * 0.01
@@ -418,6 +433,113 @@ final class TerrainTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(effect.cut, -0.06)
             }
         }
+    }
+
+    /// Prints along a walk are not one stamp repeated: each is turned its own way about the line of
+    /// walk (left and right toes out to opposite sides, a wandering heading, the odd pivot), and
+    /// pressed to its own depth, wall and bank.
+    func testPrintsAlongAWalkVary() {
+        var residuals: [Float] = [], left: [Float] = [], right: [Float] = []
+        var sameFootTurns = 0, sameFootPairs = 0
+        var depths: [Float] = [], walls: [Float] = [], rims: [Float] = []
+        for path in layout.paths where path.gait == .walk && path.name.hasPrefix("core") {
+            let ps = Array(layout.prints(of: path))
+            guard ps.count > 6 else { continue }
+            for k in 1..<(ps.count - 1) {
+                let dir = ps[k + 1].centre - ps[k - 1].centre
+                guard simd_length(dir) > 0.4 else { continue }
+                var r = ps[k].heading - atan2(dir.y, dir.x)
+                r = atan2(sin(r), cos(r))
+                residuals.append(r)
+                if ps[k].foot == .left { left.append(r) } else { right.append(r) }
+                if k >= 2 && ps[k - 2].foot == ps[k].foot {
+                    sameFootPairs += 1
+                    let d = ps[k].heading - ps[k - 2].heading
+                    if abs(atan2(sin(d), cos(d))) > 0.087 { sameFootTurns += 1 }
+                }
+            }
+            depths += ps.map(\.depth); walls += ps.map(\.wall); rims += ps.map(\.rim)
+        }
+        func mean(_ a: [Float]) -> Float { a.reduce(0, +) / Float(max(a.count, 1)) }
+        func sd(_ a: [Float]) -> Float { let m = mean(a); return sqrt(mean(a.map { ($0 - m) * ($0 - m) })) }
+        print("Walk prints: heading about the path sd \(sd(residuals)) rad, toe-out left \(mean(left)) right \(mean(right)), "
+              + "same foot turned > 5° \(Float(sameFootTurns) / Float(sameFootPairs)), depth cv \(sd(depths) / mean(depths))")
+        XCTAssertGreaterThan(residuals.count, 200)
+        XCTAssertGreaterThan(sd(residuals), 0.12, "headings scatter by more than 7° about the line of walk")
+        XCTAssertLessThan(sd(residuals), 0.4, "but still walk along it")
+        XCTAssertGreaterThan(abs(mean(left) - mean(right)), 0.08, "left and right toes turn out to opposite sides")
+        XCTAssertGreaterThan(Float(sameFootTurns) / Float(sameFootPairs), 0.5, "successive prints of one foot are turned differently")
+        XCTAssertGreaterThan(sd(depths) / mean(depths), 0.25, "own depth")
+        XCTAssertGreaterThan(walls.max()! / walls.min()!, 2.5, "crisp and crumbled walls")
+        XCTAssertGreaterThan(rims.max()! / rims.min()!, 4, "rimless and heaped prints")
+        XCTAssertGreaterThan(layout.prints.filter { $0.drag > 0 }.count, layout.prints.count / 20, "some soles slid")
+    }
+
+    /// Where two prints overlap the later one cuts the earlier: inside its floor the earlier rim and
+    /// ribs are pressed flat (only part of the older hollow remains), and the later print owns the
+    /// tread decal there. Order matters; it is not the lower of two interleaved floors.
+    func testLaterPrintCutsEarlier() {
+        var a = Bootprint(centre: .zero, heading: 0, foot: .right, sole: .apollo, depth: 0.012, random: 0.61)
+        a.rim = 1.3
+        var b = Bootprint(centre: SIMD2(0.11, 0.06), heading: 0.5, foot: .right, sole: .apollo, depth: 0.009, random: 0.23)
+        b.rim = 1
+        let ab = PrintField(prints: [a, b]), ba = PrintField(prints: [b, a]), onlyA = PrintField(prints: [a])
+        var checked = 0, flattened = 0, differs = 0
+        for x in -30...40 {
+            for z in -20...30 {
+                let p = SIMD2<Float>(Float(x), Float(z)) * 0.006
+                let eb = b.evaluate(p, footprint: 0.003)
+                guard eb.inside >= 1, eb.cut < -0.002 else { continue }
+                checked += 1
+                let h = ab.evaluate(p, footprint: 0.003).height
+                let under = onlyA.evaluate(p, footprint: 0.003).height
+                XCTAssertEqual(h, eb.cut + PrintField.underlying * min(under, 0), accuracy: 1e-5, "the later floor, over part of the older hollow")
+                if a.evaluate(p, footprint: 0.003).raised > 0.0004 {
+                    flattened += 1
+                    XCTAssertLessThan(h, 0, "the earlier rim is pressed flat inside the later print")
+                }
+                if abs(h - ba.evaluate(p, footprint: 0.003).height) > 0.001 { differs += 1 }
+                if let d = ab.dominant(p) { XCTAssertEqual(d.index, 1, "the later print owns the floor") }
+            }
+        }
+        XCTAssertGreaterThan(checked, 100)
+        XCTAssertGreaterThan(flattened, 3)
+        XCTAssertGreaterThan(differs, checked / 10, "which print came last matters")
+    }
+
+    /// The bank round a print is low and broken into clods with gaps, uneven round the outline and
+    /// from print to print: not a smooth extruded bead.
+    func testPrintRimsAreBrokenClods() {
+        var heights: [Float] = []
+        var peaks: [Float] = []
+        for (k, random) in [Float(0.12), 0.37, 0.58, 0.81].enumerated() {
+            var pr = Bootprint(centre: .zero, heading: 0, foot: k % 2 == 0 ? .left : .right, sole: .apollo, depth: 0.014, random: random)
+            pr.rim = 1
+            var ring: [Float] = []
+            for i in 0..<720 {
+                let a = Float(i) / 720 * 2 * .pi
+                let dir = SIMD2<Float>(cos(a), sin(a))
+                // The highest bank along this ray, just outside the wall.
+                var best: Float = 0
+                for j in 0..<60 {
+                    let t = Float(j) * 0.004
+                    let p = dir * t
+                    let e = pr.evaluate(p, footprint: 0.003)
+                    if e.inside < 0.05 { best = max(best, e.raised) }
+                }
+                ring.append(best)
+            }
+            heights += ring
+            peaks.append(ring.max()!)
+            let m = ring.reduce(0, +) / Float(ring.count)
+            let sd = sqrt(ring.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Float(ring.count))
+            let gaps = Float(ring.filter { $0 < 0.25 * ring.max()! }.count) / Float(ring.count)
+            print("Print rim \(random): mean \(m * 1000) mm, max \(ring.max()! * 1000) mm, cv \(sd / m), gaps \(gaps)")
+            XCTAssertGreaterThan(sd / m, 0.4, "uneven round the outline")
+            XCTAssertGreaterThan(gaps, 0.08, "with collapsed stretches")
+            XCTAssertLessThan(ring.max()!, 0.35 * pr.depth, "low")
+        }
+        XCTAssertGreaterThan(peaks.max()! / peaks.min()!, 1.2, "each print its own bank")
     }
 
     func testGait() throws {
