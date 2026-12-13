@@ -110,13 +110,26 @@ enum LanderTextures {
     /// mirrors the horizon, so a degree of tilt flips a facet between the two; at 1-3° the
     /// close-ups still did). Now the tilt is in the millimetre crinkle,
     /// which glints close up and averages, a few metres off, into the even sheen of a metal film.)
+    ///
+    /// Now the tilt is in the coarse facets again, but as crinkle: straight creases 3-14 cm long
+    /// crossing every which way, the film between them flat facets of 1-4 cm tilted 3-8° from
+    /// their neighbours, under a glossy lobe (`foilGloss`). The millimetre crinkle stays, faint
+    /// (1.5-3°). Each facet is a small mirror: in the sun a scatter of sharp, broken glints, in
+    /// shade a mosaic of small bright reflections of the sunlit ground beside dark ones of the black
+    /// sky, at the crinkle's scale. The millimetre crinkle at 4-7° made the sunlit film a gold
+    /// glitter of tiny flakes close up ("wood shavings", earthrise), and with the broad
+    /// billows and the soft 0.28 lobe the shaded film read as diffuse brown blotches (rust, or
+    /// camouflage) with no sharp reflections in it; the folds and swells under the facets are
+    /// now gentle (`foilHeight`).
     static let foilCrumple: (coarse: CrinkleField, fine: CrinkleField) = {
         var rng = ContentRNG(seed: 0xC2A4)
         let L = foilRepeat
-        let coarse = CrinkleField(size: SIMD2(L, L), density: 900, width: 0.006...0.035, length: 0.035...0.2,
-                                  slope: 0.012...0.03, rng: &rng, period: SIMD2(L, L), sizeSkew: 1.3)
-        let fine = CrinkleField(size: SIMD2(L, L), density: 16000, width: 0.0012...0.005, length: 0.004...0.016,
-                                slope: 0.07...0.13, rng: &rng, period: SIMD2(L, L))
+        let coarse = CrinkleField(size: SIMD2(L, L), density: 1800, width: 0.006...0.03, length: 0.03...0.14,
+                                  slope: 0.04...0.09, rng: &rng, period: SIMD2(L, L), sizeSkew: 1.3)
+        // Dense and faint, overlapping into one fine texture: as 16 000 isolated tents a metre at 4-7°
+        // each showed close up as its own short stroke, a litter of flakes.
+        let fine = CrinkleField(size: SIMD2(L, L), density: 45000, width: 0.001...0.004, length: 0.003...0.012,
+                                slope: 0.015...0.03, rng: &rng, period: SIMD2(L, L))
         return (coarse, fine)
     }()
 
@@ -175,7 +188,10 @@ enum LanderTextures {
                     // The film was crumpled more in some places than in others: smoother stretches
                     // between harder-crushed ones, over 20-50 cm, so a panel is not one even texture.
                     let crush = 0.75 + 0.5 * Noise.tileableFBM(u / L * 3, v / L * 3, period: 3, octaves: 2, seed: 0xC2A5)
-                    base[y * n + x] = s + swell * norm * w + crinkle.height(p) + crush * crumple.coarse.height(p)
+                    // (The folds and swells at 40 %, then 20 %: their 10-50 cm tilts mirrored sky
+                    // or ground across whole stretches of a shaded panel, the blotches; at 40 %
+                    // the plaque close-up still showed rounded patches 5-10 cm across.)
+                    base[y * n + x] = 0.2 * (s + swell * norm * w) + crinkle.height(p) + crush * crumple.coarse.height(p)
                         + (0.5 + 0.5 * crush) * crumple.fine.height(p)
                 }
             }
@@ -222,9 +238,12 @@ enum LanderTextures {
     /// lobe of ~2° every degree of tilt in the sheet's billows flipped it between the black sky and
     /// the bright ground (orange and brown blotches in the plaque close-up); the steeper millimetre
     /// crinkle (`foilCrumple.fine`) still glints in the sun through this lobe.
+    ///
+    /// Now 0.16-0.22: the tilts are in facets of 1-4 cm (`foilCrumple`), so a sharp lobe draws
+    /// each facet's reflection crisp and the tone breaks up at that scale, not in blotches.
     static func foilGloss(_ u: Float, _ v: Float) -> Float {
         let n = Noise.tileableFBM(u * 16, v * 16, period: 16, octaves: 3, seed: 11)
-        return min(max(0.28 + 0.04 * (n - 0.5) * 2, 0.24), 0.32)
+        return min(max(0.19 + 0.03 * (n - 0.5) * 2, 0.16), 0.22)
     }
 
     /// Toksvig-filtered roughness: GGX α² of a texel grows by the spread of the unit normals it
@@ -363,6 +382,50 @@ enum LanderTextures {
         }
         let albedo = TextureAsset(name: "lander.foil.albedo", width: m, height: m, format: .rgba8Unorm_srgb, pixels: apx)
         return (normal, orm, albedo)
+    }
+
+    /// The wrapped films' roughness where their wrinkles are resolved (`wrapFilmMaps`).
+    static let wrapFilmGloss: Float = 0.15
+
+    /// Film wrapped tight round a strut (`LanderMaterials.goldWrap`, `silverWrap`), over one
+    /// repeat (`foilRepeat`; u round the tube, v along it): pulled taut along the strut, so its
+    /// creases are long straight wrinkles mostly along the tube (2-20 cm long, a few millimetres to
+    /// two centimetres across, tilted 3-8°), a few crossing them where the film was folded over at
+    /// the wrap's overlap, over a faint crinkle, under a glossy lobe (0.13-0.17). Each wrinkle's
+    /// flank mirrors a long, sharp streak of the sunlit ground or the black sky along the strut, as
+    /// on the struts in AS11-40-5927. (The panels' hand-crumpled film, with its dark creases, on
+    /// a 15 cm tube read as cork or speckled bark.)
+    static func wrapFilmMaps(size n: Int = 1024) -> (normal: TextureAsset, orm: TextureAsset) {
+        let L = foilRepeat
+        var rng = ContentRNG(seed: 0xA7F1)
+        let wrinkles = CrinkleField(size: SIMD2(L, L), density: 700, width: 0.004...0.02, length: 0.02...0.2,
+                                    slope: 0.06...0.14, rng: &rng, period: SIMD2(L, L), direction: SIMD2(1, 0),
+                                    directionBias: 0.75, sizeSkew: 1.2)
+        let fine = CrinkleField(size: SIMD2(L, L), density: 9000, width: 0.001...0.004, length: 0.004...0.02,
+                                slope: 0.01...0.025, rng: &rng, period: SIMD2(L, L), direction: SIMD2(1, 0), directionBias: 0.5)
+        var h = [Float](repeating: 0, count: n * n)
+        h.withUnsafeMutableBufferPointer { buf in
+            let base = buf.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: n) { y in
+                let v = (Float(y) + 0.5) / Float(n) * L
+                for x in 0..<n {
+                    let p = SIMD2((Float(x) + 0.5) / Float(n) * L, v)
+                    base[y * n + x] = wrinkles.height(p) + fine.height(p)
+                }
+            }
+        }
+        let slope = slopeField(h, n: n, texel: L / Float(n))
+        let (normals, npx) = normalPixels(slope)
+        let normal = TextureAsset(name: "lander.wrapfilm.normal", width: n, height: n, format: .rgba8Unorm, pixels: npx)
+        var gloss = [Float](repeating: 0, count: n * n)
+        for y in 0..<n {
+            for x in 0..<n {
+                let g = Noise.tileableFBM(Float(x) / Float(n) * 8, Float(y) / Float(n) * 8, period: 8, octaves: 2, seed: 31)
+                gloss[y * n + x] = wrapFilmGloss + 0.02 * (g - 0.5) * 2
+            }
+        }
+        let orm = filteredORM(name: "lander.wrapfilm.orm", normals: normals, roughness: gloss, n: n)
+        return (normal, orm)
     }
 
     /// Log-albedo per RMS of `cavity` down the film's creases (`fine`, over ~3 mm, above half an
@@ -826,6 +889,19 @@ enum LanderTextures {
             let n = Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 4, seed: 71)
             let line = Noise.tileable(u * 3, v * 120, period: 120, seed: 72)
             return SIMD3(1, 0.75 + 0.3 * n + 0.1 * line, 1)
+        }
+    }
+
+    /// The porch's handrails: anodised tube, handled and dusted, its gloss broken into patches of
+    /// 5-20 cm (one repeat = 1 m). On a thin cylinder one line always faces the half vector, so a
+    /// uniform lobe lit the whole rail along its length against the sun, a neon tube; patches of
+    /// dull dust between glossier stretches leave short highlights.
+    static func railORM(size: Int = 128) -> TextureAsset {
+        TextureGen.orm(name: "lander.rail.orm", width: size) { u, v in
+            let n = Noise.tileableFBM(u * 9, v * 9, period: 9, octaves: 3, seed: 73)
+            let scuff = Noise.tileable(u * 23, v * 23, period: 23, seed: 74)
+            let dull = min(max((n - 0.42) * 4, 0), 1)
+            return SIMD3(1, 0.5 + 0.45 * dull + 0.08 * scuff, 1)
         }
     }
 

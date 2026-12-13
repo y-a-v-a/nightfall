@@ -184,7 +184,7 @@ final class EarthTextureTests: XCTestCase {
         // Mean drawn luminance by the sun's height (μ0).
         let lumBins: [ClosedRange<Float>] = [0...0.02, 0.02...0.06, 0.06...0.12, 0.12...0.25, 0.25...0.5, 0.7...1]
         var lumSum = [Float](repeating: 0, count: lumBins.count), lumN = [Float](repeating: 0, count: lumBins.count)
-        var glint: [Float] = [], away: [Float] = []
+        var glint: [Float] = [], ring: [Float] = [], away: [Float] = []
         for j in 0..<height {
             for i in 0..<width {
                 let g = EarthLighting.View.texel(i, j, width: width)
@@ -208,7 +208,7 @@ final class EarthTextureTests: XCTestCase {
                 if mu0 > 0.3 && muV > 0.85 { centre += drawn; centreN += 1 }
                 guard mu0 > 0.5 else { continue }
                 let off = acos(min(simd_dot(N, half), 1)) * 180 / .pi
-                if off < 6 { glint.append(drawn.y) } else if off > 25 { away.append(drawn.y) }
+                if off < 6 { glint.append(drawn.y) } else if off > 8 && off < 15 { ring.append(drawn.y) } else if off > 25 { away.append(drawn.y) }
             }
         }
         print("lit Earth: band \(band), mid \(mid), limb \(limb), centre \(centre); glint \(glint.count), away \(away.count)")
@@ -231,8 +231,139 @@ final class EarthTextureTests: XCTestCase {
         // The glint.
         XCTAssertGreaterThan(glint.count, 3)
         XCTAssertGreaterThan(away.count, 3)
-        let meanGlint = glint.reduce(0, +) / Float(max(glint.count, 1)), meanAway = away.reduce(0, +) / Float(max(away.count, 1))
-        XCTAssertGreaterThan(meanGlint, 2 * meanAway, "the sea glints round the specular point")
+        // A compact glint: bright clear sea within 6° of the specular point (in the waves' normals;
+        // the specular point itself lies under a cluster, so its brightest clear patch, not the
+        // mean: the core is ~2° and most of the 6° is the dark sea round it), the sea 8-15° off no
+        // brighter than far from it (with the broad lobe it was a haze over all of it).
+        let maxGlint = glint.max() ?? 0, meanAway = away.reduce(0, +) / Float(max(away.count, 1))
+        let meanRing = ring.reduce(0, +) / Float(max(ring.count, 1))
+        print("glint: brightest \(maxGlint), 8-15° off \(meanRing), away \(meanAway)")
+        XCTAssertGreaterThan(maxGlint, 3 * meanAway, "the sea glints round the specular point")
+        XCTAssertGreaterThan(ring.count, 3)
+        XCTAssertLessThan(meanRing, 1.5 * meanAway, "a compact glint, not a broad haze")
+    }
+
+    /// The terminator is narrow: the day side follows the cosine down to the last few degrees (no
+    /// broad fade dimming its last 13°, a vignette), then dies over ~3-5° to black before μ0 = 0,
+    /// where the renderer cuts it off; high cloud tops keep the light a little longer than the sea.
+    func testNarrowTerminatorWithLitCloudTops() {
+        XCTAssertEqual(EarthLighting.twilight(0), 0)
+        XCTAssertEqual(EarthLighting.twilight(0, cloudTop: 14), 0, "black at the terminator, even the highest tops")
+        XCTAssertEqual(EarthLighting.twilight(0.09), 1, accuracy: 1e-4, "no fade 5° in")
+        XCTAssertGreaterThan(EarthLighting.twilight(0.035), 0.2)
+        XCTAssertLessThan(EarthLighting.twilight(0.035), 0.8)
+        XCTAssertGreaterThan(EarthLighting.twilight(0.03, cloudTop: 12), EarthLighting.twilight(0.03) + 0.2,
+                             "the high tops catch the last light")
+        // Drawn brightness at 8-15° from the terminator against the middle of the day side: the
+        // cosine's ~0.2, not dimmed further by the fade.
+        let width = 256
+        let config = TranquilityConfig()
+        let view = SkyBuilder.earthView(config: config)
+        let values = EarthLighting.radiance(width: width, seed: config.seed, view: view)
+        let sun = simd_normalize(view.sun), C = simd_normalize(view.toward)
+        var low: Float = 0, lowN: Float = 0, high: Float = 0, highN: Float = 0
+        for j in 0..<(width / 2) {
+            for i in 0..<width {
+                let g = EarthLighting.View.texel(i, j, width: width)
+                let N = view.normal(latitude: g.lat, longitude: g.lon)
+                let mu0 = simd_dot(N, sun)
+                guard simd_dot(N, -C) > 0.3, mu0 > 0 else { continue }
+                let k = (j * width + i) * 4
+                let lum = (0.2126 * Float(values[k]) + 0.7152 * Float(values[k + 1]) + 0.0722 * Float(values[k + 2])) * mu0
+                if mu0 > 0.14 && mu0 < 0.26 { low += lum / mu0; lowN += 1 }
+                if mu0 > 0.7 { high += lum / mu0; highN += 1 }
+            }
+        }
+        XCTAssertGreaterThan(lowN, 10)
+        XCTAssertGreaterThan(highN, 10)
+        // Per unit μ0 (the albedo the disc shows), 8-15° from the terminator is not darker than
+        // the middle by more than the air's reddening and the scene's variety.
+        print("terminator: ρ/μ0 at μ0 0.14-0.26 \(low / lowN), above 0.7 \(high / highN)")
+        XCTAssertGreaterThan(low / lowN, 0.6 * high / highN, "the day side fades too early")
+    }
+
+    /// The continents have their terrain at the texture's resolution: mountain belts, salt pans,
+    /// dune fields and river valleys, not soft blobs of one colour.
+    func testLandHasTerrainDetail() {
+        let key = EarthTexture.foldedSeed(19_690_720)
+        func albedo(_ lat: Float, _ lon: Float) -> SIMD3<Float> {
+            let p = EarthTexture.sphere(latitude: lat, longitude: lon)
+            let d = EarthTexture.coast(latitude: lat, longitude: lon, point: p, seed: key)
+            return EarthTexture.surface(latitude: lat, longitude: lon, point: p, distance: d, seed: key).albedo
+        }
+        func lum(_ c: SIMD3<Float>) -> Float { simd_dot(c, SIMD3(0.2126, 0.7152, 0.0722)) }
+        // Australia's interior at ~10 km: varied, a texture of light and dark, not one paint.
+        var values: [Float] = []
+        for y in 0..<60 {
+            for x in 0..<80 {
+                let lat = -20 - Float(y) * 0.1, lon = 124 + Float(x) * 0.1
+                values.append(lum(albedo(lat, lon)))
+            }
+        }
+        let mean = values.reduce(0, +) / Float(values.count)
+        let sd = sqrt(values.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Float(values.count))
+        // Texel to texel, too: the next sample 0.1° on.
+        var step: Float = 0
+        for i in 1..<values.count where i % 80 != 0 { step += abs(values[i] - values[i - 1]) }
+        step /= Float(values.count - 60)
+        print("Australia's interior: mean \(mean), sd \(sd), mean step \(step)")
+        XCTAssertGreaterThan(sd / mean, 0.15, "a blob of one colour")
+        XCTAssertGreaterThan(step / mean, 0.04, "no detail at the texel scale")
+        // Lake Eyre's salt is pale against the red desert round it.
+        XCTAssertGreaterThan(lum(albedo(-28.4, 137.3)), 1.5 * lum(albedo(-27.0, 133.0)), "Lake Eyre")
+        // New Guinea's cordillera: rock and snow-free forest differ from the lowland forest.
+        XCTAssertNotEqual(albedo(-4.5, 139.5), albedo(-7.5, 140.5))
+        let (onBelt, _) = EarthTerrain.belt(latitude: -4.5, longitude: 139.5)
+        XCTAssertGreaterThan(onBelt, 0.8, "the cordillera's crest")
+        XCTAssertEqual(EarthTerrain.belt(latitude: -27, longitude: 133).cover, 0, "the desert is not a range")
+    }
+
+    /// The clouds are made of smooth gradient noise, not cells: no cracks. Along a line through
+    /// the Pacific's weather, 10 km steps, the cloud's albedo (what the disc shows) seldom dips
+    /// in a sharp V a step wide between brighter neighbours, as it did along every crease of the
+    /// billowy |noise| that drew the masses as cracked tiles.
+    func testCloudsAreSmoothNotCellular() {
+        let key = EarthTexture.foldedSeed(19_690_720)
+        var a: [Float] = []
+        for i in 0..<6000 {
+            // Along the southern storm track's fronts and on up through the tropics.
+            let lat = -50 + Float(i) * 0.09 * 0.25, lon = -175 + Float(i) * 0.09
+            let p = EarthTexture.sphere(latitude: lat, longitude: lon)
+            a.append(EarthTexture.cloudAlbedo(EarthTexture.cloud(latitude: lat, point: p, inland: -500, seed: key).tau))
+        }
+        func cracks(_ a: [Float]) -> (cloudy: Int, cracks: Int) {
+            var cloudy = 0, cracks = 0
+            for i in 2..<(a.count - 2) {
+                guard min(a[i - 2], a[i + 2]) > 0.2 else { continue }
+                cloudy += 1
+                if a[i] < a[i - 1] - 0.06 && a[i] < a[i + 1] - 0.06 { cracks += 1 }
+            }
+            return (cloudy, cracks)
+        }
+        var d1: Float = 0
+        for i in 1..<a.count { d1 += abs(a[i] - a[i - 1]) }
+        d1 /= Float(a.count - 1)
+        let (cloudy, n) = cracks(a)
+        let rate = Float(n) / Float(max(cloudy, 1))
+        // The control: the billowy |noise| the masses were made of (cells of ~50-100 km), as thick cloud.
+        var control: [Float] = []
+        for i in 0..<6000 {
+            let lat = -50 + Float(i) * 0.09 * 0.25, lon = -175 + Float(i) * 0.09
+            var q = EarthTexture.sphere(latitude: lat, longitude: lon) * 80, sum: Float = 0, amp: Float = 1, total: Float = 0
+            for o in 0..<4 {
+                let v = EarthTexture.noise(q, seed: key &+ UInt32(o) &* 7919)
+                sum += (sqrt(v * v + 0.0225) - 0.15) * amp
+                total += amp; amp *= 0.5; q = q * 2.03 + SIMD3(3.1, 1.7, 2.3)
+            }
+            control.append(EarthTexture.cloudAlbedo(4 + 30 * min(sum / total * 2.2, 1)))
+        }
+        let c = cracks(control)
+        let controlRate = Float(c.cracks) / Float(max(c.cloudy, 1))
+        print("cloud albedo: mean |Δ| \(d1), \(cloudy) cloudy steps, \(n) one-step cracks (\(rate)); billowy control \(controlRate)")
+        XCTAssertGreaterThan(controlRate, 3 * rate + 0.002, "the measure sees the old cells' creases")
+        XCTAssertGreaterThan(d1, 0.002, "no texture at all")
+        XCTAssertGreaterThan(cloudy, 300, "the line crosses cloud")
+        XCTAssertLessThan(rate, 0.01, "cracks: the cloud breaks into cells")
     }
 
     /// Opt-in dump, shared with the content texture helpers.

@@ -444,7 +444,7 @@ enum LanderGear {
         for z in [-hw - 0.02, hw + 0.02] {
             let path = [SIMD3(x0 + 0.75, y + 0.01, z), SIMD3(x0 + 0.68, y + 0.52, z), SIMD3(x0 + 0.2, y + 0.56, z * 1.05),
                         SIMD3(x0 + 0.06, y + 0.01, z)]
-            kit.tube(path, radius: 0.0135, kit.m.aluminium, sides: 10, bend: 0.12)
+            kit.tube(path, radius: 0.0135, kit.m.rail, sides: 10, bend: 0.12)
         }
         // A small part of a storage container left on the porch.
         let c = SIMD3(x0 + 0.5, y + 0.045, -0.2)

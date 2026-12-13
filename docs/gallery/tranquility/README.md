@@ -8,7 +8,8 @@ Pictures of the Apollo 11 landing site scene, made with
   real-time `high` preset.
 - The day is the morning of the moonwalk: the sun 14° above the eastern
   horizon, the Earth 59° up in the west. The night pictures use
-  `TRANQ_TIME=night`: earthlight (about 13 lux), stars and the visitors' two
+  `TRANQ_TIME=night`: earthlight (about 12 lux, bluish, from the Earth 59° up in
+  the west, with short sharp shadows), stars and the visitors' two
   work lights.
 
 Make all of them again (about 15 minutes on an M2):
@@ -34,7 +35,7 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 | ![hero](hero.png) | Where we stopped: the descent stage from the south-east, our companion in front (the photographer, whose view this is, stands just behind the lens) | `hero` |
 | ![overview](overview.png) | The site from 30 m up: the stage, the tracks, the experiments to the south, the two of us and our long shadows | `overview` |
 | ![lander.hero](lander.hero.png) | The descent stage | `lander.hero` |
-| ![lander.ladder](lander.ladder.png) | The ladder leg, with the plaque between the rungs | `lander.ladder` |
+| ![lander.ladder](lander.ladder.png) | The ladder leg from the west-south-west, into the sun: the west face in the stage's own shadow, the ladder down the forward strut, the porch and its handrails above, the MESA folded down on the left (the plaque is the pale band on the strut behind the lower rungs, too small to read from here: see `lander.plaque`) | `lander.ladder` |
 | ![lander.plaque](lander.plaque.png) | The plaque | `lander.plaque` |
 | ![lander.pad](lander.pad.png) | A footpad in the soil, the contact probe bent under it | `lander.pad` |
 | ![easep](easep.png) | The seismometer, the retroreflector beyond it, and Eagle | `easep` |
@@ -50,8 +51,8 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 | ![ground.upsun](ground.upsun.png) | The ground looking into the sun | `ground.upsun` |
 | ![ground.littlewest](ground.littlewest.png) | From Little West's rim, 60 m east, back to the stage through a 100 mm lens | `ground.littlewest` |
 | ![ground.lroc](ground.lroc.png) | The site from straight above, as the Lunar Reconnaissance Orbiter sees it | `ground.lroc` |
-| ![earth](earth.png) | The Earth through a 600 mm lens, framed on its gibbous sunlit part, the night side black: the Pacific’s weather of a July day, lit for this sun and this view, with cloud tops shaded and shadowed near a curved, reddened terminator, the sun’s broad glint on the open sea, frontal bands trailing from the southern storm track’s depressions, a typhoon, the ITCZ’s towers, stratocumulus decks, clear subtropical highs, Australia’s red interior, and a thin blue limb on the lit side | `earth` |
-| ![earthrise](earthrise.png) | The Earth in its true place, 59° up in the west, over the descent stage's top edge through a 70 mm lens, from low off the sunlit aft face: a blanket bundle on the deck's corner, the amber foil in full sun, the aft leg's gold strut, and the gibbous Earth above them (after AS11-40-5924, whose ascent stage left in 1969) | `earthrise` |
+| ![earth](earth.png) | The Earth through a 600 mm lens, framed on its gibbous sunlit part, the night side black: the Pacific’s weather of a July day, lit for this sun and this view, soft, wispy cloud masses with their tops shaded and shadowed near the terminator, a curved arc where the light fades out over a few degrees, warm at its very edge and lingering on the highest cloud tops, the sun’s compact glint on a calm patch of open sea, frontal bands trailing from the southern storm track’s depressions, a typhoon’s spiral, the ITCZ’s clusters, stratocumulus decks, clear subtropical highs, Australia’s red interior with its ranges, salt lakes and greener coasts, the mountains of New Guinea, and a thin blue limb on the lit side | `earth` |
+| ![earthrise](earthrise.png) | The Earth in its true place, 59° up in the west, over the descent stage's top edge through a 70 mm lens, from low off the sunlit aft face: a taped bundle of black blanket on the deck's corner, the amber foil's crinkle in full sun, the outrigger's sagging, quilted black sleeve and the tied bundle at its end, the aft leg's strut in taut gold film with silver tape bands, and the gibbous Earth above them (after AS11-40-5924, whose ascent stage left in 1969) | `earthrise` |
 
 ## The visitors
 
@@ -65,9 +66,9 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 
 | Picture | What it shows | Camera |
 |---|---|---|
-| ![night-hero](night-hero.png) | The stage under the work lights | `hero` |
+| ![night-hero](night-hero.png) | The stage under the work lights, the stars over it; the north-east light behind us floods the near soil and fills the earthlight's short shadows | `hero` |
 | ![night-visitor-night](night-visitor-night.png) | The same from further east | `visitor-night` |
-| ![night-overview](night-overview.png) | The site from above, by earthlight | `overview` |
+| ![night-overview](night-overview.png) | The site from above, by earthlight: the soil a cool blue-grey, the visitors' and the stage's short shadows falling east, away from the Earth 59° up in the west, the work lights' warm pools round them | `overview` |
 | ![night-easep](night-easep.png) | The LRRR by earthlight, the south-east work light's pool spreading over the soil towards the stage and falling off into the dark | `easep` |
 
 ## Real time
