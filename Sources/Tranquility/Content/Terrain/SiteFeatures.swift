@@ -62,8 +62,9 @@ struct SiteFeatures: Sendable {
                 // Imprint of the pad dish (25-75 mm penetration): a shallow flat dent.
                 h -= 0.03 * (1 - TMath.smoothstep(0.38, 0.52, dl))
                 // The mound pushed up on the south side as the pad skidded south.
-                let south = d.y - 0.5
-                h += 0.075 * exp(-(south * south) / 0.018) * exp(-(d.x * d.x) / 0.16) * TMath.smoothstep(0.2, 0.5, d.y)
+                // Its crest lies 8 cm beyond the pad's lip (r 0.47), so the lip stays a whole ring.
+                let south = d.y - 0.58
+                h += 0.075 * exp(-(south * south) / 0.018) * exp(-(d.x * d.x) / 0.16) * TMath.smoothstep(0.47, 0.58, d.y)
             }
             // A suggestion of the +Y pad's first touch, half a pad diameter north of it.
             let first = p - (Self.footpads[2] + SIMD2(0, -0.47))
