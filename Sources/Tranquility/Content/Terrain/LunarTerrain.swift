@@ -151,8 +151,20 @@ struct LunarTerrain: Sendable {
                 shape.depth *= 1 + 0.12 * sin(angle + phase) * wall
                 shape.crest *= 1 + 0.3 * sin(2 * angle - phase)
             }
-            let delta = shape.profile(r, crestWidening: fp / radius * 0.5)
+            var delta = shape.profile(r, crestWidening: fp / radius * 0.5)
                 + CraterPopulation.ejecta(q, r: r, radius: radius, freshness: m.freshness, footprint: fp)
+            // Slumps, gullies and lobes down the walls of the fresher mapped craters of 8-60 m (a
+            // smooth bowl wall read as out of focus from orbit).
+            if m.diameter >= 8 && m.diameter < 60 && m.freshness > 0.3 && r > 0.2 && r < 1.3 {
+                let band = TMath.smoothstep(0.2, 0.55, r) * (1 - TMath.smoothstep(0.95, 1.3, r))
+                let fade = 1 - TMath.smoothstep(0.015 * radius, 0.05 * radius, fp)
+                if band * fade > 0 {
+                    let k = q * 5.5
+                    let n = Noise.fbm(k.x + phase, k.y - phase, octaves: 3, seed: 47)
+                        + 0.6 * Noise.perlin(q.x / r * 2.5 + phase, q.y / r * 2.5 + r * 3, seed: 48)
+                    delta += band * fade * n * shape.depth * 0.07
+                }
+            }
             if m.replaces && r < 1 {
                 let w = 1 - TMath.smoothstep(0.78, 1.0, r)
                 h = TMath.lerp(h + delta, m.reference + delta, w)
