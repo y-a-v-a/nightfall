@@ -204,7 +204,8 @@ final class TerrainTests: XCTestCase {
             for z in -16...16 {
                 let q = SIMD2<Float>(Float(x) * 0.01, Float(z) * 0.01)
                 let e = pr.evaluate(q, footprint: 0.001)
-                if pr.outline(pr.local(q)) > 0.05 {
+                // The outline wanders by up to ~2 cm per print now, and its bank reaches up to ~4 cm.
+                if pr.outline(pr.local(q)) > 0.075 {
                     XCTAssertEqual(e.raised, 0, "no polygonal slabs outside the narrow rim")
                 }
                 lip = max(lip, e.raised)
@@ -387,6 +388,20 @@ final class TerrainTests: XCTestCase {
         XCTAssertGreaterThan(relief(.modern), 0.0015)
         XCTAssertGreaterThan(relief(.crisp), relief(.smeared))
         XCTAssertGreaterThan(relief(.smeared), relief(.churned) * 0.8)
+        // The bars are not machined: each stands to its own height and sharpness, some broken.
+        var peaks: [Float] = []
+        for bar in 0..<8 {
+            var best = -Float.greatestFiniteMagnitude
+            for i in 0..<25 {
+                let u = -0.1 + Float(bar) * Bootprint.ribPitch + Float(i) * 0.001
+                best = max(best, TreadTextures.texel(u: u, t: 0.015, style: .crisp, seed: 3).height)
+            }
+            peaks.append(best)
+        }
+        let mean = peaks.reduce(0, +) / Float(peaks.count)
+        let sd = sqrt(peaks.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Float(peaks.count))
+        print("Crisp tread bar peaks (mm): \(peaks.map { $0 * 1000 })")
+        XCTAssertGreaterThan(sd / mean, 0.12, "uneven bars")
         for style in TreadTextures.Style.allCases {
             for k in 0..<40 {
                 let u = -0.2 + Float(k) * 0.01
@@ -418,6 +433,113 @@ final class TerrainTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(effect.cut, -0.06)
             }
         }
+    }
+
+    /// Prints along a walk are not one stamp repeated: each is turned its own way about the line of
+    /// walk (left and right toes out to opposite sides, a wandering heading, the odd pivot), and
+    /// pressed to its own depth, wall and bank.
+    func testPrintsAlongAWalkVary() {
+        var residuals: [Float] = [], left: [Float] = [], right: [Float] = []
+        var sameFootTurns = 0, sameFootPairs = 0
+        var depths: [Float] = [], walls: [Float] = [], rims: [Float] = []
+        for path in layout.paths where path.gait == .walk && path.name.hasPrefix("core") {
+            let ps = Array(layout.prints(of: path))
+            guard ps.count > 6 else { continue }
+            for k in 1..<(ps.count - 1) {
+                let dir = ps[k + 1].centre - ps[k - 1].centre
+                guard simd_length(dir) > 0.4 else { continue }
+                var r = ps[k].heading - atan2(dir.y, dir.x)
+                r = atan2(sin(r), cos(r))
+                residuals.append(r)
+                if ps[k].foot == .left { left.append(r) } else { right.append(r) }
+                if k >= 2 && ps[k - 2].foot == ps[k].foot {
+                    sameFootPairs += 1
+                    let d = ps[k].heading - ps[k - 2].heading
+                    if abs(atan2(sin(d), cos(d))) > 0.087 { sameFootTurns += 1 }
+                }
+            }
+            depths += ps.map(\.depth); walls += ps.map(\.wall); rims += ps.map(\.rim)
+        }
+        func mean(_ a: [Float]) -> Float { a.reduce(0, +) / Float(max(a.count, 1)) }
+        func sd(_ a: [Float]) -> Float { let m = mean(a); return sqrt(mean(a.map { ($0 - m) * ($0 - m) })) }
+        print("Walk prints: heading about the path sd \(sd(residuals)) rad, toe-out left \(mean(left)) right \(mean(right)), "
+              + "same foot turned > 5° \(Float(sameFootTurns) / Float(sameFootPairs)), depth cv \(sd(depths) / mean(depths))")
+        XCTAssertGreaterThan(residuals.count, 200)
+        XCTAssertGreaterThan(sd(residuals), 0.12, "headings scatter by more than 7° about the line of walk")
+        XCTAssertLessThan(sd(residuals), 0.4, "but still walk along it")
+        XCTAssertGreaterThan(abs(mean(left) - mean(right)), 0.08, "left and right toes turn out to opposite sides")
+        XCTAssertGreaterThan(Float(sameFootTurns) / Float(sameFootPairs), 0.5, "successive prints of one foot are turned differently")
+        XCTAssertGreaterThan(sd(depths) / mean(depths), 0.25, "own depth")
+        XCTAssertGreaterThan(walls.max()! / walls.min()!, 2.5, "crisp and crumbled walls")
+        XCTAssertGreaterThan(rims.max()! / rims.min()!, 4, "rimless and heaped prints")
+        XCTAssertGreaterThan(layout.prints.filter { $0.drag > 0 }.count, layout.prints.count / 20, "some soles slid")
+    }
+
+    /// Where two prints overlap the later one cuts the earlier: inside its floor the earlier rim and
+    /// ribs are pressed flat (only part of the older hollow remains), and the later print owns the
+    /// tread decal there. Order matters; it is not the lower of two interleaved floors.
+    func testLaterPrintCutsEarlier() {
+        var a = Bootprint(centre: .zero, heading: 0, foot: .right, sole: .apollo, depth: 0.012, random: 0.61)
+        a.rim = 1.3
+        var b = Bootprint(centre: SIMD2(0.11, 0.06), heading: 0.5, foot: .right, sole: .apollo, depth: 0.009, random: 0.23)
+        b.rim = 1
+        let ab = PrintField(prints: [a, b]), ba = PrintField(prints: [b, a]), onlyA = PrintField(prints: [a])
+        var checked = 0, flattened = 0, differs = 0
+        for x in -30...40 {
+            for z in -20...30 {
+                let p = SIMD2<Float>(Float(x), Float(z)) * 0.006
+                let eb = b.evaluate(p, footprint: 0.003)
+                guard eb.inside >= 1, eb.cut < -0.002 else { continue }
+                checked += 1
+                let h = ab.evaluate(p, footprint: 0.003).height
+                let under = onlyA.evaluate(p, footprint: 0.003).height
+                XCTAssertEqual(h, eb.cut + PrintField.underlying * min(under, 0), accuracy: 1e-5, "the later floor, over part of the older hollow")
+                if a.evaluate(p, footprint: 0.003).raised > 0.0004 {
+                    flattened += 1
+                    XCTAssertLessThan(h, 0, "the earlier rim is pressed flat inside the later print")
+                }
+                if abs(h - ba.evaluate(p, footprint: 0.003).height) > 0.001 { differs += 1 }
+                if let d = ab.dominant(p) { XCTAssertEqual(d.index, 1, "the later print owns the floor") }
+            }
+        }
+        XCTAssertGreaterThan(checked, 100)
+        XCTAssertGreaterThan(flattened, 3)
+        XCTAssertGreaterThan(differs, checked / 10, "which print came last matters")
+    }
+
+    /// The bank round a print is low and broken into clods with gaps, uneven round the outline and
+    /// from print to print: not a smooth extruded bead.
+    func testPrintRimsAreBrokenClods() {
+        var heights: [Float] = []
+        var peaks: [Float] = []
+        for (k, random) in [Float(0.12), 0.37, 0.58, 0.81].enumerated() {
+            var pr = Bootprint(centre: .zero, heading: 0, foot: k % 2 == 0 ? .left : .right, sole: .apollo, depth: 0.014, random: random)
+            pr.rim = 1
+            var ring: [Float] = []
+            for i in 0..<720 {
+                let a = Float(i) / 720 * 2 * .pi
+                let dir = SIMD2<Float>(cos(a), sin(a))
+                // The highest bank along this ray, just outside the wall.
+                var best: Float = 0
+                for j in 0..<60 {
+                    let t = Float(j) * 0.004
+                    let p = dir * t
+                    let e = pr.evaluate(p, footprint: 0.003)
+                    if e.inside < 0.05 { best = max(best, e.raised) }
+                }
+                ring.append(best)
+            }
+            heights += ring
+            peaks.append(ring.max()!)
+            let m = ring.reduce(0, +) / Float(ring.count)
+            let sd = sqrt(ring.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Float(ring.count))
+            let gaps = Float(ring.filter { $0 < 0.25 * ring.max()! }.count) / Float(ring.count)
+            print("Print rim \(random): mean \(m * 1000) mm, max \(ring.max()! * 1000) mm, cv \(sd / m), gaps \(gaps)")
+            XCTAssertGreaterThan(sd / m, 0.4, "uneven round the outline")
+            XCTAssertGreaterThan(gaps, 0.08, "with collapsed stretches")
+            XCTAssertLessThan(ring.max()!, 0.35 * pr.depth, "low")
+        }
+        XCTAssertGreaterThan(peaks.max()! / peaks.min()!, 1.2, "each print its own bank")
     }
 
     func testGait() throws {
@@ -665,6 +787,28 @@ final class TerrainTests: XCTestCase {
         XCTAssertEqual(checked, 600)
     }
 
+    /// Within one 5 m patch the rocks are of visibly mixed sizes (the power law: many pebbles and a
+    /// few fist- or head-sized blocks) and crowd into knots with bare ground between.
+    func testRockSizeMixWithinAPatch() {
+        var ratios: [Float] = [], knots: [Float] = []
+        let rocks = layout.rocks.filter { $0.name == nil && $0.kind != .glass && simd_length($0.position) < 70 }
+        var grid: [SIMD2<Int32>: [RockPlacement]] = [:]
+        for r in rocks { grid[SIMD2(Int32(floor(r.position.x / 5)), Int32(floor(r.position.y / 5))), default: []].append(r) }
+        for (_, patch) in grid where patch.count >= 25 {
+            let d = patch.map(\.diameter).sorted()
+            ratios.append(d.last! / d[d.count / 2])
+            // Knots: the share of the patch's rocks in its most crowded 1 m² cell versus an even spread.
+            var cells: [SIMD2<Int32>: Int] = [:]
+            for r in patch { cells[SIMD2(Int32(floor(r.position.x)), Int32(floor(r.position.y))), default: 0] += 1 }
+            knots.append(Float(cells.values.max()!) / (Float(patch.count) / 25))
+        }
+        let sorted = ratios.sorted(), k = knots.sorted()
+        print("Rock patches: \(ratios.count), largest/median diameter median \(sorted[sorted.count / 2]), crowding median \(k[k.count / 2])")
+        XCTAssertGreaterThan(ratios.count, 20)
+        XCTAssertGreaterThan(sorted[sorted.count / 2], 3, "a few big blocks among many pebbles in most patches")
+        XCTAssertGreaterThan(k[k.count / 2], 4, "knots of rocks, not an even sowing")
+    }
+
     /// Fragments are blocks, not pyramids or shards: the mesh fills a good part of its box at every
     /// mesh resolution a camera sees (a tetrahedron fills 1/6, a pyramid 1/3, an ellipsoid 0.52).
     /// Blocks with tapering flanks and a tilted top fill a little under 0.4.
@@ -707,25 +851,54 @@ final class TerrainTests: XCTestCase {
             return sum / Float(max(g.vertices.count, 1))
         }
         let soil = terrain.albedo(x: 200, z: -150)
+        let mare: Float = 0.095            // the mare soil's red albedo, untrodden
         let look = TerrainBuilder.RockLook.self
         for index in [0, 3, 4, 11] {
             let s = RockMeshes.shape(index)
-            let near = meanAlbedo(RockMeshes.geometry(s, subdivisions: 4, kind: .basalt, colorScale: TerrainBuilder.Materials.rockColorScale,
-                                                      tone: look.blockTone, dust: look.blockDust, lumps: look.blockLumps, topDust: look.blockTopDust))
+            let nearMesh = RockMeshes.geometry(s, subdivisions: 4, kind: .basalt, colorScale: TerrainBuilder.Materials.rockColorScale,
+                                               tone: look.blockTone, dust: look.blockDust, lumps: look.blockLumps, topDust: look.blockTopDust)
+            let near = meanAlbedo(nearMesh)
             let far = meanAlbedo(RockMeshes.geometry(s, subdivisions: 2, kind: .basalt, colorScale: TerrainBuilder.Materials.rockColorScale,
                                                      tone: look.lodTone[2], erosion: look.lodErosion[2], dust: look.lodDust[2],
                                                      lumps: look.blockLumps, topDust: look.blockTopDust))
-            let small = meanAlbedo(RockMeshes.geometry(s, subdivisions: 2, kind: .basalt, colorScale: TerrainBuilder.Materials.rockColorScale,
-                                                       tone: look.smallTone, erosion: look.smallErosion[index % 3], dust: look.smallDust,
-                                                       lumps: look.smallLumps, topDust: look.blockTopDust))
-            XCTAssertLessThan(near.x, soil.x, "shape \(index): dark close-up")
-            XCTAssertEqual(far.x, near.x, accuracy: 0.018, "shape \(index): stable LOD albedo")
+            let smallMesh = RockMeshes.geometry(RockMeshes.merged(s, subdivisions: 2), subdivisions: 2, kind: .basalt,
+                                                colorScale: TerrainBuilder.Materials.rockColorScale,
+                                                tone: look.smallTone, erosion: look.smallErosion[index % 3], dust: look.smallDust,
+                                                lumps: look.smallLumps, topDust: look.blockTopDust, crease: look.smallCrease)
+            let small = meanAlbedo(smallMesh)
+            XCTAssertEqual(far.x, near.x, accuracy: 0.012, "shape \(index): stable LOD albedo")
+            // The dust mantle (shaded as soil) has the soil's albedo; the bare stone (Lambertian) a little
+            // over half of it, so that cross-sun its lit faces are two to three times as bright as the
+            // soil, and down-sun a little darker. Under the soil's model at 0.6 of the soil's albedo
+            // the rocks were black flakes.
+            for (name, g) in [("near", nearMesh), ("small", smallMesh)] {
+                let (dusty, bare) = RockMeshes.mantle(g)
+                XCTAssertFalse(dusty.indices.isEmpty, "shape \(index) \(name): a dust mantle")
+                XCTAssertFalse(bare.indices.isEmpty, "shape \(index) \(name): bare flanks")
+                let d = meanAlbedo(dusty), b = meanAlbedo(bare)
+                print("Rock \(index) \(name): dust mantle \(d.x / mare) of the soil, bare stone \(b.x / mare)")
+                XCTAssertEqual(d.x / mare, 1, accuracy: 0.2, "shape \(index) \(name): the mantle is soil")
+                XCTAssertGreaterThan(b.x / mare, 0.42, "shape \(index) \(name): stone, not black")
+                XCTAssertLessThan(b.x / mare, 0.8, "shape \(index) \(name): Lambertian stone this bright would glare cross-sun")
+            }
             print("Rock \(index), mean red albedo / soil: near \(near.x / soil.x), far \(far.x / soil.x), small \(small.x / soil.x)")
-            XCTAssertLessThan(small.x, 1.0 * soil.x, "shape \(index): small rocks are about the soil's tone")
-            XCTAssertGreaterThan(small.x, 0.5 * soil.x, "shape \(index): not black")
             // Warm like the soil, not a blue-grey chip.
             XCTAssertGreaterThan(small.x / max(small.z, 1e-4), 1.1)
         }
+        // Bare stone shades as stone (Lambertian: the face turned to the low sun is lit), the dust
+        // mantle as soil.
+        let scene = Scene()
+        let materials = TerrainBuilder.Materials(scene: scene, textures: RegolithTextures.make(size: 64))
+        XCTAssertEqual(scene.materials[materials.rock.index].shadingModel, .defaultLit)
+        XCTAssertEqual(scene.materials[materials.rockVesicular.index].shadingModel, .defaultLit)
+        XCTAssertEqual(scene.materials[materials.rockDust.index].shadingModel, .regolith)
+        // The small rocks' coarse meshes are smooth-shaded lumps, not cut gems: neighbouring
+        // vertex normals on one rock differ less than its face normals do.
+        let pebble = RockMeshes.geometry(RockMeshes.merged(RockMeshes.shape(5), subdivisions: 1), subdivisions: 1, kind: .basalt,
+                                         colorScale: 0.25, crease: look.smallCrease)
+        let facets = RockMeshes.geometry(RockMeshes.merged(RockMeshes.shape(5), subdivisions: 1), subdivisions: 1, kind: .basalt,
+                                         colorScale: 0.25)
+        XCTAssertLessThan(pebble.vertices.count, facets.vertices.count, "shared normals: fewer split vertices")
         // Swelling: a coarse mesh with lumps is not a convex polytope (some vertex lies inside the
         // hull of the plain one by several per cent).
         let s = RockMeshes.shape(2)
@@ -757,8 +930,9 @@ final class TerrainTests: XCTestCase {
             }
             top /= max(nt, 1); side /= max(ns, 1)
             XCTAssertEqual(top.x, RockMeshes.settledDust.x, accuracy: 0.02, "\(r.name!): dust on top")
-            XCTAssertLessThan(side.x, 0.75 * RockMeshes.cleanAlbedo(r.kind).x, "\(r.name!): darker stone on the sides")
-            XCTAssertGreaterThan(side.x, 0.3 * RockMeshes.cleanAlbedo(r.kind).x, "\(r.name!): not black")
+            XCTAssertLessThan(side.x, 1.25 * RockMeshes.cleanAlbedo(r.kind).x, "\(r.name!): stone on the sides, a little dust")
+            XCTAssertGreaterThan(side.x, 0.7 * RockMeshes.cleanAlbedo(r.kind).x, "\(r.name!): not black")
+            XCTAssertLessThan(side.x, top.x, "\(r.name!): the dust mantle on top is lighter than the flanks")
         }
         XCTAssertLessThan(RockMeshes.boulder(RockMeshes.shape(0)).rounding, 0.05, "light wear preserves fracture shoulders")
     }
@@ -790,8 +964,10 @@ final class TerrainTests: XCTestCase {
                     XCTAssertFalse(sides.isEmpty)
                     let top = tops.reduce(0, +) / Float(max(1, tops.count))
                     let side = sides.reduce(0, +) / Float(max(1, sides.count))
-                    XCTAssertGreaterThan(top, side * 1.15, "settled dust on upward faces")
-                    XCTAssertLessThan(side, 0.065, "steep fractures stay dark")
+                    XCTAssertGreaterThan(top, side * 1.03, "settled dust on upward faces")
+                    // Bare Lambertian stone, a little over half the soil's albedo (see `cleanAlbedo`).
+                    XCTAssertLessThan(side, 0.08, "steep fractures: clean stone")
+                    XCTAssertGreaterThan(side, 0.035, "steep fractures: not black")
                     let creases = normals.values.filter { ns in
                         ns.contains { a in ns.contains { simd_dot(a, $0) < 0.8 } }
                     }.count

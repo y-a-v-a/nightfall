@@ -47,10 +47,27 @@ struct Strider {
     let avoid: [(SIMD2<Float>, Float)]
     let sole: Sole
 
+    /// A second stream for how each step is turned and pressed, so the positions of the prints
+    /// (from `rng`) do not move when the per-print variation changes.
+    var aux: SplitMix
+    /// The walker's slowly wandering heading about the path (radians).
+    var wander: Float = 0
+
     init(seed: UInt64, avoid: [(SIMD2<Float>, Float)], sole: Sole = .apollo) {
         rng = SplitMix(seed: seed)
+        aux = SplitMix(seed: seed ^ 0x5EED_A0C5_0517)
         self.avoid = avoid
         self.sole = sole
+    }
+
+    /// The turn of one step about the path direction: the foot's own toe-out (left and right turn
+    /// out to opposite sides), the walker's slow wander, the step's own jitter, and now and then a
+    /// pivot (looking round, turning to the work). Real gait, not one stamp along a ruled line.
+    mutating func stepTurn(side: Float, pivots: Float = 0.06) -> Float {
+        wander = 0.7 * wander + 0.075 * aux.gauss()
+        var turn = side * (0.05 + 0.09 * aux.unit()) + wander + 0.06 * aux.gauss()
+        if aux.unit() < pivots { turn += (aux.unit() < 0.5 ? -1 : 1) * (0.3 + 0.5 * aux.unit()) }
+        return turn
     }
 
     func blocked(_ p: SIMD2<Float>) -> Bool {
@@ -83,6 +100,18 @@ struct Strider {
             b.tilt = u < 0.15 ? 0.45 : -0.45
             b.scuff = max(b.scuff, 0.035 + 0.07 * (u / 0.3))
         }
+        // How it was pressed, from its own stream: wall from a crisp cut to a crumbled slope, the
+        // powder heaped from almost none to a ragged bank, and one in eight slid forward.
+        var v = SplitMix(seed: UInt64(b.random.bitPattern) &* 0x2545_F491 ^ 0xB007)
+        b.wall = 0.2 + 0.5 * pow(v.unit(), 3) + (sole == .modern ? 0 : 0.15 * b.softening)
+        b.rim = 0.25 + 1.25 * pow(v.unit(), 1.4)
+        if !(u < 0.3) && v.unit() < 0.13 {
+            b.drag = 0.025 + 0.06 * v.unit()
+            b.rim *= 1.3
+        }
+        // Partial and lightly loaded prints are shallower still; a few are deep where the foot
+        // came down hard.
+        b.depth = min(0.028, max(0.003, b.depth * (0.9 + 0.45 * v.unit())))
         // Occasional short settling steps overlap a preceding sole rather than
         // repeating a regular stride. Keep side and forward offsets small.
         if u > 0.83, let previous = prints.last, simd_distance(previous.centre, p) < 0.65 {
@@ -149,7 +178,9 @@ struct Strider {
                 let q = p + left * side * stance + dir * 0.03 * rng.gauss()
                 let d = depth(q) * (0.75 + 0.5 * rng.unit())
                 let scuff: Float = rng.unit() < 0.3 ? 0.04 + 0.12 * rng.unit() : 0
-                press(q, heading: heading + toeOut + 0.07 * rng.gauss(), foot: foot, depth: d, tilt: 0.15 * rng.gauss(), scuff: scuff)
+                let jitter = 0.07 * rng.gauss()
+                press(q, heading: heading + 0.4 * (toeOut + jitter) + stepTurn(side: side), foot: foot, depth: d,
+                      tilt: 0.15 * rng.gauss(), scuff: scuff)
                 s += max(0.22, 0.39 + 0.08 * rng.gauss())
                 foot = foot == .left ? .right : .left
             case .lope:
@@ -157,7 +188,7 @@ struct Strider {
                 let side: Float = foot == .left ? 1 : -1
                 let q = p + left * side * (0.06 + 0.05 * rng.unit()) + left * 0.05 * rng.gauss()
                 let d = depth(q) * (1.1 + 0.4 * rng.unit())
-                press(q, heading: heading + side * 0.08 + 0.08 * rng.gauss(), foot: foot, depth: d,
+                press(q, heading: heading + side * 0.08 + 0.08 * rng.gauss() + 0.5 * stepTurn(side: side, pivots: 0), foot: foot, depth: d,
                       tilt: 0.35 + 0.2 * rng.unit(), scuff: rng.unit() < 0.6 ? 0.08 + 0.15 * rng.unit() : 0)
                 s += 0.8 + 0.4 * rng.unit()
                 foot = foot == .left ? .right : .left
@@ -165,7 +196,7 @@ struct Strider {
                 let stance = 0.09 + 0.04 * rng.unit()
                 for (f, side) in [(Foot.left, Float(1)), (Foot.right, Float(-1))] {
                     let q = p + left * side * stance + dir * 0.03 * rng.gauss()
-                    press(q, heading: heading + side * 0.1 + 0.06 * rng.gauss(), foot: f, depth: depth(q) * (0.9 + 0.4 * rng.unit()),
+                    press(q, heading: heading + side * 0.1 + 0.06 * rng.gauss() + 0.6 * stepTurn(side: side, pivots: 0.03), foot: f, depth: depth(q) * (0.9 + 0.4 * rng.unit()),
                           tilt: 0.2 * rng.gauss(), scuff: rng.unit() < 0.4 ? 0.05 + 0.1 * rng.unit() : 0)
                 }
                 s += 0.6 + 0.3 * rng.unit()
@@ -174,7 +205,7 @@ struct Strider {
                 let face = heading + (rng.unit() < 0.5 ? 1 : -1) * 0.0 + Float.pi / 2
                 let side: Float = foot == .left ? 1 : -1
                 let q = p + dir * side * 0.08 + left * 0.04 * rng.gauss()
-                press(q, heading: face + 0.1 * rng.gauss(), foot: foot, depth: depth(q) * (0.8 + 0.4 * rng.unit()), scuff: rng.unit() < 0.5 ? 0.06 : 0)
+                press(q, heading: face + 0.1 * rng.gauss() + 0.5 * stepTurn(side: side, pivots: 0.04), foot: foot, depth: depth(q) * (0.8 + 0.4 * rng.unit()), scuff: rng.unit() < 0.5 ? 0.06 : 0)
                 s += 0.18 + 0.1 * rng.unit()
                 foot = foot == .left ? .right : .left
             }
@@ -192,8 +223,19 @@ struct Strider {
                 let d = f - q
                 heading = atan2(d.y, d.x) + 0.5 * rng.gauss()
             }
-            press(q, heading: heading, foot: rng.unit() < 0.5 ? .left : .right, depth: depth(q) * (0.6 + 0.6 * rng.unit()),
+            let foot: Foot = rng.unit() < 0.5 ? .left : .right
+            let d = depth(q) * (0.6 + 0.6 * rng.unit())
+            press(q, heading: heading, foot: foot, depth: d,
                   tilt: 0.25 * rng.gauss(), scuff: rng.unit() < 0.35 ? 0.03 + 0.1 * rng.unit() : 0)
+            // Turning on the spot: the same foot set down again a few centimetres on, swung round
+            // by 10-35°, cutting its own earlier print.
+            if aux.unit() < 0.3 {
+                let turn = (aux.unit() < 0.5 ? -1 : 1) * (0.17 + 0.43 * aux.unit())
+                let shift = SIMD2(cos(heading + turn), sin(heading + turn)) * (0.02 + 0.06 * aux.unit())
+                    + SIMD2(-sin(heading), cos(heading)) * 0.03 * aux.gauss()
+                press(q + shift, heading: heading + turn, foot: foot, depth: d * (0.6 + 0.5 * aux.unit()),
+                      tilt: 0.3 * aux.gauss(), scuff: aux.unit() < 0.5 ? 0.03 + 0.06 * aux.unit() : 0)
+            }
         }
     }
 }

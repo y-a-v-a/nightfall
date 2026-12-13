@@ -205,13 +205,25 @@ enum RockMeshes {
         diameter < 0.04 ? 0 : (diameter < 0.12 ? 1 : (diameter < 0.3 ? 2 : 3))
     }
 
+    /// The subdivision of a placed merged rock: one step coarser for the rocks of 12 cm and more
+    /// that no camera comes near (where the ground mesh is coarser than 25 cm), one step finer
+    /// in the close-up foregrounds (ground cells under 2 cm), where a coarse mesh showed as faceted
+    /// gravel and its pebbles as flakes. The trade frees about 100 k triangles.
+    static func mergedSubdivisions(_ r: RockPlacement) -> Int {
+        let sub = mergedSubdivisions(r.diameter)
+        let cell = TerrainDetail.fociCell(r.position)
+        if r.diameter >= 0.12 && cell > 0.25 { return sub - 1 }
+        if cell < 0.02 { return min(3, sub + 1) }
+        return sub
+    }
+
     /// The shape a merged rock is drawn with. On a coarse icosphere (≤ 162 vertices) a hard
     /// polytope is sampled into a few sharp facets, a shard or tetrahedron at every distance;
     /// the soft blend of the same fracture planes keeps the block's proportions with worn,
     /// rounded-angular edges instead.
     static func merged(_ s: Shape, subdivisions: Int) -> Shape {
         var m = s
-        if subdivisions <= 2 && s.angular { m.angular = false; m.blend = subdivisions == 2 ? 22 : 14 }
+        if subdivisions <= 2 && s.angular { m.angular = false; m.blend = subdivisions == 2 ? 30 : 20 }
         return m
     }
 
@@ -222,6 +234,37 @@ enum RockMeshes {
         b.rounding = 0.035
         b.fresh = []
         return b
+    }
+
+    /// Faces whose shading normal points up more steeply than this carry the dust mantle.
+    static let mantleSlope: Float = 0.7
+
+    /// A rock's triangles split into its dust mantle (faces turned up, under settled soil, shaded
+    /// as the soil is: the regolith model, with its backscatter) and its bare stone (Lambertian: a
+    /// face turned to the low sun is much brighter than the soil, a face turned away black).
+    /// One material for both made either the stone as flat as the soil (dark flakes with no lit
+    /// face) or the dusty tops as dull as stone (dark holes in the down-sun views).
+    static func mantle(_ g: MeshGeometry) -> (dusty: MeshGeometry, bare: MeshGeometry) {
+        var parts = (MeshGeometry(), MeshGeometry())
+        var remap = [[UInt32]](repeating: [UInt32](repeating: .max, count: g.vertices.count), count: 2)
+        for t in stride(from: 0, to: g.indices.count - 2, by: 3) {
+            let ids = [g.indices[t], g.indices[t + 1], g.indices[t + 2]]
+            let up = ids.reduce(Float(0)) { $0 + g.vertices[Int($1)].normal.y } / 3
+            let k = up > mantleSlope ? 0 : 1
+            for i in ids {
+                if remap[k][Int(i)] == .max {
+                    if k == 0 {
+                        remap[k][Int(i)] = UInt32(parts.0.vertices.count)
+                        parts.0.vertices.append(g.vertices[Int(i)])
+                    } else {
+                        remap[k][Int(i)] = UInt32(parts.1.vertices.count)
+                        parts.1.vertices.append(g.vertices[Int(i)])
+                    }
+                }
+                if k == 0 { parts.0.indices.append(remap[k][Int(i)]) } else { parts.1.indices.append(remap[k][Int(i)]) }
+            }
+        }
+        return (parts.0, parts.1)
     }
 
     /// Distance along unit direction d to the polytope, and the plane (facet) it meets there.
@@ -287,8 +330,12 @@ enum RockMeshes {
     /// irregular, partly concave outline instead of the crisp convex polytope (a sugar cube).
     /// `topDust`: a coat of settled dust (`settledDust`, 0-1) on the upward faces, untoned.
     /// `knobs`: knobs and hollows a few centimetres across (fraction of the radius).
+    /// `crease`: the angle (degrees) up to which neighbouring faces share a normal. 35° keeps the
+    /// fracture edges of the big meshes sharp; the coarse meshes of the small rocks take ~75°, so
+    /// their few facets shade as one worn lump instead of a cut gem.
     static func geometry(_ s: Shape, subdivisions: Int, kind: RockKind, colorScale: Float, tone: Float = 1,
-                         erosion: Int = 0, dust: Float = 0, lumps: Float = 0, topDust: Float = 0, knobs: Float = 0) -> MeshGeometry {
+                         erosion: Int = 0, dust: Float = 0, lumps: Float = 0, topDust: Float = 0, knobs: Float = 0,
+                         crease creaseAngle: Float = 35) -> MeshGeometry {
         let sub = min(subdivisions, spheres.count - 1)
         let sphere = spheres[sub]
         let nbrs = neighbours[sub]
@@ -444,7 +491,7 @@ enum RockMeshes {
                              faces: faces, around: around, extraDust: dust)
         // 9. Vertices: creased normals (a corner averages only the faces round it within ~35° of its own
         // face, so fracture edges stay sharp and facets flat), uvs in the facet's plane.
-        let crease: Float = cos(35 * Float.pi / 180)
+        let crease: Float = cos(creaseAngle * Float.pi / 180)
         let aspect = SIMD3<Float>(1, 0.62, 0.78)                  // typical proportions, so the grain is not squashed
         var basis: [Int: (SIMD3<Float>, SIMD3<Float>, SIMD2<Float>)] = [:]
         func uvBasis(_ pl: Int) -> (SIMD3<Float>, SIMD3<Float>, SIMD2<Float>) {
@@ -502,20 +549,25 @@ enum RockMeshes {
         return g
     }
 
-    /// Linear albedo of exposed basalt/breccia, darker than mare soil. Upward faces
-    /// acquire the soil's tone separately; steep sun-facing fractures stay dark.
+    /// Linear albedo of the bare stone, a little over half the soil's. It is shaded as Lambertian
+    /// stone (see `mantle`), without the soil's backscatter: cross-sun, a face turned to the 14° sun
+    /// comes out about twice to three times as bright as the soil round it, a face turned away black, and
+    /// down-sun, where the soil's opposition surge is strongest, a little darker than the soil. (At
+    /// 0.6 of this under the soil's regolith model, rocks were dark flakes with no lit face.)
+    /// Upward faces carry the soil's own dust, shaded as soil.
     static func cleanAlbedo(_ kind: RockKind) -> SIMD3<Float> {
         switch kind {
-        case .basalt: return SIMD3(0.078, 0.071, 0.061)
-        case .vesicular: return SIMD3(0.070, 0.064, 0.055)
-        case .speckled: return SIMD3(0.081, 0.074, 0.064)
-        case .breccia: return SIMD3(0.083, 0.075, 0.064)
+        case .basalt: return SIMD3(0.054, 0.050, 0.044)
+        case .vesicular: return SIMD3(0.051, 0.047, 0.042)
+        case .speckled: return SIMD3(0.058, 0.054, 0.047)
+        case .breccia: return SIMD3(0.060, 0.055, 0.048)
         case .glass: return SIMD3(0.05, 0.045, 0.04)
         }
     }
 
-    /// Thin dust and settled drifts share the mare soil's colour.
-    static let dustAlbedo = SIMD3<Float>(0.095, 0.085, 0.072)
+    /// Thin dust and settled drifts: the mare soil's colour, a shade lighter than the compacted soil
+    /// (loose fines on a rock's top, never trodden).
+    static let dustAlbedo = SIMD3<Float>(0.092, 0.083, 0.070)
     static let settledDust = dustAlbedo
 
     private static func colours(_ s: Shape, kind: RockKind, tone: Float, pts: [SIMD3<Float>], plane: [Int],
@@ -535,7 +587,7 @@ enum RockMeshes {
                 for (i, p) in s.planes.enumerated() where simd_dot(SIMD3(p.x, p.y, p.z), fd) > bestDot {
                     bestDot = simd_dot(SIMD3(p.x, p.y, p.z), fd); best = i
                 }
-                facetTone[best] = 0.5
+                facetTone[best] = 0.74
             }
         }
         let dustCover: Float = 0.3 + 0.3 * rng.unit()             // how dusty this rock is

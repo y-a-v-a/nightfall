@@ -140,10 +140,28 @@ enum TreadTextures {
             + striation * 0.004 * Noise.perlin(u * 6, t * 14, seed: seed &+ 6)
         var qr = q
         qr.x += wobble
-        let relief = pr.tread(qr, pr.outline(qr), footprint: 0)     // 0 groove … 1 soil between ribs
+        var relief = pr.tread(qr, pr.outline(qr), footprint: 0)     // 0 groove … 1 soil between ribs
+        if sole == .apollo {
+            // Each bar of squeezed-up soil has its own height and sharpness: some stand crisp, some
+            // are rounded and slumped, some broken off along part of their length.
+            let k = Int32((qr.x - pr.phase) / Bootprint.ribPitch + 0.5 + 1000) - 1000
+            var hs = TMath.hash(k, Int32(bitPattern: seed), 0xBA25)
+            let height = 0.5 + 0.6 * TMath.next(&hs)
+            let width = 0.06 + 0.4 * TMath.next(&hs)
+            let breaks = TMath.valueNoise(SIMD2(t * 45, Float(k) * 3.7), seed: seed &+ 11)
+            let broken = TMath.smoothstep(0.18 + 0.2 * TMath.next(&hs), 0.05, breaks)
+            relief = TMath.smoothstep(0.5 - width, 0.5 + width, relief) * height * (1 - 0.85 * broken)
+        }
         // Rib crests crumble: a rib is broken into lumps along its length.
         let crumble = 0.75 + 0.25 * Noise.perlin(u * 70, t * 160, seed: seed &+ 7)
         let ribs = relief * keep * crumble
+        // Crumbs of soil fallen into the grooves: lumps of 2-5 mm, lighter than the pressed floor.
+        // Only the bigger lumps, in patches: a crumb in every cell read as a row of rivets.
+        let crumb = max(0, TMath.clods(SIMD2(u, t) / 0.005, seed: seed &+ 13) - 0.5) * 2
+            * TMath.smoothstep(0.35, 0.8, Noise.perlin(u * 40 + 1.3, t * 40, seed: seed &+ 14) + 0.5)
+        let groove = (1 - relief) * TMath.smoothstep(-Bootprint.margin, -Bootprint.margin - 0.006, s)
+        hgt += 0.0009 * crumb * groove * floorMask
+        tone += 0.06 * crumb * groove * floorMask
         hgt += amplitude * ribs * floorMask
         // Where the ribs were lost the floor is a smooth smudge, slightly raised.
         hgt += amplitude * 0.35 * (1 - keep) * floorMask * TMath.smoothstep(-Bootprint.margin, -Bootprint.margin - 0.01, s)

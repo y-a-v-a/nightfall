@@ -183,6 +183,8 @@ enum TerrainBuilder {
         let far: MaterialID
         let rock: MaterialID
         let rockVesicular: MaterialID
+        /// The dust mantle on the rocks' upward faces, shaded as soil (`RockMeshes.mantle`).
+        let rockDust: MaterialID
         let glass: MaterialID
 
         static let rockColorScale: Float = 0.25
@@ -206,15 +208,27 @@ enum TerrainBuilder {
             far = scene.add(f)
             // Rocks: albedo in vertex colours (scaled by `rockColorScale`), grain and pits in the detail textures.
             let rockTextures = RockTextures.make()
-            var r = Material(name: "rock.basalt", baseColor: SIMD3(repeating: Self.rockColorScale / RockTextures.albedoMean), roughness: 1)
-            r.shadingModel = .regolith
-            r.baseColorTexture = scene.add(rockTextures.fine.albedo)
-            r.normalTexture = scene.add(rockTextures.fine.normal)
+            // Bare stone is Lambertian, not the soil's backscattering regolith model: under the regolith
+            // model a rock face turned to the 14° sun came out no brighter than the flat soil round it,
+            // so the rocks showed only their shadowed sides and read as dark flakes. The dust mantle
+            // on their tops is soil, and shaded as soil.
+            var r = Material(name: "rock.basalt", baseColor: SIMD3(repeating: Self.rockColorScale / RockTextures.albedoMean), roughness: 0.9)
+            r.shadingModel = .defaultLit
+            let fineAlbedo = scene.add(rockTextures.fine.albedo), fineNormal = scene.add(rockTextures.fine.normal)
+            r.baseColorTexture = fineAlbedo
+            r.normalTexture = fineNormal
             rock = scene.add(r)
             r.name = "rock.vesicular"
             r.baseColorTexture = scene.add(rockTextures.vesicular.albedo)
             r.normalTexture = scene.add(rockTextures.vesicular.normal)
             rockVesicular = scene.add(r)
+            r.name = "rock.dust"
+            r.shadingModel = .regolith
+            r.roughness = 1
+            r.baseColorTexture = fineAlbedo
+            r.normalTexture = fineNormal
+            r.normalScale = 0.5
+            rockDust = scene.add(r)
             // The glassy "solder" blebs: dark, smooth, specular.
             glass = scene.add(Material(name: "rock.glass", baseColor: SIMD3(0.035, 0.032, 0.03), metallic: 0, roughness: 0.12))
         }
@@ -222,11 +236,12 @@ enum TerrainBuilder {
 
     // MARK: Rocks
 
-    /// Dark basalt fragments with soil dust on upward faces. Keep the same material balance
-    /// through the LODs: fracture structure comes from the shape, rather than extra smoothing.
+    /// Basalt fragments: bare Lambertian stone with a dust mantle shaded as soil on the upward
+    /// faces. Keep the same material balance through the LODs: fracture structure comes from the
+    /// shape, rather than extra smoothing.
     enum RockLook {
         /// Instanced LODs 1-3: tone and extra dust coat.
-        static let lodTone: [Float] = [0.62, 0.60, 0.58]
+        static let lodTone: [Float] = [0.97, 0.96, 0.95]
         static let lodDust: [Float] = [0.2, 0.22, 0.25]
         /// Preserve fracture shoulders through LOD changes; the shape supplies edge wear.
         static let lodErosion = [0, 0, 0]
@@ -234,21 +249,23 @@ enum TerrainBuilder {
         /// perfect convex polygon at any distance.
         static let blockLumps: Float = 0.065
         /// The instanced blocks seen up close: a little darker than clean stone and dust-coated.
-        static let blockTone: Float = 0.64
+        static let blockTone: Float = 0.98
         static let blockDust: Float = 0.2
         static let blockTopDust: Float = 0.85
         /// Half-buried boulders: dark flanks, settled soil on top, small hollows between
         /// lightly worn fracture shoulders. One material balance at every distance.
-        static let boulderTone: Float = 0.64
+        static let boulderTone: Float = 0.95
         static let boulderLumps: Float = 0.065
         static let boulderTopDust: Float = 0.95
         static let boulderKnobs: Float = 0.018
         /// Merged rocks under 0.5 m (they stay at their one mesh out to ~200 m).
-        static let smallTone: Float = 0.64
-        static let pebbleTone: Float = 0.62
+        static let smallTone: Float = 0.98
+        static let pebbleTone: Float = 0.96
+        /// The small rocks' coarse meshes shade as rounded lumps (see `RockMeshes.geometry`).
+        static let smallCrease: Float = 55
         static let smallDust: Float = 0.3
         /// Low-frequency swelling of the merged rocks' outline (fraction of the radius).
-        static let smallLumps: Float = 0.07
+        static let smallLumps: Float = 0.1
         /// Light edge wear on one in three merged fragments.
         static let smallErosion = [1, 0, 0]
         /// Instanced shapes whose nearest instance is farther than this from the site (no camera
@@ -268,6 +285,15 @@ enum TerrainBuilder {
             nearest[key] = min(nearest[key] ?? .greatestFiniteMagnitude, simd_length(r.position))
         }
         var shapeMeshes: [Int: MeshID] = [:]
+        /// A rock mesh in two parts: its dust mantle shaded as soil, its bare stone as stone.
+        func rockMesh(_ g: MeshGeometry, name: String, material: MaterialID) -> Mesh {
+            guard material != materials.glass else { return g.mesh(name: name, material: material) }
+            let (dusty, bare) = RockMeshes.mantle(g)
+            var parts: [(MeshGeometry, MaterialID)] = []
+            if !dusty.indices.isEmpty { parts.append((dusty, materials.rockDust)) }
+            if !bare.indices.isEmpty { parts.append((bare, material)) }
+            return Mesh(name: name, parts: parts)
+        }
         func instancedMesh(_ r: RockPlacement) -> MeshID {
             let key = meshKey(r)
             if let m = shapeMeshes[key] { return m }
@@ -277,21 +303,21 @@ enum TerrainBuilder {
             let top = (nearest[key] ?? 0) > RockLook.farMeshDistance ? 4 : 5
             let name = "rock.\(shape)\(r.boulder ? ".boulder" : "")"
             func lod(_ k: Int, sub: Int) -> Mesh {
-                (r.boulder
+                rockMesh(r.boulder
                     ? RockMeshes.geometry(s, subdivisions: sub, kind: kind, colorScale: Materials.rockColorScale,
                                           tone: RockLook.boulderTone, erosion: RockLook.lodErosion[k - 1],
                                           lumps: RockLook.boulderLumps, topDust: RockLook.boulderTopDust, knobs: RockLook.boulderKnobs)
                     : RockMeshes.geometry(s, subdivisions: sub, kind: kind, colorScale: Materials.rockColorScale,
                                           tone: RockLook.lodTone[k - 1], erosion: RockLook.lodErosion[k - 1],
-                                          dust: RockLook.lodDust[k - 1], lumps: RockLook.blockLumps, topDust: RockLook.blockTopDust))
-                    .mesh(name: "\(name).lod\(k)", material: mat)
+                                          dust: RockLook.lodDust[k - 1], lumps: RockLook.blockLumps, topDust: RockLook.blockTopDust),
+                         name: "\(name).lod\(k)", material: mat)
             }
-            var mesh = (r.boulder
+            var mesh = rockMesh(r.boulder
                 ? RockMeshes.geometry(s, subdivisions: top, kind: kind, colorScale: Materials.rockColorScale,
                                       tone: RockLook.boulderTone, lumps: RockLook.boulderLumps, topDust: RockLook.boulderTopDust, knobs: RockLook.boulderKnobs)
                 : RockMeshes.geometry(s, subdivisions: top, kind: kind, colorScale: Materials.rockColorScale,
-                                      tone: RockLook.blockTone, dust: RockLook.blockDust, lumps: RockLook.blockLumps, topDust: RockLook.blockTopDust))
-                .mesh(name: "\(name).\(kind)", material: mat)
+                                      tone: RockLook.blockTone, dust: RockLook.blockDust, lumps: RockLook.blockLumps, topDust: RockLook.blockTopDust),
+                                name: "\(name).\(kind)", material: mat)
             mesh.lods = [
                 MeshLOD(mesh: lod(1, sub: top - 1), screenFraction: 0.08),
                 MeshLOD(mesh: lod(2, sub: top - 2), screenFraction: 0.02),
@@ -303,8 +329,8 @@ enum TerrainBuilder {
             return id
         }
         // Small-rock geometry per shape and subdivision, reused when merging.
-        var small: [Int: MeshGeometry] = [:]
-        func smallGeometry(_ shape: Int, sub: Int, kind: RockKind, pebble: Bool) -> MeshGeometry {
+        var small: [Int: [(MeshGeometry, MaterialID)]] = [:]
+        func smallGeometry(_ shape: Int, sub: Int, kind: RockKind, pebble: Bool) -> [(MeshGeometry, MaterialID)] {
             let key = ((shape * 8 + Int(kind.rawValue)) * 8 + sub) * 2 + (pebble ? 1 : 0)
             if let g = small[key] { return g }
             // Pebbles and small rocks are coated in soil: nearly its tone, not pale lumps lying on it.
@@ -315,9 +341,17 @@ enum TerrainBuilder {
                                         colorScale: Materials.rockColorScale,
                                         tone: glass ? 1 : (pebble ? RockLook.pebbleTone : RockLook.smallTone),
                                         erosion: glass ? 0 : RockLook.smallErosion[shape % 3], dust: glass ? 0 : RockLook.smallDust,
-                                        lumps: glass ? 0 : RockLook.smallLumps, topDust: glass ? 0 : RockLook.blockTopDust)
-            small[key] = g
-            return g
+                                        lumps: glass ? 0 : RockLook.smallLumps, topDust: glass ? 0 : RockLook.blockTopDust,
+                                        crease: sub <= 2 ? RockLook.smallCrease : 35)
+            let parts: [(MeshGeometry, MaterialID)]
+            if glass {
+                parts = [(g, materials.glass)]
+            } else {
+                let (dusty, bare) = RockMeshes.mantle(g)
+                parts = [(dusty, materials.rockDust), (bare, materials.rock)].filter { !$0.0.indices.isEmpty }
+            }
+            small[key] = parts
+            return parts
         }
         // Transforms in parallel (each asks the terrain several times).
         var transforms = [simd_float4x4](repeating: matrix_identity_float4x4, count: rocks.count)
@@ -385,14 +419,16 @@ enum TerrainBuilder {
                 continue
             }
             let key = cellKey(r.position)
-            let sub = RockMeshes.mergedSubdivisions(r.diameter)
-            let mat = r.kind == .glass ? materials.glass : materials.rock
+            let sub = RockMeshes.mergedSubdivisions(r)
             var entry = cells[key] ?? (MeshBatch(), MeshBatch())
             let pebble = r.diameter < 0.15
-            entry.0.add(smallGeometry(r.shape, sub: sub, kind: r.kind, pebble: pebble), mat, transform: transforms[i])
+            for (g, mat) in smallGeometry(r.shape, sub: sub, kind: r.kind, pebble: pebble) { entry.0.add(g, mat, transform: transforms[i]) }
             // LOD: only the larger rocks, coarser.
             if r.diameter >= 0.06 || r.kind == .glass {
-                entry.1.add(smallGeometry(r.shape, sub: max(0, sub - 1), kind: r.kind, pebble: pebble), mat, transform: transforms[i])
+                // Never the 20-triangle icosahedron for a rock of 6 cm or more: it read as a flake.
+                for (g, mat) in smallGeometry(r.shape, sub: max(r.kind == .glass ? 0 : 1, sub - 1), kind: r.kind, pebble: pebble) {
+                    entry.1.add(g, mat, transform: transforms[i])
+                }
             }
             cells[key] = entry
             stats.rocksMerged += 1
