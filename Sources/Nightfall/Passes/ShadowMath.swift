@@ -44,6 +44,32 @@ public enum CascadeFitting {
         return (z, max(rn, rf))
     }
 
+    /// The light-space y window (bottom, top, relative to the cascade centre) that holds every
+    /// point of the sphere (`centerWorld`, `radius`) whose height lies in `heights`, or nil when
+    /// that would not be clearly smaller than the sphere's own ±radius.
+    ///
+    /// Light-space y is up tilted towards the light: a point's y is its height times the axis's
+    /// vertical part (cos elevation) plus its horizontal offset times the horizontal part (sin
+    /// elevation). Under a low sun a slab of heights a few metres thick then spans much less of
+    /// y than the sphere does. The window's size depends only on the radius and the heights, and
+    /// its bottom is snapped to whole texels of the window, so a moving cascade slides by whole
+    /// texels (as the square fit does) and an unmoved one keeps the same matrix.
+    public static func heightWindow(rotation: simd_float4x4, centerWorld: SIMD3<Float>, centerLightY: Float, radius: Float,
+                                    heights: ClosedRange<Float>, resolution: Int) -> (bottom: Float, top: Float)? {
+        let axisY = SIMD3<Float>(rotation.columns.0.y, rotation.columns.1.y, rotation.columns.2.y)   // world direction of light-space y
+        let horizontal = simd_length(SIMD2(axisY.x, axisY.z))
+        let vertical = abs(axisY.y)
+        let needed = radius * horizontal + vertical * (heights.upperBound - heights.lowerBound) / 2
+        guard needed < 0.9 * radius else { return nil }
+        // Two texels of margin each side cover the snapping below.
+        let half = min(radius, needed * (1 + 4 / Float(max(resolution, 1))))
+        var mid = axisY.y * ((heights.lowerBound + heights.upperBound) / 2 - centerWorld.y)
+        mid = min(max(mid, -radius + half), radius - half)
+        let texel = 2 * half / Float(max(resolution, 1))
+        let bottom = ((centerLightY + mid - half) / texel).rounded(.down) * texel - centerLightY
+        return (bottom, bottom + 2 * half)
+    }
+
     /// A stable rotation from world to light space looking along -`towardsLight`.
     public static func lightRotation(towardsLight l: SIMD3<Float>) -> simd_float4x4 {
         let dir = simd_normalize(l)
@@ -63,9 +89,15 @@ public enum CascadeFitting {
     ///     snaps it to a grid of about s × radius instead and widens the map
     ///     by half a grid step, so the matrix only changes when the camera
     ///     has moved that far. That is what lets a cascade be cached.
+    ///   - heightRange: optional (RenderSettings.Shadows.fitCascadeHeight): given a cascade's
+    ///     sphere (snapped centre, radius), the world heights (y) between which everything
+    ///     that can receive a shadow inside it lies, or nil. The map then covers only the
+    ///     sphere's part between those heights in light-space y (see `heightWindow`) and
+    ///     stops being square; nil keeps the sphere's square.
     public static func fit(cameraView: simd_float4x4, tanHalfFovY: Float, aspect: Float, near: Float, maxDistance: Float,
                            count: Int, resolution: Int, towardsLight: SIMD3<Float>, casterBounds: AABB,
-                           snapFraction: Float = 0, splitLambda: Float = 0.9) -> [Cascade] {
+                           snapFraction: Float = 0, splitLambda: Float = 0.9,
+                           heightRange: ((SIMD3<Float>, Float) -> ClosedRange<Float>?)? = nil) -> [Cascade] {
         let invView = cameraView.inverse
         let camPos = invView.columns.3.xyz
         let forward = -simd_normalize(invView.columns.2.xyz)
@@ -121,8 +153,14 @@ public enum CascadeFitting {
                     towards = (towards / q).rounded(.up) * q
                 }
             }
+            var bottom = -radius, top = radius
+            if let band = heightRange?(snappedWorld, radius),
+               let w = heightWindow(rotation: rotation, centerWorld: snappedWorld, centerLightY: c.y, radius: radius,
+                                    heights: band, resolution: resolution) {
+                (bottom, top) = w
+            }
             let view = rotation * simd_float4x4(translation: -(snappedWorld + dir * (towards + 1)))
-            let proj = Projection.reverseZOrthographic(left: -radius, right: radius, bottom: -radius, top: radius,
+            let proj = Projection.reverseZOrthographic(left: -radius, right: radius, bottom: bottom, top: top,
                                                        near: 0, far: towards + 1 + away)
             cascades.append(Cascade(viewProj: proj * view, splitFar: sliceFar, texelWorldSize: texel,
                                     center: snappedWorld, radius: radius))
