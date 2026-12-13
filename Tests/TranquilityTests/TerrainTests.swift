@@ -845,8 +845,10 @@ final class TerrainTests: XCTestCase {
         let triangles = tree.leaves.count * (2 * tree.quads * tree.quads + 8 * tree.quads)
         print("Release ground allocation: \(triangles) triangles, \(tree.leaves.count) tiles")
         // Baseline: 10,861,056. Moving contacts and fine tread patches get less
-        // than 1% more ground; together with the banks this stays inside +3%.
-        XCTAssertLessThan(triangles, 10_970_000)
+        // than 1% more ground; together with the banks this stays inside +3%. The 1.25 cm patches
+        // under the overshoes' and the flag's close-ups (their soil was mush at 2.5 and 6 cm) add
+        // about 3% more: 11.19 M, 22.0 ms on the bench.
+        XCTAssertLessThan(triangles, 11_250_000)
     }
 
     /// The fine ray-tracing ground round the companion (what his visor reflects) follows the rendered

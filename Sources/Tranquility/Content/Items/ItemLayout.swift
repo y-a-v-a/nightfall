@@ -106,8 +106,8 @@ enum ItemLayout {
         Placed(name: "plss.2", position: SIMD2(-6.6, 2.1), heading: 115, radius: 0.75),
         Placed(name: "overshoe.1a", position: SIMD2(-6.1, -0.55), heading: 30, radius: 0.22),
         Placed(name: "overshoe.1b", position: SIMD2(-6.55, -0.2), heading: 75, radius: 0.22),
-        Placed(name: "overshoe.2a", position: SIMD2(-7.3, 1.05), heading: 160, radius: 0.22),
-        Placed(name: "overshoe.2b", position: SIMD2(-5.75, 1.45), heading: 300, radius: 0.22),
+        Placed(name: "overshoe.2a", position: SIMD2(-8.75, 3.1), heading: 150, radius: 0.22),
+        Placed(name: "overshoe.2b", position: SIMD2(-9.2, 3.6), heading: 205, radius: 0.22),
         Placed(name: "lioh.1", position: SIMD2(-7.1, 0.1), heading: 20, radius: 0.3),
         Placed(name: "lioh.2", position: SIMD2(-5.2, 2.55), heading: 95, radius: 0.3),
         Placed(name: "lioh.container", position: SIMD2(-7.9, 2.0), heading: 60, radius: 0.32),
@@ -131,6 +131,32 @@ enum ItemLayout {
     ]
 
     static func item(_ name: String) -> Placed { ladderItems.first { $0.name == name }! }
+
+    /// How each overshoe lies: 0 upright, 1 on its side, 2 sole up.
+    static func overshoePose(_ name: String) -> Int {
+        name.hasSuffix("1a") ? 0 : name.hasSuffix("2a") ? 2 : 1
+    }
+
+    /// The patch of soil an overshoe pressed as it settled, for the ground's own dent and lip round
+    /// it (`SiteFeatures`): an ellipse `half` (along, across) round `centre`, its long axis `axis`.
+    struct ShoeBed: Sendable {
+        var centre: SIMD2<Float>
+        var axis: SIMD2<Float>
+        var half: SIMD2<Float>
+        var phase: Float
+    }
+
+    /// Upright, the sole's patch; on its side, the side of the upper (the shoe's height lies to the
+    /// right of its heading); sole up, the top of the upper.
+    static let shoeBeds: [ShoeBed] = ladderItems.filter { $0.name.hasPrefix("overshoe") }.map { it in
+        let axis = bearingVector(it.heading)
+        switch overshoePose(it.name) {
+        case 0: return ShoeBed(centre: it.position, axis: axis, half: SIMD2(0.16, 0.06), phase: it.heading * 0.01)
+        case 1: return ShoeBed(centre: it.position + bearingVector(it.heading + 90) * 0.07, axis: axis, half: SIMD2(0.15, 0.05),
+                               phase: it.heading * 0.01)
+        default: return ShoeBed(centre: it.position + axis * 0.02, axis: axis, half: SIMD2(0.13, 0.05), phase: it.heading * 0.01)
+        }
+    }
 
     /// Where each PLSS's remote control unit lies, still on its cable (inside the PLSS footprint).
     static func rcuPosition(_ plss: Placed) -> SIMD2<Float> { plss.position + bearingVector(plss.heading + 100) * 0.5 }

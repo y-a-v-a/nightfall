@@ -630,8 +630,8 @@ final class SurfaceItemsTests: XCTestCase {
         XCTAssertGreaterThan(ratios.map { abs($0 - 1) }.max()!, 0.08, "all the loops are round: \(ratios)")
     }
 
-    /// The overshoes' uppers are Chromel-R metal cloth: metallic, a visible basket weave of ~2 mm
-    /// yarns (coarse enough not to fall under a pixel and shimmer), the albedo's mean what the
+    /// The overshoes' uppers are Chromel-R metal cloth: metallic, a fine basket weave of ~1 mm
+    /// yarns (at 2 mm the weave read as a coarse print in the close-up), the albedo's mean what the
     /// weathering assumes; blue silicone soles.
     func testOvershoeUppersAreWovenMetalCloth() throws {
         let chromel = try material("items.chromel")
@@ -647,8 +647,8 @@ final class SurfaceItemsTests: XCTestCase {
         XCTAssertEqual(sum / Float(tex.width * tex.height), ItemTextures.chromelMean, accuracy: 0.04, "ItemTextures.chromelMean")
         XCTAssertGreaterThan(hi - lo, 0.1, "no weave in the albedo")
         let yarn = ItemTextures.chromelUVScale / ItemTextures.chromelCells / 2
-        XCTAssertGreaterThan(yarn, 0.0018)
-        XCTAssertLessThan(yarn, 0.004)
+        XCTAssertGreaterThan(yarn, 0.0007)
+        XCTAssertLessThan(yarn, 0.0015)
         // The weave alternates: a cell's yarns run across its neighbours'.
         let a = (0..<20).map { ItemTextures.chromelWeave(Float($0) / 20 / ItemTextures.chromelCells, 0.5 / ItemTextures.chromelCells) }
         let b = (0..<20).map { ItemTextures.chromelWeave(Float($0) / 20 / ItemTextures.chromelCells, 1.5 / ItemTextures.chromelCells) }

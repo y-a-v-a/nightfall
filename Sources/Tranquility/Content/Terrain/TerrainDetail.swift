@@ -56,9 +56,15 @@ enum TerrainDetail {
         Focus(centre: SIMD2(12.2, 13.4), radius: 1.3, cell: 0.0125, slope: 0.03),     // the visitor's prints
         Focus(centre: SIMD2(5.4, 12.1), radius: 2.0, cell: 0.0125, slope: 0.03),      // our long shadow, down-sun (visitor-shadow, hero)
         Focus(centre: SIMD2(-5.8, -3.8), radius: 1.5, cell: 0.0125, slope: 0.03),     // eye level over the trampled core
-        // The overshoes close-up, in the stage's shadow: 2.5 cm cells and so the clod-scale material
-        // (at 5 cm the soil round them had only the coarse detail texture and read as smooth clay).
-        Focus(centre: SIMD2(-6.25, -0.3), radius: 1.4, cell: 0.025, slope: 0.02),
+        // The overshoes close-up, the pair lying in the sun at the edge of the stage's shadow: 1.25 cm
+        // cells round them (the clod-scale material, and prints with walls; the dent and lip each shoe
+        // pressed into the soil are a few cells across). (Finer, 5 mm cells under each shoe resolved
+        // clods that broke the shoes' shadow edges up into black speckle under the 14° sun.)
+        Focus(centre: SIMD2(-9.0, 3.2), radius: 0.85, cell: 0.0125, slope: 0.02),
+        // The fly end of the fallen flag and the soil round it (flag.close): 1.25 cm cells and the
+        // clod-scale material, so the ground the cloth lies on has its grains and the hems can sink
+        // into it (at the site cone's 6 cm cells the soil under the close-up was mush).
+        Focus(centre: SIMD2(-9.95, -6.95), radius: 1.0, cell: 0.0125, slope: 0.02),
         Focus(centre: SIMD2(51.8, 7.9), radius: 1.6, cell: 0.0125, slope: 0.03),      // Little West rim, looking back
         Focus(centre: SIMD2(56.1, 8.6), radius: 4, cell: 0.025, slope: 0.009),
         Focus(centre: SIMD2(30.5, 9.4), radius: 1.5, cell: 0.0125, slope: 0.03),      // grazing view along the run

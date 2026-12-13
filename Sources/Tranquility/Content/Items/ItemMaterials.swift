@@ -145,8 +145,10 @@ struct ItemMaterials {
         m.baseColorTexture = scene.add(ItemTextures.cableAlbedo())
         m.normalTexture = scene.add(ItemTextures.cableNormal())
         cable = scene.add(m)
-        m = Material(name: "items.rubber", baseColor: SIMD3(1, 1, 1), roughness: 0.85)
-        m.baseColorTexture = dust
+        // The overshoe soles (and their insoles): silicone with soil pressed into it.
+        m = Material(name: "items.rubber", baseColor: SIMD3(1, 1, 1), roughness: 0.9)
+        m.baseColorTexture = scene.add(ItemTextures.soleAlbedo())
+        m.normalTexture = scene.add(ItemTextures.soleNormal())
         rubber = scene.add(m)
         lens = scene.add(Material(name: "items.lens", baseColor: SIMD3(0.02, 0.022, 0.03), roughness: 0.04))
 
@@ -195,10 +197,12 @@ struct ItemMaterials {
             paint: R(base: SIMD3(repeating: 0.92), dust: d, clean: 0.75, film: true),
             panelBack: R(base: SIMD3(0.46, 0.45, 0.43) * 0.92, dust: d, film: true),
             cable: R(base: SIMD3(0.6, 0.59, 0.57) * 0.9, dust: d),
-            rubber: R(base: SIMD3(repeating: 0.92), dust: d),
-            // The metal cloth held less dust than the Beta cloth (it was kicked clean walking), and
-            // what it held lies in the weave: a lighter film, so the sheen survives.
-            chromel: R(base: SIMD3(repeating: ItemTextures.chromelMean), dust: d, strength: 0.45),
+            // The overshoe soles: their soil is already in their vertex colour (caked on the bottom and
+            // rim, packed in the tread); at full strength the film greyed the blue out entirely.
+            rubber: R(base: SIMD3(repeating: 0.92), dust: d, strength: 0.35),
+            // The metal cloth walked in the soil: dust ground into the weave (in the vertex colour) and a
+            // film over it, lying as soil on its upward faces, so the shoe belongs to the ground.
+            chromel: R(base: SIMD3(repeating: ItemTextures.chromelMean), dust: d, strength: 0.8, film: true, refine: false),
             black: R(base: SIMD3(0.1, 0.097, 0.094), dust: d, clean: 0.35, strength: 0.8),
             aluminium: R(base: SIMD3(repeating: 0.8 * 0.92), dust: dullMetal, clean: 0.7, strength: 0.85, film: true, refine: false),
             brightMetal: R(base: SIMD3(0.88, 0.88, 0.89), dust: dullMetal, strength: 0.4),
@@ -291,12 +295,13 @@ enum ItemTextures {
 
     // MARK: Chromel-R
 
-    /// One chromel texture repeat covers `chromelUVScale` m of cloth: 14 basket-weave cells of
-    /// two yarns over two under, so a yarn is ~3.6 mm wide (a flat bundle of fine wires; a finer
-    /// weave fell under a pixel in the gallery's close-up and shimmered into moiré, and at 2 mm
-    /// it filtered away to flat white once its gloss and relief were tamed).
+    /// One chromel texture repeat covers `chromelUVScale` m of cloth: 48 basket-weave cells of
+    /// two yarns over two under, so a yarn is ~1 mm wide (a flat bundle of fine wires). The weave
+    /// is in the relief and the gloss more than the albedo: at a metre it is a fine texture that
+    /// catches the low sun on every fold, not a printed pattern (the 3.6 mm yarns of before read as
+    /// a coarse basket weave over a toy shoe).
     static let chromelUVScale: Float = 0.1
-    static let chromelCells: Float = 14
+    static let chromelCells: Float = 48
 
     /// Height of the basket weave in [0, 1] at chromel uv (one repeat per unit).
     static func chromelWeave(_ u: Float, _ v: Float) -> Float {
@@ -318,34 +323,61 @@ enum ItemTextures {
     static func chromelAlbedo() -> TextureAsset {
         TextureGen.color(name: "items.chromel.albedo", width: 1024) { u, v in
             let w = chromelWeave(u, v)
-            // Bright wire on the crowns, darker in the interstices where dust sits; a slow sheen
-            // variation between the yarn bundles.
-            let bundle = Noise.tileable(u * 14, v * 14, period: 14, seed: 521)
-            // Silvery grey, not white: the wire is stainless, the gaps hold dark dust. A low contrast
-            // between crowns and gaps: metal reflects the scene, and a stronger weave in the albedo
-            // came out as a printed basket pattern over the shoe at a metre or two.
-            let k: Float = 0.49 + 0.13 * w + 0.05 * (bundle - 0.5)
+            // Silvery grey wire on the crowns, darker in the interstices where dust sits (a low
+            // contrast: a strong weave in the albedo prints a basket pattern); the yarn bundles vary a
+            // little; slow tarnish and grime over a few centimetres.
+            let bundle = Noise.tileable(u * 48, v * 48, period: 48, seed: 521)
+            let tarnish = Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 3, seed: 522)
+            let k: Float = 0.52 + 0.07 * w + 0.05 * (bundle - 0.5) + 0.1 * (tarnish - 0.5)
             return SIMD4(SIMD3(k, k, k * 0.985), 1)
         }
     }
 
     static func chromelORM() -> TextureAsset {
-        TextureGen.orm(name: "items.chromel.orm", width: 512) { u, v in
+        TextureGen.orm(name: "items.chromel.orm", width: 1024) { u, v in
             let w = chromelWeave(u, v)
-            // Satin on the crowns of the wires, rough in the dusty gaps; metal throughout but where dust fills the gaps.
-            // Dust-dulled, and nearly even across the yarns: a few texels a yarn at the gallery's
-            // distance, a glossier crown (0.34, then 0.52) beat against the folds' tilt and drew
-            // wavy streaks of mirrored sky that read as moiré. The weave shows in the albedo.
-            // Metal all over, nearly evenly: a weave of metal crowns and dielectric gaps (0.6 to 0.96) drew
-            // a printed basket pattern over the shoe in the stage's shadow.
-            return SIMD3(1, 0.68 - 0.05 * w, 0.86 + 0.1 * w)
+            // Satin metal on the wires' crowns; between them, and in patches, the soil ground into the
+            // weave, which is matte and not metal: so the cloth reads as dusty metal fabric, a grey
+            // that keeps its tone facing the black sky, with a sheen off the crowns towards the sun
+            // (all metal, it mirrored the black sky and went dark as plastic).
+            let tarnish = Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 3, seed: 522)
+            let metal = min(1, max(0, 0.3 + 0.45 * w - 0.5 * (tarnish - 0.5)))
+            return SIMD3(1 - 0.25 * (1 - w), 0.6 - 0.12 * w + 0.16 * (tarnish - 0.5), metal)
         }
     }
 
     static func chromelNormal() -> TextureAsset {
         TextureGen.normalMap(name: "items.chromel.normal", width: 1024, texelSize: chromelUVScale / 1024, strength: 1) { u, v in
-            // Shallow, for the same reason: steeper yarn slopes made the same streaks.
-            chromelWeave(u, v) * 0.00008
+            // The yarns' relief (~0.06 mm over a 1 mm yarn), and the faint lumpiness of the cloth.
+            let lumps = Noise.tileableFBM(u * 12, v * 12, period: 12, octaves: 3, seed: 523)
+            return chromelWeave(u, v) * 0.00006 + lumps * 0.0002
+        }
+    }
+
+    // MARK: Overshoe soles
+
+    /// The overshoe soles' silicone with the soil walked into it: one repeat per `soleUVScale` m.
+    static let soleUVScale: Float = 0.08
+
+    /// Grains of soil pressed into the rubber (a fraction of a millimetre to a millimetre), darker
+    /// and lighter, a few grit specks, and smears over a centimetre or two. Mean ≈ 0.92.
+    static func soleAlbedo() -> TextureAsset {
+        TextureGen.color(name: "items.sole.albedo", width: 512) { u, v in
+            let smear = Noise.tileableFBM(u * 5, v * 5, period: 5, octaves: 4, seed: 531)
+            let grain = Noise.tileable(u * 150, v * 150, period: 150, seed: 532)
+            let grit = Noise.tileable(u * 55, v * 55, period: 55, seed: 533)
+            var k: Float = 0.92 + 0.34 * (smear - 0.5)
+            if grain > 0.7 { k *= 0.72 } else if grain < 0.28 { k *= 1.2 }
+            if grit > 0.8 { k *= 0.78 }
+            return SIMD4(SIMD3(repeating: k), 1)
+        }
+    }
+
+    static func soleNormal() -> TextureAsset {
+        TextureGen.normalMap(name: "items.sole.normal", width: 512, texelSize: soleUVScale / 512, strength: 1) { u, v in
+            let grain = Noise.tileable(u * 150, v * 150, period: 150, seed: 532)
+            let lumps = Noise.tileableFBM(u * 10, v * 10, period: 10, octaves: 3, seed: 534)
+            return grain * 0.00007 + lumps * 0.00025
         }
     }
 
@@ -503,11 +535,12 @@ enum ItemTextures {
     /// The flag's colours after 57 years of unfiltered sunlight (linear): the nylon bleached to a
     /// cream white, the red and blue dyes faded but not to pastel: the stripes are still a dull brick
     /// red and the canton a greyed navy, so the design reads at any distance the gallery looks from
-    /// (stripes ~3.3× darker than the white, the canton ~4×). Paler, under the low sun's highlights,
-    /// they came out pink and lavender.
-    static let flagWhite = SIMD3<Float>(0.60, 0.585, 0.545)
-    static let flagRed = SIMD3<Float>(0.42, 0.125, 0.105)
-    static let flagBlue = SIMD3<Float>(0.12, 0.15, 0.31)
+    /// (stripes ~2.8× darker than the white, the canton ~3.3×). Paler, under the low sun's highlights,
+    /// they came out pink and lavender; as strong as the new cloth's, the close-up read as a clean
+    /// printed sheet: the dyes have greyed as they faded.
+    static let flagWhite = SIMD3<Float>(0.56, 0.548, 0.515)
+    static let flagRed = SIMD3<Float>(0.36, 0.155, 0.135)
+    static let flagBlue = SIMD3<Float>(0.155, 0.17, 0.27)
 
     /// The flag's design at a point of the cloth (metres from the hoist-top corner; x along the
     /// fly, y down the hoist): 13 stripes, red at top and bottom, and the canton over seven of them,
