@@ -39,10 +39,12 @@ enum ItemCameras {
         cams["flag"] = look(from: flagMid + SIMD2(0.6, 2.9), height: 1.6, at: flagMid, focal: 30)
         // The cloth close up: the faded canton and stripes, the weave, the folded fly corner. Half a stop under
         // the sunlit f/8 (the cloth is three times the soil's albedo; at f/8 its white stripes ran into the
-        // tone curve's shoulder and took the faded red with them to pink).
+        // tone curve's shoulder and took the faded red with them to pink), as f/11 at 1/180 s for the depth
+        // of field (at f/9.5 the soil in front of the cloth was a blur).
         let flagTop = L.flagBase + L.bearingVector(L.flagFallBearing) * (L.flagStaffLength + 0.02)
         let flyCorner = flagTop + L.bearingVector(L.flagCrossbarBearing) * 1.0 - L.bearingVector(L.flagFallBearing) * 0.7
-        cams["flag.close"] = look(from: flyCorner + SIMD2(0.35, 1.0), height: 0.75, at: flyCorner, focal: 35, aperture: 9.5)
+        cams["flag.close"] = look(from: flyCorner + SIMD2(0.35, 1.0), height: 0.75, at: flyCorner, focal: 35, aperture: 11,
+                                 shutter: 1.0 / 180)
         // From behind the TV camera along the cable to the lander.
         cams["tv-cable"] = look(from: L.tv + L.bearingVector(L.tvBearing + 180) * 0.9 + SIMD2(0.12, 0), height: 1.62,
                                 at: SIMD2(0, 0), targetHeight: 0.6, focal: 28)
@@ -66,11 +68,14 @@ enum ItemCameras {
         // right. (From the south, looking north into the stage's shadow, the top half of the frame was
         // black.)
         cams["jettison.sun"] = look(from: SIMD2(-6.0, 0.9), height: 1.4, at: SIMD2(-6.0, 3.3), targetHeight: 0.05, focal: 28)
-        // Two overshoes at the foot of the ladder, low and close. They lie deep in the stage's shadow, lit only
-        // by the sunlit ground beyond it, so the exposure is for that shadow: f/2.8 at 1/15 s, seven stops over
-        // the sunlit f/8 at 1/250 s (under 0.1 s, so the night set still re-exposes it). (From the south, looking
-        // out to the sunlit soil, the shoes were seen from their heels as two hoods.)
-        cams["overshoes"] = look(from: SIMD2(-6.95, -1.25), height: 0.6, at: SIMD2(-6.3, -0.37), targetHeight: 0.1, focal: 40, aperture: 2.8, shutter: 1.0 / 15)
+        // The second pair of overshoes, thrown out past the edge of the stage's shadow onto the sunlit soil,
+        // low and close from the north-north-west with the sun from the left: one on its side showing its
+        // dusty tread, one on its sole with its creased upper and a strap trailing, among the prints, the
+        // shadow's edge behind. f/11 at 1/60 s, a stop over the sunlit f/8 at 1/250 s for the dark soles.
+        // (The first pair, at the ladder deep in the shadow, wanted f/2.8 at 1/15 s: the depth of field
+        // took the soil in front of them to a blur, and lit only by the ground the soil had no relief.)
+        cams["overshoes"] = look(from: SIMD2(-9.55, 2.15), height: 0.55, at: SIMD2(-8.95, 3.35), targetHeight: 0.04, focal: 40,
+                                 aperture: 11, shutter: 1.0 / 60)
         // The cameras and tools by the MESA.
         cams["mesa-tools"] = look(from: SIMD2(-6.0, -4.9), height: 1.45, at: SIMD2(-3.7, -2.3), focal: 30)
         // The tongs and the gnomon close up from the east, looking down into the band of sun between the

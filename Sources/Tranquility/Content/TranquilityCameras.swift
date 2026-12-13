@@ -25,11 +25,13 @@ enum TranquilityCameras {
     static var all: [String: Camera] {
         var cams: [String: Camera] = [:]
         cams["hero"] = aimed(x: 9, z: 12, bearing: 323, pitch: -3)
-        // The Earth through a 400 mm lens (its 1.9° fill two thirds of the frame's height), exposed for
-        // its sunlit clouds with the brightest tops just short of white (f/8 at 1/320 s; at f/11 the
-        // last third of the day side sank into the black and the terminator read as a fade), aimed a
-        // little above its centre so the lit gibbous (the top) sits in the middle.
-        cams["earth"] = aimed(x: 6, z: -1, bearing: 272.96, pitch: 59.09 + 0.3, focal: 400, aperture: 8, shutter: 1.0 / 320,
+        // The Earth through a 300 mm lens (its 1.9° fill half the frame's height), exposed for its
+        // sunlit clouds with the brightest tops just short of white (f/8 at 1/320 s; at f/11 the last
+        // third of the day side sank into the black and the terminator read as a fade). Off centre,
+        // left of the middle with black sky round it, so the lit part reads as a phase, a gibbous
+        // shape on the sky, rather than a disc cut off along the bottom (at 400 mm and centred the
+        // terminator ran nearly straight across the middle of the frame).
+        cams["earth"] = aimed(x: 6, z: -1, bearing: 272.96 + 1.2, pitch: 59.09 - 0.12, focal: 300, aperture: 8, shutter: 1.0 / 320,
                               focus: 1000)
         // The Earth above the descent stage (after AS11-40-5924, which has the ascent stage under it; that
         // left in 1969). The Earth stands 59° up, so only a very wide lens holds it, the stage and the
@@ -76,7 +78,7 @@ enum TranquilityCameras {
     /// earthlight: f/2, 1/2 s, ISO 400 (EV100 1), about 13 stops more than on the sunlit surface.
     static func all(for time: SiteTime) -> [String: Camera] {
         guard time == .night else { return all }
-        return all.mapValues { camera in
+        var night = all.mapValues { camera in
             guard camera.shutter < 0.1 else { return camera }   // already a night camera
             var c = camera
             c.aperture = 2
@@ -84,6 +86,17 @@ enum TranquilityCameras {
             c.iso = 400
             return c
         }
+        // The experiments at night: from the west of the LRRR across it to the south-east work light,
+        // whose pool spreads from the tripod towards the stage, with its falloff into the earthlit soil
+        // round it. A stop and a half under the earthlight exposure, so the plain soil sits low and the
+        // pool reads as light (the daylight view from the south saw only the panel's back, and the
+        // soil, exposed for earthlight alone, came out an even grey).
+        var easep = looking(x: -7.5, z: 27.5, height: 1.5, at: SIMD2(1.2, 15.5), targetHeight: 0.6, focal: 30)
+        easep.aperture = 2
+        easep.shutter = 1.0 / 6
+        easep.iso = 400
+        night["easep"] = easep
+        return night
     }
 
     /// A camera at (x, z) looking at a point `targetHeight` above the ground at `target`.
@@ -155,6 +168,6 @@ enum TranquilityCameras {
     static let shadowSide: Set<String> = ["lander.ladder", "lander.pad.ladder", "jettison", "lrrr"]
 
     /// Cameras with nothing sunlit in the frame (white balance for light reflected by the soil).
-    static let inShadowLight: Set<String> = ["overshoes"]
+    static let inShadowLight: Set<String> = []
     static let shadowLightBalance: Float = 4900
 }
