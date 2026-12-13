@@ -57,17 +57,22 @@ enum LanderEquipment {
                   tint: SIMD3(repeating: 0.5))
         kit.rod(f.point(u0 + 0.05, y0 + 0.1, out: -d + 0.08), f.point(u1 - 0.05, y1 - 0.15, out: -d + 0.08), radius: 0.02, kit.m.aluminium)
         kit.rod(f.point(u0 + 0.05, y1 - 0.1, out: -0.05), f.point(u1 - 0.05, y1 - 0.1, out: -0.05), radius: 0.018, kit.m.darkMetal)
-        // Torn blanket shreds hanging at the top of the opening.
-        for _ in 0..<5 {
-            shred(&kit, at: f.point(kit.rng.range(u0 + 0.05, u1 - 0.05), y1 - 0.01, out: 0.01), facing: f.n, across: f.eu)
+        // A few short torn tags of blanket at the top of the opening, dark in the bay's shade. (Five
+        // long pale shreds against the black bay read in the ladder view as a row of glyphs.)
+        let resume = kit.rng
+        kit.rng = resume.fork("mesa.tags")
+        for _ in 0..<3 {
+            shred(&kit, at: f.point(kit.rng.range(u0 + 0.05, u1 - 0.05), y1 - 0.01, out: 0.01), facing: f.n, across: f.eu,
+                  length: 0.04...0.09, tint: SIMD3(repeating: 0.35))
         }
+        kit.rng = resume
 
         pallet(&kit, f)
     }
 
     /// A torn strip of foil hanging from `p`.
     static func shred(_ kit: inout LanderKit, at p: SIMD3<Float>, facing n: SIMD3<Float>, across: SIMD3<Float>,
-                      length: ClosedRange<Float> = 0.1...0.32) {
+                      length: ClosedRange<Float> = 0.1...0.32, tint: SIMD3<Float>? = nil) {
         let w = kit.rng.range(0.04, 0.12), l = kit.rng.range(length.lowerBound, length.upperBound)
         let swing = kit.rng.range(-0.3, 0.3)
         let down = simd_normalize(SIMD3(0, -1, 0) + n * kit.rng.range(0.1, 0.5) + across * swing)
@@ -78,10 +83,11 @@ enum LanderEquipment {
         st.width = 0.015...0.05
         st.length = 0.04...0.12
         let a = across * (w / 2)
-        kit.skin(c, p - a, p + a, p - a * 0.6 + down * l, p + a * 0.8 + down * l * 0.9, inside: p - n, style: st, pinned: [.v0])
+        kit.skin(c, p - a, p + a, p - a * 0.6 + down * l, p + a * 0.8 + down * l * 0.9, inside: p - n, style: st, pinned: [.v0],
+                 tint: tint)
         // The back of the shred (foil is two-sided).
         kit.skin(c, p + a, p - a, p + a * 0.8 + down * l * 0.9 - n * 0.003, p - a * 0.6 + down * l - n * 0.003,
-                 inside: p + n, style: .taut, pinned: [.v0])
+                 inside: p + n, style: .taut, pinned: [.v0], tint: tint)
     }
 
     /// The MESA pallet, swung down and out: aluminium frame and compartments wrapped in quilted
@@ -124,8 +130,8 @@ enum LanderEquipment {
         // The blankets: quilted beta cloth over the two sides, the underside and the free end, each
         // a little slack, so it shows soft folds and the quilting's cushions catch the light.
         var bs = Blanket.Style.taut
-        bs.billow = 0.012
-        bs.lumps = 0.006
+        bs.billow = 0.02
+        bs.lumps = 0.009
         bs.lumpScale = 0.2
         bs.cell = 0.02
         bs.pin = 0.04
@@ -230,7 +236,19 @@ enum LanderEquipment {
                       axes: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)) {
         let sz = mesaSize
         let reach = sz.x / 2 + 0.1
-        kit.rod(P(-reach, 0, 0), P(reach, 0, 0), radius: 0.013, kit.m.darkMetal, sides: 16)
+        kit.rod(P(-reach, 0, 0), P(reach, 0, 0), radius: 0.018, kit.m.satin, sides: 20)
+        // The stage's hinge leaf: a bar along the bay's lower edge from the face out to the pin, the
+        // pallet's whole width, so the pallet hangs from the stage along a line, not from two lugs
+        // across a gap (in the ladder view's shade it read as a box hanging in the air).
+        do {
+            let uMid = (mesaOpening.u.lowerBound + mesaOpening.u.upperBound) / 2
+            let pin = P(0, 0, 0)
+            let pinOut = simd_dot(pin - f.point(uMid, 0, out: 0), f.n)
+            kit.box(centre: f.point(uMid, pin.y - 0.004, out: pinOut / 2), axes: (f.eu, SIMD3(0, 1, 0), f.n),
+                    size: SIMD3(2 * reach - 0.06, 0.05, pinOut + 0.01), kit.m.satin, chamfer: 0.004)
+            kit.box(centre: f.point(uMid, pin.y + 0.035, out: 0.008), axes: (f.eu, SIMD3(0, 1, 0), f.n),
+                    size: SIMD3(2 * reach - 0.02, 0.1, 0.016), kit.m.darkMetal, chamfer: 0.003)
+        }
         // Hinge leaf along the pallet's end and its knuckles.
         kit.box(centre: P(0, 0.03, 0.006), axes: axes, size: SIMD3(sz.x, 0.06, 0.012), kit.m.darkMetal, chamfer: 0.002)
         for s in [Float(-1), 1] {
