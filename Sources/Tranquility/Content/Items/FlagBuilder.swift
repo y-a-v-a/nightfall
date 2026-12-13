@@ -75,7 +75,8 @@ enum FlagBuilder {
         b.add(Shapes.cylinder(from: hingeC + SIMD3(0, 0.004, 0), to: bs + SIMD3(0, 0.002, 0), radius: 0.006, segments: 8), m.aluminium)
 
         // Cloth.
-        let c = cloth(top2: SIMD2(hingeC.x, hingeC.z), P: P, C: C, barHeight: barR * 2, terrain: terrain, rng: &rng)
+        let bar = Bar(start: bs, end: be, radius: barR, joint: 0.62, step: 0.0018)
+        let c = cloth(top2: SIMD2(hingeC.x, hingeC.z), P: P, C: C, bar: bar, terrain: terrain, rng: &rng)
         b.add(c.cloth, m.flagCloth)
         if !c.soil.indices.isEmpty { b.add(c.soil, m.dust) }
         return b
@@ -111,13 +112,24 @@ enum FlagBuilder {
             // The crest rises and falls along its length (a fold is never one even tube).
             env *= 0.62 + 0.38 * sin(phase + a * 23) * sin(phase * 1.7 + a * 9.5)
             let bb = b / width * (b > 0 ? 1 - lean : 1 + lean)
-            return amp * env * exp(-bb * bb)
+            return amp * env * Self.profile(bb)
+        }
+
+        /// The fold's cross-section at `x` widths from its crest, 1 there: thin nylon bent over
+        /// on itself, so a narrow crest (a few millimetres round) on flanks that flatten out into
+        /// broad, soft valleys. (A Gaussian, round on top and steep at the sides, drew every fold
+        /// as a low blob.)
+        static func profile(_ x: Float) -> Float {
+            let r: Float = 0.06
+            return exp(-1.7 * (sqrt(x * x + r * r) - r))
         }
     }
 
     /// The folds of the lying cloth (`Fold`), for cloth `W` × `H` m: the gathered hem's ripples, each
-    /// its own length, slant and height, some forking; three long drape folds slanting across the
-    /// cloth where it slid as it fell; and a scatter of small crumples of every direction. Seeded.
+    /// its own length, slant and height, some forking; long drape folds slanting across the cloth
+    /// where it slid as it fell, a few of them fallen over to one side; pinches, where a handful of
+    /// short creases run out from one point; and a scatter of small crumples of every direction. Every
+    /// fold is narrow and sharp-crested (`Fold.profile`): thin nylon, not a padded sheet. Seeded.
     static func folds(W: Float, H: Float, rng: inout ContentRNG) -> [Fold] {
         var out: [Fold] = []
         func unit(_ a: Float) -> SIMD2<Float> { SIMD2(cos(a), sin(a)) }
@@ -127,8 +139,8 @@ enum FlagBuilder {
         while s < W - 0.06 {
             let a = .pi / 2 + rng.range(-0.5, 0.5)
             let f = Fold(centre: SIMD2(s, rng.range(0.0, 0.03)), dir: unit(a), half: rng.range(0.2, 0.45),
-                         width: rng.range(0.018, 0.038), amp: rng.range(0.009, 0.018), bend: rng.range(-0.8, 0.8),
-                         lean: rng.range(-0.5, 0.5), fromStart: true, phase: rng.range(0, 6.28))
+                         width: rng.range(0.011, 0.02), amp: rng.range(0.01, 0.018), bend: rng.range(-0.8, 0.8),
+                         lean: rng.range(-0.55, 0.55), fromStart: true, phase: rng.range(0, 6.28))
             out.append(f)
             // Some fork: a second, shorter ridge splitting off a few centimetres down.
             if rng.chance(0.35) {
@@ -141,20 +153,36 @@ enum FlagBuilder {
                 g.phase = rng.range(0, 6.28)
                 out.append(g)
             }
-            s += rng.range(0.09, 0.27)
+            s += rng.range(0.07, 0.2)
         }
-        // Long drape folds: broad, low, slanting across the stripes, gently bowed.
-        for k in 0..<3 {
-            let a = (rng.chance(0.5) ? 1 : -1) * rng.range(0.35, 1.0) + (k == 1 ? .pi / 2 : 0)
-            out.append(Fold(centre: SIMD2(rng.range(0.3, W - 0.3), rng.range(0.25, H - 0.2)), dir: unit(a),
-                            half: rng.range(0.35, 0.6), width: rng.range(0.03, 0.05), amp: rng.range(0.009, 0.015),
-                            bend: rng.range(-0.5, 0.5), lean: rng.range(-0.4, 0.4), fromStart: false, phase: rng.range(0, 6.28)))
+        // Long drape folds: narrow ridges slanting across the stripes, gently bowed; the last two have
+        // fallen over to one side (one flank long and low, the other a steep step).
+        for k in 0..<6 {
+            let a = (rng.chance(0.5) ? 1 : -1) * rng.range(0.35, 1.0) + (k % 2 == 1 ? .pi / 2 : 0)
+            let over = k >= 4
+            out.append(Fold(centre: SIMD2(rng.range(0.25, W - 0.25), rng.range(0.22, H - 0.18)), dir: unit(a),
+                            half: rng.range(0.3, 0.55), width: rng.range(0.013, 0.022) * (over ? 1.4 : 1),
+                            amp: rng.range(0.009, 0.015), bend: rng.range(-0.5, 0.5),
+                            lean: over ? (rng.chance(0.5) ? 1 : -1) * rng.range(0.7, 0.82) : rng.range(-0.4, 0.4),
+                            fromStart: false, phase: rng.range(0, 6.28)))
+        }
+        // Pinches: three to five short creases running out from one point, where the cloth was caught.
+        for _ in 0..<3 {
+            let c = SIMD2(rng.range(0.2, W - 0.2), rng.range(0.15, H - 0.12))
+            let a0 = rng.range(0, 2 * .pi)
+            let n = 3 + rng.int(3)
+            for k in 0..<n {
+                let a = a0 + Float(k) * 2 * .pi / Float(n) + rng.range(-0.35, 0.35)
+                out.append(Fold(centre: c, dir: unit(a), half: rng.range(0.03, 0.06), width: rng.range(0.004, 0.007),
+                                amp: rng.range(0.003, 0.006), bend: rng.range(-3, 3), lean: rng.range(-0.5, 0.5),
+                                fromStart: true, phase: rng.range(0, 6.28)))
+            }
         }
         // Crumples: short sharp creases where the cloth caught as it settled, mostly ridges.
         for _ in 0..<46 {
             out.append(Fold(centre: SIMD2(rng.range(0.03, W - 0.03), rng.range(0.06, H - 0.03)), dir: unit(rng.range(0, .pi)),
-                            half: rng.range(0.025, 0.11), width: rng.range(0.004, 0.009),
-                            amp: rng.range(0.0015, 0.0045) * (rng.chance(0.8) ? 1 : -0.6), bend: rng.range(-4, 4),
+                            half: rng.range(0.025, 0.11), width: rng.range(0.004, 0.008),
+                            amp: rng.range(0.002, 0.005) * (rng.chance(0.8) ? 1 : -0.6), bend: rng.range(-4, 4),
                             lean: rng.range(-0.6, 0.6), fromStart: false, phase: rng.range(0, 6.28)))
         }
         return out
@@ -164,10 +192,11 @@ enum FlagBuilder {
     /// bottom, 0.91 m), mapped onto the ground between the crossbar (along C) and the upper
     /// staff (back along −P), with irregular folds of every scale (`folds`), slow drapes, and the
     /// bottom fly corner folded back over itself, lying on the cloth under it.
-    static func cloth(top2: SIMD2<Float>, P: SIMD2<Float>, C: SIMD2<Float>, barHeight: Float, terrain: LunarTerrain,
+    static func cloth(top2: SIMD2<Float>, P: SIMD2<Float>, C: SIMD2<Float>, bar: Bar, terrain: LunarTerrain,
                       rng: inout ContentRNG) -> Cloth {
         let W: Float = 1.52, H: Float = 0.91
-        let ns = 160, nt = 96
+        // ~6 mm cells: the narrow folds' crests (`Fold.profile`) need three or four cells across.
+        let ns = clothColumns, nt = clothRows
         let seed = UInt32(truncatingIfNeeded: rng.next())
         // Fold line for the fly-bottom corner, in cloth coordinates: at 45° to the hem, so the stripes
         // on the turned-back flap (its back, the design mirrored) run square across those under it,
@@ -202,18 +231,22 @@ enum FlagBuilder {
             for f in allFolds { r += f.height(p) }
             // Slow drapes over the uneven soil and a little unevenness everywhere.
             r += 0.003 * max(0, Noise.perlin(s * 4, t * 4, seed: seed &+ 3) + 0.2)
-            // The cloth lies on the soil: a pressed-in crease cannot go below it (a soft floor).
-            r = 0.5 * (r + sqrt(r * r + 0.0015 * 0.0015))
-            // The top hem wraps the bar: rises to its top over the first few centimetres.
-            return max(r, barHeight * max(0, 1 - t / 0.05))
+            // The cloth lies on the soil: a pressed-in crease cannot go below it (a soft floor). (The top
+            // hem's sleeve round the bar is shaped in world space, `wrapBar`.)
+            return 0.5 * (r + sqrt(r * r + 0.0015 * 0.0015))
         }
 
         var g = MeshGeometry()
         // Vertices of the folded-back flap: their triangles are mirror images, wound the other way.
         var flap: [Bool] = []
-        // Per vertex, for the colours once the cloth lies on the ground: the design's colour, the dust,
-        // the soil drifted over the hems, the signed distance from the crease.
-        var designs: [SIMD3<Float>] = [], dusts: [Float] = [], drifts: [Float] = [], sides: [Float] = []
+        // Per vertex, for the colours once the cloth lies on the ground: the design's colour, the soil
+        // drifted over the hems, the signed distance from the crease, the distance from the nearest free
+        // edge (fly or bottom hem), the relief of the folds (for the dust in their valleys), how far a
+        // flap vertex stands above the cloth it lies on, and the dust film's patches.
+        var designs: [SIMD3<Float>] = [], drifts: [Float] = [], sides: [Float] = [], edges: [Float] = []
+        var reliefs: [Float] = [], flapLift: [Float] = [], patches: [Float] = []
+        // The top hem starts on the far side of the bar: the sleeve goes over it (`wrapBar`).
+        let sleeve = bar.radius + 0.003
         for j in 0...nt {
             for i in 0...ns {
                 var s = Float(i) / Float(ns) * W
@@ -229,21 +262,44 @@ enum FlagBuilder {
                     s = q.x; t = q.y
                     side = 0
                 }
+                // Where the cloth's own hems are, before the flap is turned back.
+                let flyD = W - s, bottomD = H - t
+                let edge = min(flyD, bottomD)
+                // Position along the free edges (fly hem from the top, then the bottom hem from the
+                // fly corner back to the hoist), for the drift and the curl to vary along them.
+                let alongEdge = flyD < bottomD ? t : H + (W - s)
                 // The cloth under the crease rises into the turn of the fold, so the folded edge is a
-                // rounded lip with its own highlight and shadow, not a printed line.
-                let turn: Float = 0.0042 * exp(-pow(side / 0.014, 2))
+                // soft rounded lip with its own highlight and shadow, not a printed line or a bevel; it
+                // swells and sinks a little along its length.
+                let lip = 1 + 0.35 * Noise.perlin(alongEdge * 7 + 2, 0.5, seed: seed &+ 24)
+                let turn: Float = 0.0036 * lip * exp(-pow(side / 0.02, 2))
                 lifted = turn
                 flap.append(side > 0)
                 // The texture follows the cloth point, the snapped one on the crease included (with
                 // the grid's uv there the stripes jogged a cell sideways all along the fold).
                 let uv = SIMD2(s / W, t / H)
+                // The hems: the edge turned under and stitched, a double thickness (a fraction of a
+                // millimetre proud) over the last 1.5 cm of the fly and 1 cm of the bottom.
+                let hem = Hem.lift * max(1 - ItemWeather.smooth(Hem.fly - 0.002, Hem.fly, flyD),
+                                         1 - ItemWeather.smooth(Hem.bottom - 0.002, Hem.bottom, bottomD))
+                // Soil drifted over the hems: along a stretch of the edge here and there (a low noise along
+                // it), a band up to `Dust.driftWidth` wide; elsewhere the hem lies clean on the soil.
+                let reach = Dust.driftWidth * ItemWeather.smooth(0.05, 0.45, Noise.perlin(alongEdge * 2.6 + 7, 1.5, seed: seed &+ 31)
+                                                                   + 0.3 * Noise.perlin(alongEdge * 6.5, 3.5, seed: seed &+ 32))
+                let drift = side > 0 || reach < 0.004 ? 0 : 1 - ItemWeather.smooth(0.2 * reach, 1.2 * reach, edge)
+                // Where no soil holds it the free edge has curled up off the ground in places, a few
+                // millimetres, so it stands clear and casts a thin shadow (lying flat everywhere the cloth
+                // read as a decal printed on the soil).
+                let curlN = Noise.perlin(alongEdge * 3.1 + 1.3, 4.5, seed: seed &+ 33)
+                let curl = side > 0 ? 0 : Hem.curl * ItemWeather.smooth(0.1, 0.55, curlN) * (1 - ItemWeather.smooth(0.002, 0.02, reach))
+                    * pow(1 - ItemWeather.smooth(0.0, Hem.curlWidth, edge), 2)
                 var own: Float = 0
                 if side > 0 {
                     // The flap's own creases, and its free edges (the fly and bottom hems) curling up a
                     // little, as a hem does.
                     for f in flapFolds { own += f.height(SIMD2(s, t)) }
                     let free = min(W - s, H - t)
-                    own += 0.003 * (1 - ItemWeather.smooth(0, 0.035, free)) * (0.5 + 0.5 * Noise.perlin(s * 20, t * 20, seed: seed &+ 22))
+                    own += 0.0035 * (1 - ItemWeather.smooth(0, 0.035, free)) * (0.5 + 0.5 * Noise.perlin(s * 20, t * 20, seed: seed &+ 22))
                     let q = SIMD2(s, t) - fn * cornerSide * (2 * side)
                     s = q.x; t = q.y
                     // It lies on the cloth it covers, a double thickness above it, following its folds.
@@ -252,12 +308,14 @@ enum FlagBuilder {
                 let tn = t / H
                 // Gathering: the hem is held 1.18/1.52 of the cloth's width; lower down it spreads.
                 let k = 0.776 + (0.95 - 0.776) * pow(tn, 0.7)
+                // The slow drapes wander the cloth over the ground, less so at the top hem, which is on the bar.
+                let held = ItemWeather.smooth(0.0, 0.12, t)
                 var along = s * k
-                var down = t * 0.985 + 0.008 * Noise.perlin(s * 3, t * 3, seed: seed)
-                // Slow drapes over the uneven soil.
+                var down = t * 0.985 - sleeve + held * 0.008 * Noise.perlin(s * 3, t * 3, seed: seed)
                 along += 0.03 * Noise.perlin(s * 1.3 + 3, t * 1.3, seed: seed &+ 1)
-                down += 0.02 * Noise.perlin(s * 1.1, t * 1.1 + 5, seed: seed &+ 2)
-                var h = relief(s, t)
+                down += held * 0.02 * Noise.perlin(s * 1.1, t * 1.1 + 5, seed: seed &+ 2)
+                let r0 = relief(s, t)
+                var h = r0 + hem + curl
                 // The hoist edge sits just clear of the staff.
                 let hoistGap: Float = 0.016
                 let p2 = top2 + C * (along + hoistGap) - P * down
@@ -266,34 +324,23 @@ enum FlagBuilder {
                 // cloth lies a few millimetres lower (never under the ground: where the soil covers the
                 // hems it is drawn as soil, below); the crests, the flap and the cloth it covers stay clear.
                 let low = 1 - ItemWeather.smooth(0.002, 0.009, h)
-                let edge = min(W - s, H - t, s + 0.03) // the hoist is under the staff
-                let patchy = ItemWeather.smooth(-0.35, 0.45, Noise.perlin(s * 9 + 4, t * 9 - 1, seed: seed &+ 12)
-                                       + 0.5 * Noise.perlin(s * 31, t * 31 + 3, seed: seed &+ 13))
                 let mirror = SIMD2(s, t) - fn * cornerSide * (2 * side)
                 let covered = side <= 0 && mirror.x <= W && mirror.y <= H
                 let clearOfFlap = side >= 0 || covered ? 0 : ItemWeather.smooth(0.03, 0.08, abs(side))
                 let lumpy = max(0, Noise.perlin(s * 5 + 2, t * 5, seed: seed &+ 11) + 0.3)
                 h -= Settle.sunk * low * Settle.valley * clearOfFlap * (0.4 + 0.6 * lumpy)
-                // Dust, in the albedo: fine soil settled in the fold valleys and along the edges the
-                // cloth lies on, and drifted onto the folded-back flap's crease; uneven, in patches.
-                var dust = Dust.valley * low * 0.8
-                dust = max(dust, Dust.edge * (1 - ItemWeather.smooth(0.0, Dust.edgeWidth, edge)))
-                if side == 0 { dust = max(dust, Dust.edge * 0.6) }
-                // The turned-back flap shows the cloth's back, its print paler and greyer, and has
-                // held more dust on its raised edges.
-                if side > 0 { dust = max(dust, Dust.flap * (0.5 + 0.5 * ItemWeather.smooth(0.08, 0.25, side))) }
-                dust = min(1, dust * (0.4 + 0.8 * patchy) + Dust.film * patchy)
                 let d = ItemTextures.flagDesign(x: uv.x * W, y: uv.y * H, texel: 0.01)
                 designs.append(simd_mix(simd_mix(ItemTextures.flagWhite, ItemTextures.flagRed, SIMD3(repeating: d.red)),
                                         ItemTextures.flagBlue, SIMD3(repeating: d.blue)))
-                dusts.append(dust)
-                // Along the hems the soil has drifted over the cloth, in a band whose width wanders from a
-                // centimetre to several (none on the flap, which lies on the cloth).
-                let reach = Dust.driftWidth * (0.25 + 0.8 * lumpy) * (0.5 + 0.7 * patchy)
-                // The cloth greys to the soil's tone over the band, and the soil closes over it near its
-                // edge (`soilFace`), so there is no line where pale cloth meets the ground.
-                drifts.append(side > 0 ? 0 : 1 - ItemWeather.smooth(0.1 * reach, 1.4 * reach, edge))
+                // The dust film's patches: broad and soft-edged (no fine noise in them, which drew the dust
+                // as ragged smears).
+                patches.append(ItemWeather.smooth(-0.35, 0.5, Noise.perlin(s * 4.5 + 4, t * 4.5 - 1, seed: seed &+ 12)
+                                                    + 0.4 * Noise.perlin(s * 10, t * 10 + 3, seed: seed &+ 13)))
+                drifts.append(drift)
                 sides.append(side)
+                edges.append(side > 0 ? 1 : edge)
+                reliefs.append(side > 0 ? 0.01 : r0)
+                flapLift.append(side > 0 ? lifted : 0)
                 g.vertices.append(Vertex(position: SIMD3(p2.x, h, p2.y), normal: SIMD3(0, 1, 0), uv0: uv))
             }
         }
@@ -310,6 +357,28 @@ enum FlagBuilder {
                 } else {
                     g.indices += [a, c, d, a, d, bb]
                 }
+            }
+        }
+        // Dust, in the albedo: fine soil settled in the valleys beside the folds (the cloth low, a crest
+        // within a couple of centimetres), along the free edges the cloth lies on, a thin film in broad
+        // patches, and on the folded-back flap's crease and raised edges.
+        var dusts = [Float](repeating: 0, count: g.vertices.count)
+        for j in 0...nt {
+            for i in 0...ns {
+                let k = j * (ns + 1) + i
+                var crest = reliefs[k]
+                for dj in -3...3 where j + dj >= 0 && j + dj <= nt {
+                    for di in -3...3 where i + di >= 0 && i + di <= ns {
+                        crest = max(crest, reliefs[(j + dj) * (ns + 1) + i + di])
+                    }
+                }
+                let valley = ItemWeather.smooth(0.002, 0.009, crest - reliefs[k]) * (1 - ItemWeather.smooth(0.002, 0.01, reliefs[k]))
+                let patchy = patches[k]
+                var dust = Dust.valley * valley * (0.55 + 0.45 * patchy)
+                dust = max(dust, Dust.edge * (1 - ItemWeather.smooth(0.0, Dust.edgeWidth, edges[k])) * (0.6 + 0.4 * patchy))
+                if sides[k] == 0 { dust = max(dust, Dust.edge * 0.5) }
+                if sides[k] > 0 { dust = max(dust, Dust.flap * (0.5 + 0.5 * ItemWeather.smooth(0.08, 0.25, sides[k]))) }
+                dusts[k] = min(1, dust + Dust.film * patchy)
             }
         }
         // Drape on the terrain (heights above are relative to the soil). The ground mesh is drawn
@@ -329,6 +398,39 @@ enum FlagBuilder {
             let y = p.y + support[i] + 0.004
             g.vertices[i].position.y = y + (ground[i] + 0.0008 - y) * ItemWeather.smooth(0.55, 0.92, drifts[i])
         }
+        wrapBar(&g, bar, clothSide: -P)
+        // The cloth's thickness at its edges: round every edge of the grid a thin turned-down skirt (to
+        // the ground, or for the flap to the cloth under it), so a hem is a stitched double edge with a
+        // rounded highlight, standing on the soil, and not a sheet's knife edge.
+        let boundary = clothBoundary(columns: ns + 1, rows: nt + 1)
+        let skirtFrom = g.vertices.count
+        var skirtOf: [Int] = []
+        for (a, inner) in boundary {
+            var v = g.vertices[a]
+            let out2 = simd_normalize(SIMD2(v.position.x - g.vertices[inner].position.x, v.position.z - g.vertices[inner].position.z)
+                                      + SIMD2(1e-7, 0))
+            // Down to the ground where the edge lies on it; where it has curled up, only the cloth's own
+            // doubled thickness, with the shadowed gap under it (a wall to the ground drew a pink band).
+            let gap = v.position.y - ground[a]
+            let lift = ItemWeather.smooth(0.004, 0.009, gap)
+            let bottom = flap[a] ? v.position.y - max(0.0016, flapLift[a] - 0.0006)
+                : v.position.y - ((gap + 0.0015) * (1 - lift) + Hem.thickness * lift)
+            v.position = SIMD3(v.position.x + out2.x * Hem.round, bottom, v.position.z + out2.y * Hem.round)
+            g.vertices.append(v)
+            skirtOf.append(a)
+            ground.append(ground[a]); drifts.append(drifts[a]); sides.append(sides[a]); dusts.append(min(1, dusts[a] + 0.3))
+            designs.append(designs[a])
+        }
+        for k in boundary.indices {
+            let k1 = (k + 1) % boundary.count
+            // Under the soil drifted over a hem there is no edge to see.
+            guard drifts[boundary[k].0] < 0.3 || drifts[boundary[k1].0] < 0.3 else { continue }
+            let a = UInt32(boundary[k].0), b = UInt32(boundary[k1].0)
+            let a2 = UInt32(skirtFrom + k), b2 = UInt32(skirtFrom + k1)
+            let pa = g.vertices[Int(a)].position, pb = g.vertices[Int(b)].position, pa2 = g.vertices[Int(a2)].position
+            let out = pa2 - pa + SIMD3(0, (pa.y - pa2.y), 0)    // the plan direction outwards
+            if simd_dot(simd_cross(pb - pa, pa2 - pa), out) >= 0 { g.indices += [a, b, a2, b, b2, a2] } else { g.indices += [a, a2, b, b, a2, b2] }
+        }
         IG.recomputeNormals(&g, weld: 1e-6)
         // Unfolded parts face up; make the winding agree with the normals per triangle.
         for t in stride(from: 0, to: g.indices.count - 2, by: 3) {
@@ -338,19 +440,14 @@ enum FlagBuilder {
             if simd_dot(fnrm, vn) < 0 { g.indices.swapAt(t + 1, t + 2) }
         }
         // Colours, now the cloth lies where it lies. Vertex colour multiplies the cloth's texture, channel
-        // by channel: it takes the design's colour at a point most of the way to the soil's grey (a red
+        // by channel: it takes the design's colour at a point most of the way to the dust's grey (a red
         // stripe greys, it does not just darken), so the dust reads as soil on white, red and blue, not
-        // as a shadow. Where the cloth goes down into the soil (its clearance above the drawn ground
-        // under a few millimetres) the soil lies over it and the colour reaches the soil's own tone
-        // before the ground closes over the cloth. (Before, the cloth kept its pale colour right up to
-        // the line where the soil closed over it, and each patch of ground inside the cloth, the same
-        // grey as the soil round it, read as a black hole in a white sheet.)
+        // as a shadow; the fine dust is a light grey, lighter than the soil (`Dust.albedo`). Where the
+        // cloth goes down under the soil drifted over a hem the colour reaches the soil's own tone before
+        // the ground closes over the cloth, so there is no line where pale cloth meets the soil.
         var soilCover = [Float](repeating: 0, count: g.vertices.count)
         for i in g.vertices.indices {
-            let p = g.vertices[i].position
-            let lumps = Noise.perlin(p.x * 40, p.z * 40, seed: seed &+ 23)
-            let under = 1 - ItemWeather.smooth(0.0, Dust.soilClearance * (1 + 0.6 * lumps), p.y - ground[i])
-            let drift = sides[i] > 0 ? drifts[i] * 0.5 : max(drifts[i], under)
+            let drift = sides[i] > 0 ? drifts[i] * 0.5 : drifts[i]
             soilCover[i] = drift
             // The colour is the soil's well before the cloth goes down to the ground (by half the band),
             // so wherever the ground closes over it, it is soil-coloured there.
@@ -378,7 +475,7 @@ enum FlagBuilder {
         var (cloth, soil) = splitAtLevel(g, soilCover, level: Dust.soilFace)
         for i in soil.vertices.indices {
             soil.vertices[i].uv0 = SIMD2(soil.vertices[i].position.x, soil.vertices[i].position.z)
-            soil.vertices[i].color = ColorMath.packRGBA8(SIMD4(SIMD3(repeating: ItemWeather.depositShade), 1))
+            soil.vertices[i].color = ColorMath.packRGBA8(SIMD4(SIMD3(repeating: Dust.driftShade), 1))
         }
         cloth = compact(cloth)
         soil = compact(soil)
@@ -426,6 +523,75 @@ enum FlagBuilder {
         return (below, above)
     }
 
+    /// Columns and rows of the cloth's grid (1.52 × 0.91 m: ~6.3 mm cells).
+    static let clothColumns = 240, clothRows = 144
+
+    /// The crossbar lying on the soil: its axis from `start` to `end` (world), `radius` up to the
+    /// telescoping joint at `joint` of its length, `step` less beyond it.
+    struct Bar {
+        var start: SIMD3<Float>
+        var end: SIMD3<Float>
+        var radius: Float
+        var joint: Float
+        var step: Float
+    }
+
+    /// The top hem is a sleeve round the crossbar: every cloth vertex over the bar is lifted onto it,
+    /// a little clear of its surface, and on the cloth's side (`clothSide`, plan) the nylon drapes off
+    /// the bar's top down to the ground. (The hem was laid on the bar's line, so half the bar's top
+    /// showed beside it, and where the drapes moved the hem off the bar the gold tube poked through the
+    /// canton as a thin bright line.)
+    static func wrapBar(_ g: inout MeshGeometry, _ bar: Bar, clothSide: SIMD2<Float>) {
+        let a = SIMD2(bar.start.x, bar.start.z), b = SIMD2(bar.end.x, bar.end.z)
+        let len = simd_distance(a, b)
+        let dir = (b - a) / len
+        let across = SIMD2(-dir.y, dir.x) * (simd_dot(SIMD2(-dir.y, dir.x), clothSide) >= 0 ? 1 : -1)
+        for i in g.vertices.indices {
+            let p = g.vertices[i].position
+            let q = SIMD2(p.x, p.z) - a
+            let s = simd_dot(q, dir)
+            guard s > -0.012 && s < len + 0.006 else { continue }
+            let d = simd_dot(q, across)
+            let f = min(max(s / len, 0), 1)
+            let axisY = bar.start.y + (bar.end.y - bar.start.y) * f
+            // The joint's collar (from 0.6 to 0.63 of the bar, 1.5 mm proud) is under the sleeve too.
+            let collar: Float = abs(f - bar.joint + 0.005) < 0.025 ? 0.0016 : 0
+            let r = (f < bar.joint ? bar.radius : bar.radius - bar.step) + collar + Hem.overBar
+            // Past the bar's ends the sleeve tapers off over a centimetre.
+            let fade = s < 0 ? 1 + s / 0.012 : (s > len ? 1 - (s - len) / 0.006 : 1)
+            var lift = -Float.infinity
+            if abs(d) < r { lift = axisY + sqrt(r * r - d * d) }
+            if d > 0 { lift = max(lift, axisY + r - d * d / (2 * Hem.drape)) }
+            let target = p.y + (lift - p.y) * max(0, fade)
+            if target > p.y { g.vertices[i].position.y = target }
+        }
+    }
+
+    /// The perimeter of a `columns` × `rows` grid (row-major), in order round it: each vertex with the
+    /// neighbour one step inside it (diagonally at the corners).
+    static func clothBoundary(columns: Int, rows: Int) -> [(Int, Int)] {
+        var out: [(Int, Int)] = []
+        func at(_ i: Int, _ j: Int) -> (Int, Int) {
+            (j * columns + i, min(max(j, 1), rows - 2) * columns + min(max(i, 1), columns - 2))
+        }
+        for i in 0..<columns { out.append(at(i, 0)) }
+        for j in 1..<rows { out.append(at(columns - 1, j)) }
+        for i in stride(from: columns - 2, through: 0, by: -1) { out.append(at(i, rows - 1)) }
+        for j in stride(from: rows - 2, through: 1, by: -1) { out.append(at(0, j)) }
+        return out
+    }
+
+    /// The hems and edges: the doubled cloth `lift` m proud within `fly` and `bottom` m of those edges;
+    /// the free edges curled up to `curl` m within `curlWidth` m of the edge where no soil holds them;
+    /// the skirt round the edge set out `round` m; the sleeve `overBar` m clear of the bar, draping off
+    /// it with a radius of `drape` m.
+    enum Hem {
+        static let lift: Float = 0.0007, fly: Float = 0.015, bottom: Float = 0.01
+        static let curl: Float = 0.0045, curlWidth: Float = 0.035
+        static let round: Float = 0.0012, thickness: Float = 0.0014
+        static let overBar: Float = 0.0012, drape: Float = 0.011
+    }
+
     /// The fallen cloth: the nylon, and the soil drifted over its hems (drawn as the ground).
     struct Cloth {
         var cloth: MeshGeometry
@@ -455,16 +621,21 @@ enum FlagBuilder {
     /// bottom edges, a thin `film` in patches everywhere; at full cover the design is taken `strength` of
     /// the way to the soil's grey `albedo`.
     enum Dust {
-        static let valley: Float = 1, edge: Float = 1, edgeWidth: Float = 0.07, film: Float = 0.3, flap: Float = 0.4
-        static let albedo: Float = 0.24, strength: Float = 0.9
+        static let valley: Float = 1, edge: Float = 1, edgeWidth: Float = 0.05, film: Float = 0.3, flap: Float = 0.4
+        /// Fine dust is lighter than the soil it came from: a light-to-mid grey on the cloth, never the
+        /// dark of the regolith (at 0.24, deep in the valleys' shade, it drew black smears).
+        static let albedo: Float = 0.3, strength: Float = 0.8
         /// Soil drifted over the hems (to the soil's tone, within about `driftWidth` m), and how far the
         /// flap's print is greyed (the cloth's back).
         static let driftWidth: Float = 0.06, flapGrey: Float = 0.8
-        /// Within about `soilClearance` m of the drawn ground the soil lies over the cloth; faces whose
-        /// corners are all covered more than `soilFace` are drawn as soil.
-        static let soilClearance: Float = 0.004, soilFace: Float = 0.9
+        /// Faces whose corners are all covered more than `soilFace` are drawn as soil.
+        static let soilFace: Float = 0.9
         /// The soil's albedo on the cloth relative to the deposit's, matching the regolith's shading.
         static let soilMatch: Float = 0.55
+        /// The drifted soil's vertex colour (regolith-shaded, as `ItemWeather.depositShade`): fine soil over a
+        /// thin layer, a touch lighter than the deposits on the jettisoned things, so it matches the ground
+        /// round it (at 0.72 the drift was a darker band along the hem).
+        static let driftShade: Float = 0.86
     }
 
     /// Height a sheet of cloth rests at over each point of a grid of ground positions (row-major,

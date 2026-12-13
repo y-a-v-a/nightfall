@@ -555,6 +555,9 @@ final class SurfaceItemsTests: XCTestCase {
             let c = ItemWeather.unpack(v.color)
             let k = (c.x + c.y + c.z) / 3
             let h = v.position.y - ground
+            // (The cloth's edge, a thin wall standing on the soil round the hems, keeps its colour where
+            // no soil drifted over it: only the cloth's face counts here.)
+            guard abs(v.normal.y) > 0.5 else { continue }
             if h < 0.001 { near.append(k) } else if h > 0.008 { clear.append(k) }
             highest = max(highest, h)
         }
@@ -581,6 +584,95 @@ final class SurfaceItemsTests: XCTestCase {
             }
         }
         XCTAssertEqual(gu / gv, 1, accuracy: 0.35, "relief slopes along and across the cloth differ: \(gu / gv)")
+    }
+
+    /// Thin nylon: the folds are narrow and sharp-crested with broad soft valleys (a Gaussian crest read
+    /// as low blobby bumps); there are long drape folds, a few fallen over to one side, and pinches where
+    /// short creases run out from one point.
+    func testFlagFoldsAreNarrowSharpAndVaried() {
+        // Sharper at the crest than a Gaussian of the same width, softer in its tails.
+        XCTAssertLessThan(FlagBuilder.Fold.profile(0.3), exp(-0.09) - 0.15, "the crest is round")
+        XCTAssertGreaterThan(FlagBuilder.Fold.profile(2), 1.5 * exp(-4), "the valleys are steep")
+        var rng = ContentRNG(seed: 11)
+        let folds = FlagBuilder.folds(W: 1.52, H: 0.91, rng: &rng)
+        let long = folds.filter { !$0.fromStart && $0.half > 0.25 }
+        XCTAssertGreaterThanOrEqual(long.count, 5)
+        XCTAssertLessThan(long.map(\.width).max()!, 0.035, "the drape folds are broad")
+        XCTAssertGreaterThanOrEqual(long.filter { abs($0.lean) > 0.65 }.count, 2, "no fold has fallen over")
+        let hem = folds.filter { $0.fromStart && $0.half > 0.1 }
+        XCTAssertLessThan(hem.map(\.width).max()!, 0.025, "the hem's ripples are broad")
+        XCTAssertGreaterThanOrEqual(folds.filter { $0.fromStart && $0.half < 0.07 }.count, 9, "no pinches")
+        XCTAssertGreaterThanOrEqual(FlagBuilder.clothColumns, 200, "too coarse a grid for narrow folds")
+    }
+
+    /// The fine dust on the cloth is a light-to-mid grey: away from the soil drifted over the hems it
+    /// never takes the cloth below the dust's own tone (dark soil-toned patches inside the cloth read as
+    /// black ink smears), and the dust's patches are soft-edged.
+    func testFlagDustIsLightAndSoft() throws {
+        let flag = try piece("flag")
+        let cloth = try XCTUnwrap(flag.batch.parts[try material("items.flag")])
+        func luma(_ c: SIMD3<Float>) -> Float { simd_dot(c, SIMD3(0.2126, 0.7152, 0.0722)) }
+        var checked = 0
+        for v in cloth.vertices {
+            let ground = max(terrain.height(x: v.position.x, z: v.position.z), terrain.height(x: v.position.x, z: v.position.z, footprint: 0.05))
+            guard v.position.y - ground > 0.004 else { continue }
+            // Away from the free hems (the fly and the bottom), where the soil drifted over them is
+            // allowed to take the cloth to its own tone before the ground closes over it.
+            let edge = min((1 - v.uv0.x) * 1.52, (1 - v.uv0.y) * 0.91)
+            guard edge > 1.25 * FlagBuilder.Dust.driftWidth else { continue }
+            let d = ItemTextures.flagDesign(x: v.uv0.x * 1.52, y: v.uv0.y * 0.91, texel: 0.01)
+            let design = simd_mix(simd_mix(ItemTextures.flagWhite, ItemTextures.flagRed, SIMD3(repeating: d.red)),
+                                  ItemTextures.flagBlue, SIMD3(repeating: d.blue))
+            let c = ItemWeather.unpack(v.color)
+            let albedo = design * SIMD3(c.x, c.y, c.z)
+            XCTAssertGreaterThan(luma(albedo), 0.6 * min(luma(design), FlagBuilder.Dust.albedo), "dust darker than the soil's fine dust")
+            checked += 1
+        }
+        XCTAssertGreaterThan(checked, 20_000)
+        XCTAssertGreaterThanOrEqual(FlagBuilder.Dust.albedo, 0.28)
+    }
+
+    /// The top hem is a sleeve over the crossbar: lying on the bar, the cloth is lifted over it, so no
+    /// part of the gold tube shows through (a thin gold line across the canton).
+    func testFlagSleeveCoversTheBar() {
+        let bar = FlagBuilder.Bar(start: SIMD3(0, 0.0065, 0), end: SIMD3(1, 0.0065, 0), radius: 0.0095, joint: 0.62, step: 0.0018)
+        var g = MeshGeometry()
+        for j in 0...40 {
+            for i in 0...100 {
+                g.vertices.append(Vertex(position: SIMD3(Float(i) / 100, 0.004, -0.03 + Float(j) * 0.0015), normal: SIMD3(0, 1, 0)))
+            }
+        }
+        FlagBuilder.wrapBar(&g, bar, clothSide: SIMD2(0, 1))
+        for v in g.vertices where v.position.x > 0.01 && v.position.x < 0.99 {
+            let d = abs(v.position.z)
+            let r = v.position.x < 0.62 ? bar.radius : bar.radius - bar.step
+            if d < r { XCTAssertGreaterThan(v.position.y, 0.0065 + sqrt(r * r - d * d), "the bar pokes through at \(v.position)") }
+        }
+        // On the cloth's side it drapes off the bar, not straight down from its top: just past the bar's
+        // side the cloth is still well above where it lies (4 mm), and it reaches the ground within a few
+        // centimetres.
+        let off = g.vertices.filter { $0.position.z > 0.012 && $0.position.z < 0.016 && $0.position.x > 0.3 && $0.position.x < 0.4 }
+        XCTAssertFalse(off.isEmpty)
+        XCTAssertTrue(off.allSatisfy { $0.position.y > 0.0052 }, "no drape off the bar")
+        let down = g.vertices.filter { $0.position.z > 0.025 && $0.position.x > 0.3 && $0.position.x < 0.4 }
+        XCTAssertTrue(down.allSatisfy { $0.position.y < 0.0045 }, "the cloth stands off the ground beyond the bar")
+    }
+
+    /// The cloth has an edge: a turned-down skirt round it (its thickness, a rounded hem), and here and
+    /// there along the free edges it has curled a few millimetres off the soil, so it casts a contact
+    /// shadow (lying flat everywhere it read as a decal).
+    func testFlagEdgesHaveThicknessAndLiftInPlaces() throws {
+        let flag = try piece("flag")
+        let cloth = try XCTUnwrap(flag.batch.parts[try material("items.flag")])
+        var steep = 0
+        for t in stride(from: 0, to: cloth.indices.count - 2, by: 3) {
+            let p = (0..<3).map { cloth.vertices[Int(cloth.indices[t + $0])].position }
+            let n = simd_cross(p[1] - p[0], p[2] - p[0])
+            if simd_length(n) > 1e-10 && abs(simd_normalize(n).y) < 0.35 { steep += 1 }
+        }
+        XCTAssertGreaterThan(steep, 400, "no thickness at the cloth's edges")
+        XCTAssertLessThan(FlagBuilder.Dust.edgeWidth, 0.08)
+        XCTAssertGreaterThanOrEqual(FlagBuilder.Hem.curl, 0.004, "the free edges lie flat everywhere")
     }
 
     // MARK: The flag's design
@@ -741,12 +833,98 @@ final class SurfaceItemsTests: XCTestCase {
         XCTAssertGreaterThan(c.z, c.y, "the soles are blue: \(c)")
     }
 
+    /// The Chromel-R weave covers the same patch of cloth per texel all over the upper: its uvs follow
+    /// the cloth's arc length, so no triangle stretches the weave much more one way than the other (a
+    /// projection streaked it across the toe cap like wrinkled foil).
+    func testOvershoeWeaveIsEvenlyMapped() throws {
+        let m = ItemMaterials(scene: Scene())
+        var rng = ContentRNG(seed: 5)
+        let shoe = JettisonBuilder.overshoe(m, rng: &rng).batch
+        let upper = try XCTUnwrap(shoe.parts[m.chromel])
+        var stretch: [Float] = [], density: [Float] = []
+        for t in stride(from: 0, to: upper.indices.count - 2, by: 3) {
+            let v = (0..<3).map { upper.vertices[Int(upper.indices[t + $0])] }
+            let e1 = v[1].position - v[0].position, e2 = v[2].position - v[0].position
+            let area = simd_length(simd_cross(e1, e2)) / 2
+            guard area > 2e-6 else { continue }   // the closed heel and toe tips
+            let d1 = v[1].uv0 - v[0].uv0, d2 = v[2].uv0 - v[0].uv0
+            let uvArea = abs(d1.x * d2.y - d1.y * d2.x) / 2
+            guard uvArea > 0 else { stretch.append(.infinity); continue }
+            // Singular values of the map surface → uv, from its first fundamental form.
+            let b1 = simd_normalize(e1), b2 = simd_normalize(e2 - b1 * simd_dot(e2, b1))
+            let a = simd_float2x2(SIMD2(simd_dot(e1, b1), simd_dot(e1, b2)), SIMD2(simd_dot(e2, b1), simd_dot(e2, b2)))
+            let u = simd_float2x2(d1, d2)
+            let j = u * a.inverse
+            let g = j.transpose * j
+            let tr = g[0][0] + g[1][1], det = g[0][0] * g[1][1] - g[0][1] * g[1][0]
+            let disc = sqrt(max(0, tr * tr / 4 - det))
+            let s1 = sqrt(tr / 2 + disc), s2 = sqrt(max(1e-12, tr / 2 - disc))
+            stretch.append(s1 / s2)
+            density.append(sqrt(uvArea / area))
+        }
+        stretch.sort(); density.sort()
+        XCTAssertGreaterThan(stretch.count, 10_000)
+        XCTAssertLessThan(stretch[stretch.count * 9 / 10], 1.6, "the weave is stretched one way")
+        XCTAssertLessThan(density[density.count * 95 / 100] / density[density.count * 5 / 100], 2.2, "the weave's scale varies over the upper")
+        XCTAssertEqual(density[density.count / 2] * ItemTextures.chromelUVScale, 1, accuracy: 0.25, "the weave is not at its scale")
+    }
+
+    /// The loose strap lies on the soil, not through it, and is webbing with a thickness and rounded
+    /// edges (smooth normals round it), not a flat paper ribbon.
+    func testLooseStrapsLieOnTheSoil() throws {
+        let webbing = try material("items.webbing")
+        let chromel = try material("items.chromel")
+        var straps = 0
+        for name in ["overshoe.2a", "overshoe.2b", "overshoe.1a", "overshoe.1b"] {
+            let shoe = try piece(name).batch
+            guard let g = shoe.parts[webbing], let upper = shoe.parts[chromel] else { continue }
+            // The loose part, off the shoe (its own straps and heel tab are pressed into the soil with it).
+            var lo = SIMD2<Float>(repeating: .infinity), hi = SIMD2<Float>(repeating: -.infinity)
+            for v in upper.vertices { lo = simd_min(lo, SIMD2(v.position.x, v.position.z)); hi = simd_max(hi, SIMD2(v.position.x, v.position.z)) }
+            lo -= 0.01; hi += 0.01
+            let loose = g.vertices.filter { v in
+                let p = SIMD2(v.position.x, v.position.z)
+                return p.x < lo.x || p.y < lo.y || p.x > hi.x || p.y > hi.y
+            }
+            guard !loose.isEmpty else { continue }
+            straps += 1
+            let below = loose.map { $0.position.y - terrain.height(x: $0.position.x, z: $0.position.z) }.min()!
+            XCTAssertGreaterThan(below, -0.0012, "\(name)'s strap goes into the ground by \(-below) m")
+        }
+        XCTAssertGreaterThanOrEqual(straps, 1, "no loose strap")
+        XCTAssertGreaterThanOrEqual(JettisonBuilder.Strap.thickness, 0.003)
+        let band = JettisonBuilder.band([SIMD3(0, 0, 0), SIMD3(0, 0, 0.05), SIMD3(0, 0, 0.1)], normals: [SIMD3(0, 1, 0)], width: 0.025,
+                                        thickness: 0.0032)
+        // Round its edges the normals turn through every direction in the section, not four.
+        let dirs = Set(band.vertices.map { Int((atan2($0.normal.y, $0.normal.x) + .pi) / (.pi / 8)) })
+        XCTAssertGreaterThanOrEqual(dirs.count, 10, "the band has hard edges")
+    }
+
+    /// The overshoe's tread: blue-grey silicone, not a toy's blue; soil packed unevenly in the grooves,
+    /// most of the way up in places and nearly empty in others, a film of it on the worn ribs.
+    func testOvershoeTreadIsPackedWithSoil() throws {
+        let m = ItemMaterials(scene: Scene())
+        var rng = ContentRNG(seed: 5)
+        let shoe = JettisonBuilder.overshoe(m, rng: &rng).batch
+        let cake = try XCTUnwrap(shoe.parts[m.dust]).vertices.map(\.position.y)
+        let mean = cake.reduce(0, +) / Float(cake.count)
+        let sd = sqrt(cake.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Float(cake.count))
+        // The grooves run from the sole's base (8 mm) to the ribs' crowns (0).
+        XCTAssertLessThan(mean, 0.0045, "the grooves are mostly empty")
+        XCTAssertGreaterThan(sd, 0.0012, "the soil is packed evenly")
+        let rubber = try XCTUnwrap(shoe.parts[m.rubber]).vertices.map { ItemWeather.unpack($0.color) }
+        let c = rubber.reduce(SIMD4<Float>.zero, +) / Float(rubber.count)
+        XCTAssertLessThan(c.z, 1.35 * c.x, "the soles are a saturated blue: \(c)")
+    }
+
     /// The blown-off foil scraps are crumpled film, not faceted mirrors: smooth shared normals and
-    /// a rough enough sheen (faceted, mirror-smooth scraps drew clusters of glitter on the ground).
+    /// a rough, dusty sheen (faceted, mirror-smooth scraps drew clusters of glitter on the ground, and
+    /// at roughness 0.6 those lying square to the sun still flashed white in the up-sun views).
     func testFoilScrapsAreSmoothAndSatin() throws {
         for name in ["items.foil.gold", "items.foil.silver", "items.foil.aged", "items.foil.inconel"] {
             let mat = try XCTUnwrap(scene.materials.first { $0.name == name })
-            XCTAssertGreaterThanOrEqual(mat.roughness, 0.35, name)
+            XCTAssertGreaterThanOrEqual(mat.roughness, 0.95, name)
+            XCTAssertLessThanOrEqual(mat.metallic, 0.35, name)
             XCTAssertLessThanOrEqual(mat.normalScale, 0.3, name)
         }
         var vertices = 0, corners = 0

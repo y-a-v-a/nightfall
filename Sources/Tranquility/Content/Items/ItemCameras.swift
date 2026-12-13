@@ -80,10 +80,12 @@ enum ItemCameras {
         cams["mesa-tools"] = look(from: SIMD2(-6.0, -4.9), height: 1.45, at: SIMD2(-3.7, -2.3), focal: 30)
         // The tongs and the gnomon close up from the east, looking down into the band of sun between the
         // strut shadows: the frame is mostly the sunlit soil they lie on (looking south-west at a lower
-        // angle, the far ground in the stage’s shadow made half the frame black). Exposed two stops over the
-        // sunlit f/8 at 1/250 s for the bright aluminium's darker sides and the shadows' fill.
+        // angle, the far ground in the stage’s shadow made half the frame black). Exposed a stop and a half
+        // over the sunlit f/8 at 1/250 s for the bright aluminium's darker sides and the shadows' fill: at two
+        // stops over, the sunlit soil, looking down-sun into its brightest phase, came out a beige-white like
+        // plaster or snow.
         cams["tools.close"] = look(from: SIMD2(-3.3, -2.0), height: 1.2, at: SIMD2(-4.85, -2.55), targetHeight: 0.0, focal: 38,
-                                   aperture: 5.6, shutter: 1.0 / 125)
+                                   aperture: 5.6, shutter: 1.0 / 180)
         // A foil scrap close up.
         cams["foil"] = foilCamera()
         return cams
