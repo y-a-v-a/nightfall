@@ -13,14 +13,15 @@ import simd
 /// sees (`View`), and divided by μ0: the renderer multiplies it back. What the texture holds is
 /// the radiance factor ρ (L = ρ E / π) over μ0:
 ///
-///   - clouds lit by a flatter law than Lambert (Minnaert, k = 0.85: thick cloud stays bright
-///     closer to the terminator), their tops' relief shaded by the low sun near it, and shadowed
+///   - clouds lit by Lambert's law (with Minnaert's k = 0.85, flatter, the day side stayed bright
+///     down to the terminator and the globe read as a dome), their tops' relief shaded by the low
+///     sun near it, and shadowed
 ///     by taller cloud towards the sun, marched through the cloud-top heights;
 ///   - the surface under them, shadowed by the cloud towards the sun: near the terminator the
 ///     shadows fall tens of kilometres beside the clouds that cast them;
 ///   - the sun's glint on open water (Cox and Munk's wave slopes, a 4-9 m/s wind), broad and soft;
-///   - the air: sunlight and the view through it dimmed (and reddened) by its airmass, so the
-///     day side ends in a short dim band at the terminator, and the blue light it scatters
+///   - the air: sunlight and the view through it dimmed (and reddened) by its airmass, and the
+///     last ~13° before the terminator fading to black (`twilightWidth`), and the blue light it scatters
 ///     (Rayleigh, with a little haze; single scattering), which brightens towards the lit limb.
 ///
 /// The night side stays black: the renderer draws nothing where μ0 < 0.
@@ -60,6 +61,10 @@ enum EarthLighting {
     }
 
     static let earthRadius: Float = 6371
+
+    /// μ0 over which the day side fades into the terminator (0.22: the last ~13°; over 8° the
+    /// fade read as a dark blur under a disc still bright above it).
+    static let twilightWidth: Float = 0.22
 
     /// Optical depth of the air, vertically (red, green, blue): Rayleigh (650, 550, 450 nm) and a
     /// little haze. Somewhat under the textbook values (0.054, 0.097, 0.22) in red and green: with
@@ -194,7 +199,7 @@ enum EarthLighting {
                         - surfaceHeight(at(tau, lat: lat, lon: lon - 360 / Float(w)), at(top, lat: lat, lon: lon - 360 / Float(w)))
                     let hN = surfaceHeight(at(tau, lat: lat + 180 / Float(h), lon: lon), at(top, lat: lat + 180 / Float(h), lon: lon))
                         - surfaceHeight(at(tau, lat: lat - 180 / Float(h), lon: lon), at(top, lat: lat - 180 / Float(h), lon: lon))
-                    let relief: Float = 1.2
+                    let relief: Float = 0.8
                     let slopeE = relief * hE / (2 * texelKm * max(cos(la), 0.05)), slopeN = relief * hN / (2 * texelKm)
                     let muC = max((mu0 - slopeE * sE - slopeN * sN) / sqrt(1 + slopeE * slopeE + slopeN * slopeN), 0)
                     let muCe = max(muC, 0.0015)
@@ -205,8 +210,8 @@ enum EarthLighting {
                     let above = exp(-z / 8)
                     let sunCloud = exp(-extinction * m0a * above), viewCloud = exp(-extinction * mva * above)
 
-                    // The cloud: Minnaert, k = 0.85, shadowed by taller cloud towards the sun.
-                    let k: Float = 0.85
+                    // The cloud: Lambert (Minnaert, k = 1), shadowed by taller cloud towards the sun.
+                    let k: Float = 1
                     var rho = SIMD3<Float>(repeating: 0)
                     if a > 1e-4 {
                         let lit = pow(muCe, k) * pow(mv, k - 1) * shadow(from: surfaceHeight(t, z), skipOwn: true)
@@ -234,7 +239,16 @@ enum EarthLighting {
                     let mSum = m0a + mva
                     let scatter = (rayleigh * rayleighPhase + SIMD3(repeating: haze * 0.9 * hazePhase)) / extinction
                     rho += 0.25 * scatter * (mva / mSum) * (SIMD3(repeating: 1) - exp(-extinction * mSum))
-                    let value = simd_min(rho / m0, SIMD3(repeating: 60))
+                    // The terminator's twilight, moved onto the day side. Real sunlight fades across
+                    // the terminator over a few degrees: the last of it grazes through the lowest,
+                    // thickest air, refracted and scattered (the plane-parallel airmasses above stop
+                    // at ~38) and cut by the horizon's clouds and relief, and the twilight reaches
+                    // a few degrees into the night. The renderer draws nothing past μ0 = 0, so the
+                    // bake fades the last ~13° of the day side to black instead: without it the
+                    // disc kept a twelfth of its middle brightness to the very terminator and was
+                    // cut off there within a few pixels, a dome sliced with a knife.
+                    let twilight = EarthTexture.smooth(0, twilightWidth, mu0)
+                    let value = simd_min(rho * twilight / m0, SIMD3(repeating: 60))
                     op[o] = Float16(value.x); op[o + 1] = Float16(value.y); op[o + 2] = Float16(value.z)
                 }
             }

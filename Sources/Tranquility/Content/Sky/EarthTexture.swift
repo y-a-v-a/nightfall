@@ -380,12 +380,14 @@ enum EarthTexture {
         let clusters = fractal(point * 9 + warp * 1.5, seed: seed &+ 601, octaves: 4) + 0.3 * masses
         let detail = fractal(p * 80 + warp * 3, seed: seed &+ 509, octaves: 2)
         // Puffs: |noise|, rounded tops with dark creases between them (cumulus seen from above) at
-        // ~100 km (towers in a convective cluster) and ~80 km (clumps of stratocumulus cells);
-        // ridges: 1 - |noise|, a wandering network of walls (open cells). Nothing finer than ~40 km:
-        // from the Moon a pixel is ~12 km, and texel-sized puffs read as grain, a sandpaper veil.
-        let towers = puffy(p * 60 + warp * 4, seed: seed &+ 913, octaves: 2)
-        let cells = puffy(SIMD3(p.x, p.y * 1.3, p.z) * 75 + warp * 6, seed: seed &+ 911, octaves: 1)
-        let walls = 1 - puffy(p * 60 + warp * 5, seed: seed &+ 917, octaves: 1)
+        // ~70 km (towers in a convective cluster) and ~45 km (clumps of stratocumulus cells);
+        // ridges: 1 - |noise|, a wandering network of walls (open cells, ~60 km). Nothing finer
+        // than ~40 km: from the Moon a pixel is ~9 km, and texel-sized puffs read as grain, a
+        // sandpaper veil. Nothing coarser either, at full contrast: cells of ~80 km with clear sea
+        // between their walls read as cracked mud.
+        let towers = puffy(p * 90 + warp * 4, seed: seed &+ 913, octaves: 2)
+        let cells = puffy(SIMD3(p.x, p.y * 1.3, p.z) * 140 + warp * 6, seed: seed &+ 911, octaves: 1)
+        let walls = 1 - puffy(p * 110 + warp * 5, seed: seed &+ 917, octaves: 1)
 
         // The belts (July).
         let itcz = exp(-pow((latitude - 7.5 - 3 * warp.x) / 4, 2))
@@ -422,9 +424,9 @@ enum EarthTexture {
         // Stratocumulus decks: solid cells with darker creases between them, breaking at the edge
         // into clumps of cells.
         let deckD = deck * (0.75 + 0.45 * medium + 0.25 * masses) + 0.25 * subtropics * smooth(0.1, 0.5, masses) * (1 - inland)
-        add(smooth(0.25, 0.5, deckD + 0.3 * (cells - 0.5) + 0.12 * masses) * (6 + 6 * smooth(0, 0.7, cells)) * (0.8 + 0.4 * detail), top: 1.5)
+        add(smooth(0.25, 0.5, deckD + 0.3 * (cells - 0.5) + 0.12 * masses) * (9 + 3 * smooth(0, 0.7, cells)) * (0.8 + 0.4 * detail), top: 1.5)
         // Open cells in the cold air behind the fronts: a network of cumulus walls round clear centres.
-        add(behind * storm * (1 - inland) * smooth(-0.15, 0.25, masses) * smooth(0.55, 0.85, walls) * 5, top: 2.5)
+        add(behind * storm * (1 - inland) * smooth(-0.15, 0.25, masses) * (1.5 + 3.5 * smooth(0.35, 0.85, walls)), top: 2.5)
         // The storm tracks between the systems: scattered masses, and cirrus streaks.
         add(storm * (1 - inland * 0.5) * (1 - 0.7 * systems) * smooth(-0.05, 0.35, masses + 0.25 * medium) * (4 + 8 * smooth(-0.2, 0.4, detail)),
             top: 4)

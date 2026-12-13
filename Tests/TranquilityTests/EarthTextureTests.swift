@@ -167,7 +167,8 @@ final class EarthTextureTests: XCTestCase {
     }
 
     /// The disc as Tranquility Base sees it (`EarthLighting`): the map × max(μ0, 0) is what the
-    /// renderer draws. The terminator is a short dim band into black, not a long grey fade; the
+    /// renderer draws. The day side darkens gradually into a soft band into black at the
+    /// terminator, not held bright to it and cut off; the
     /// air brightens the clear sea towards the lit limb, blue; the sea glints round the specular point.
     func testLitEarthTerminatorLimbAndGlint() {
         let width = 384, height = width / 2
@@ -180,6 +181,9 @@ final class EarthTextureTests: XCTestCase {
         let key = EarthTexture.foldedSeed(config.seed)
         var band = SIMD3<Float>(repeating: 0), mid = SIMD3<Float>(repeating: 0), centre = SIMD3<Float>(repeating: 0)
         var limb = SIMD3<Float>(repeating: 0), limbN: Float = 0, centreN: Float = 0
+        // Mean drawn luminance by the sun's height (μ0).
+        let lumBins: [ClosedRange<Float>] = [0...0.02, 0.02...0.06, 0.06...0.12, 0.12...0.25, 0.25...0.5, 0.7...1]
+        var lumSum = [Float](repeating: 0, count: lumBins.count), lumN = [Float](repeating: 0, count: lumBins.count)
         var glint: [Float] = [], away: [Float] = []
         for j in 0..<height {
             for i in 0..<width {
@@ -191,6 +195,8 @@ final class EarthTextureTests: XCTestCase {
                 XCTAssertTrue(v.x.isFinite && v.min() >= 0, "texel \(i), \(j): \(v)")
                 guard muV > 0, mu0 > 0 else { continue }
                 let drawn = v * mu0
+                let lum = 0.2126 * drawn.x + 0.7152 * drawn.y + 0.0722 * drawn.z
+                for (k, r) in lumBins.enumerated() where r.contains(mu0) { lumSum[k] += lum; lumN[k] += 1 }
                 if mu0 < 0.03 { band += drawn }
                 if mu0 > 0.4 && mu0 < 0.6 { mid += drawn }
                 // Clear sea near the specular point and at the same sun height well away from it.
@@ -206,7 +212,15 @@ final class EarthTextureTests: XCTestCase {
             }
         }
         print("lit Earth: band \(band), mid \(mid), limb \(limb), centre \(centre); glint \(glint.count), away \(away.count)")
-        // The twilight band: dim (the old Lambert fade spread over the last third of the disc).
+        // The day side darkens gradually into the terminator: brightness falls steadily with the
+        // sun's height over the last 30° and on into a soft band into black, not held up to the
+        // terminator and cut off there (a dome sliced with a knife).
+        let mean = lumBins.indices.map { k in lumSum[k] / max(lumN[k], 1) }
+        print("lit Earth by μ0 \(lumBins): \(mean)")
+        for k in 1..<lumBins.count { XCTAssertGreaterThan(mean[k], 1.15 * mean[k - 1], "brighter with the sun higher: \(mean)") }
+        XCTAssertLessThan(mean[0], 0.03 * mean[5], "black at the terminator")
+        XCTAssertLessThan(mean[1], 0.15 * mean[5], "a soft twilight band")
+        XCTAssertLessThan(mean[4], 0.75 * mean[5], "dimmer over the last 30°")
         XCTAssertLessThan((band.x + band.y + band.z) / max(mid.x + mid.y + mid.z, 1e-6), 0.1)
         // Towards the lit limb the air's own light brightens the clear sea, and it is blue.
         XCTAssertGreaterThan(limbN, 3)
