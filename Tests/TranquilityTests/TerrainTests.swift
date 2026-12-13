@@ -318,6 +318,84 @@ final class TerrainTests: XCTestCase {
         XCTAssertEqual(mesh.geometry.indices.count, tree.quads * tree.quads * 6)
     }
 
+    /// Prints the mesh cannot carry ribs for show their sole in the tread atlas: most of those near
+    /// the site legible (fresh, worn), the rest smeared or churned rather than plain smooth pills.
+    func testTreadDecalsNearTheSite() {
+        let near = layout.prints.filter { simd_length($0.centre) < 40 && !$0.pristine }
+        var counts: [TreadTextures.Style: Int] = [:]
+        for p in near { counts[p.style, default: 0] += 1 }
+        let legible = (counts[.crisp] ?? 0) + (counts[.worn] ?? 0) + (counts[.modern] ?? 0)
+        let share = Float(legible) / Float(near.count)
+        print("Tread decal styles near the site: \(counts.sorted { $0.key.rawValue < $1.key.rawValue }.map { "\($0.key): \($0.value)" }), legible \(share)")
+        XCTAssertGreaterThan(share, 0.35, "a good share of the prints show ribs")
+        XCTAssertLessThan(share, 0.9, "the trampled core is churned and smeared too")
+        XCTAssertGreaterThan(counts[.crisp] ?? 0, 150)
+        XCTAssertGreaterThan(counts[.smeared] ?? 0, 100)
+        XCTAssertGreaterThan(counts[.churned] ?? 0, 100)
+        // Every style has a cell; prints of one style spread over its columns.
+        for p in near.prefix(400) {
+            let c = TreadTextures.cell(for: p)
+            XCTAssertEqual(TreadTextures.style(column: c.column, row: c.row), p.style)
+        }
+        XCTAssertGreaterThan(Set(near.prefix(400).map { TreadTextures.cell(for: $0).column }).count, 3)
+    }
+
+    /// The decal triangles are the terrain's own: the same triangles, moved into the tread part, each
+    /// wholly on one print's floor with uvs inside that print's atlas cell.
+    func testTreadDecalTriangles() throws {
+        let decals = TreadDecals(field: terrain.printField, treadFoci: layout.treadFoci)
+        let tree = TerrainQuadtree(rootLevel: 12, quads: 32, baseCell: TerrainDetail.baseCell) { _, _ in 0.025 }
+        var plain = TerrainMeshGenerator(terrain: terrain, tree: tree, cellAt: { _ in 0.025 })
+        var decalled = plain
+        decalled.decals = decals
+        plain.decals = nil
+        var treadTriangles = 0
+        // Tiles in the trampled core (MESA, bulk sample).
+        for centre in [SIMD2<Float>(-2.9, -1.9), SIMD2(-4.3, -3.6)] {
+            let tile = try XCTUnwrap(tree.leaf(atLattice: Int(floor(centre.x / tree.baseCell)) + tree.half,
+                                               Int(floor(centre.y / tree.baseCell)) + tree.half))
+            let a = plain.build(tile, skirts: false), b = decalled.build(tile, skirts: false)
+            XCTAssertTrue(a.tread.indices.isEmpty)
+            XCTAssertEqual(a.geometry.indices.count, b.geometry.indices.count + b.tread.indices.count, "no triangle added or lost")
+            treadTriangles += b.tread.indices.count / 3
+            for t in stride(from: 0, to: b.tread.indices.count, by: 3) {
+                let vs = (0..<3).map { b.tread.vertices[Int(b.tread.indices[t + $0])] }
+                let owners = vs.map { decals.owner(SIMD2($0.position.x, $0.position.z)) }
+                XCTAssertTrue(owners[0] >= 0 && owners.allSatisfy { $0 == owners[0] })
+                let cell = TreadTextures.cell(for: terrain.printField.prints[Int(owners[0])])
+                for v in vs {
+                    XCTAssertEqual(Int(v.uv0.x * Float(TreadTextures.columns)), cell.column)
+                    XCTAssertEqual(Int(v.uv0.y * Float(TreadTextures.rows)), cell.row)
+                }
+            }
+        }
+        XCTAssertGreaterThan(treadTriangles, 500, "the print floors of the trampled core")
+    }
+
+    /// The atlas: plain soil at every cell's border (no rib bleeds into a neighbour's mip), relief
+    /// that falls from fresh to churned soles.
+    func testTreadAtlas() {
+        func relief(_ style: TreadTextures.Style) -> Float {
+            var lo = Float.greatestFiniteMagnitude, hi = -lo
+            for i in 0..<60 {
+                let h = TreadTextures.texel(u: -0.06 + Float(i) * 0.002, t: 0.01, style: style, seed: 3).height
+                lo = min(lo, h); hi = max(hi, h)
+            }
+            return hi - lo
+        }
+        XCTAssertGreaterThan(relief(.crisp), 0.0022)
+        XCTAssertGreaterThan(relief(.modern), 0.0015)
+        XCTAssertGreaterThan(relief(.crisp), relief(.smeared))
+        XCTAssertGreaterThan(relief(.smeared), relief(.churned) * 0.8)
+        for style in TreadTextures.Style.allCases {
+            for k in 0..<40 {
+                let u = -0.2 + Float(k) * 0.01
+                XCTAssertLessThan(abs(TreadTextures.texel(u: u, t: 0.099, style: style, seed: 3).height), 0.0005)
+                XCTAssertLessThan(abs(TreadTextures.texel(u: 0.199, t: -0.1 + Float(k) * 0.005, style: style, seed: 3).height), 0.0005)
+            }
+        }
+    }
+
     /// Walking steps of 0.39 ± 0.08 m alternate feet; the lope's strides are about a metre.
     func testPrintContactVariationAndPartialTread() {
         let ps = layout.prints.filter { !$0.pristine && $0.sole == .apollo }
@@ -537,6 +615,83 @@ final class TerrainTests: XCTestCase {
         XCTAssertGreaterThan(small, 10 * max(fist, 1), "pebbles outnumber fist-sized rocks")
         XCTAssertGreaterThan(layout.rocks.filter { $0.diameter >= 1 }.count, 10, "metre blocks")
         XCTAssertGreaterThan(layout.rocks.filter { $0.kind == .glass }.count, 0, "glass blebs")
+    }
+
+    /// The seeded rocks: many small and few large (the power law), gathered in clusters with bare
+    /// stretches between, every one sunk into the soil and none floating.
+    func testRockPopulationClumpedAndBuried() {
+        let population = layout.rocks.filter { $0.name == nil && $0.kind != .glass }
+        // Size law in open ground 30-150 m out, where every rock over 0.25 m is placed.
+        let open = population.filter { simd_length($0.position) > 30 && simd_length($0.position) < 150 }
+        let over25 = open.filter { $0.diameter >= 0.25 }.count, over100 = open.filter { $0.diameter >= 1 }.count
+        let slope = log(Float(over25) / Float(max(over100, 1))) / log(4)
+        print("Rocks 30-150 m out: \(over25) ≥ 0.25 m, \(over100) ≥ 1 m, cumulative slope \(slope)")
+        // The law's own slope is 2.52; West Crater's rays and apron add blocks (flattening it) and
+        // no boulders sit on the walls of the mapped craters.
+        XCTAssertGreaterThan(slope, 1.3)
+        XCTAssertLessThan(slope, 3.4)
+        // Clumping: counts of the ≥ 12 cm rocks in 5 m cells, 15-80 m out, are over-dispersed.
+        var cells: [SIMD2<Int32>: Int] = [:]
+        for j in -16..<16 { for i in -16..<16 {
+            let c = SIMD2<Float>(Float(i) + 0.5, Float(j) + 0.5) * 5
+            if simd_length(c) > 15 && simd_length(c) < 80 { cells[SIMD2(Int32(i), Int32(j))] = 0 }
+        } }
+        for r in population where r.diameter >= 0.12 {
+            let k = SIMD2<Int32>(Int32(floor(r.position.x / 5)), Int32(floor(r.position.y / 5)))
+            if cells[k] != nil { cells[k]! += 1 }
+        }
+        let counts = cells.values.map(Float.init)
+        let mean = counts.reduce(0, +) / Float(counts.count)
+        let variance = counts.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Float(counts.count)
+        let empty = Float(counts.filter { $0 == 0 }.count) / Float(counts.count)
+        print("Rocks ≥ 12 cm per 5 m cell: mean \(mean), variance/mean \(variance / mean), empty \(empty)")
+        XCTAssertGreaterThan(variance / mean, 2, "clusters, not an even scatter (Poisson would be 1)")
+        XCTAssertGreaterThan(empty, 0.15, "bare stretches")
+        // The clumping field keeps the overall density (mean about 1).
+        var sum: Float = 0
+        for j in 0..<200 { for i in 0..<200 { sum += RockScatter.clumping(SIMD2(Float(i) * 1.7 - 170, Float(j) * 1.7 - 170)) } }
+        print("Mean clumping \(sum / 40_000)")
+        XCTAssertEqual(sum / 40_000, 1, accuracy: 0.15)
+        // Sunk into the soil: the base under the bed, the top above it, for every rock near the site.
+        var checked = 0
+        for r in population where simd_length(r.position) < 60 && r.diameter >= 0.05 {
+            XCTAssertGreaterThanOrEqual(r.burial, 0.3)
+            let h = RockMeshes.restingHeights(r, terrain: terrain)
+            XCTAssertLessThan(h.bottom, h.ground - 0.25 * r.size.y, "sunk, not set down on the soil")
+            XCTAssertGreaterThan(h.top, h.ground)
+            checked += 1
+            if checked == 600 { break }
+        }
+        XCTAssertEqual(checked, 600)
+    }
+
+    /// Fragments are blocks, not pyramids or shards: the mesh fills a good part of its box at every
+    /// mesh resolution a camera sees (a tetrahedron fills 1/6, a pyramid 1/3, an ellipsoid 0.52).
+    /// Blocks with tapering flanks and a tilted top fill a little under 0.4.
+    func testRockShapesAreBlocky() {
+        func fill(_ g: MeshGeometry) -> Float {
+            var volume: Float = 0
+            for t in stride(from: 0, to: g.indices.count, by: 3) {
+                let a = g.vertices[Int(g.indices[t])].position, b = g.vertices[Int(g.indices[t + 1])].position
+                let c = g.vertices[Int(g.indices[t + 2])].position
+                volume += simd_dot(a, simd_cross(b, c)) / 6
+            }
+            return abs(volume)      // the geometry spans the unit box
+        }
+        var fills: [Float] = []
+        for index in 0..<RockScatter.shapeCount {
+            let s = RockMeshes.shape(index)
+            for sub in 1...2 {
+                let m = RockMeshes.geometry(RockMeshes.merged(s, subdivisions: sub), subdivisions: sub, kind: .basalt, colorScale: 0.25)
+                fills.append(fill(m))
+                print("Rock \(index) sub \(sub) fill \(fill(m))")
+                XCTAssertGreaterThan(fill(m), 0.38, "merged shape \(index) at subdivision \(sub)")
+            }
+            let big = fill(RockMeshes.geometry(s, subdivisions: 4, kind: .basalt, colorScale: 0.25))
+            fills.append(big)
+            XCTAssertGreaterThan(big, 0.36, "instanced shape \(index)")
+        }
+        print("Rock fill of the bounding box: \(fills.min()!) ... \(fills.max()!), mean \(fills.reduce(0, +) / Float(fills.count))")
     }
 
     /// Dusty dark stone at every LOD: no pale close-up or brightness jump when switching meshes.

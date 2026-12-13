@@ -41,11 +41,13 @@ enum TerrainBuilder {
         var perLevel = [Int](repeating: 0, count: TerrainDetail.rootLevel + 1)
         for t in tree.leaves { perLevel[t.level] += 1 }
         contentLog("  tiles per level: " + perLevel.enumerated().filter { $0.1 > 0 }.map { "L\($0.0) (\(String(format: "%.3g", tree.cellSize($0.0))) m): \($0.1)" }.joined(separator: ", "))
-        let generator = TerrainMeshGenerator(terrain: terrain, tree: tree, cellAt: { TerrainDetail.cell($0, layout: layout) })
+        var generator = TerrainMeshGenerator(terrain: terrain, tree: tree, cellAt: { TerrainDetail.cell($0, layout: layout) })
+        generator.decals = TreadDecals(field: terrain.printField, treadFoci: layout.treadFoci)
         let groups = timed("  ground mesh") { generator.buildMeshes() }
         for g in groups {
             var parts: [(MeshGeometry, MaterialID)] = []
             if !g.near.indices.isEmpty { parts.append((g.near, materials.near)) }
+            if !g.tread.indices.isEmpty { parts.append((g.tread, materials.tread)) }
             if !g.mid.indices.isEmpty { parts.append((g.mid, materials.far)) }
             guard !parts.isEmpty else { continue }
             let mesh = Mesh(name: g.name, parts: parts)
@@ -97,7 +99,7 @@ enum TerrainBuilder {
     /// Here the cells are 2.5 cm by the helmet, growing to ~15 cm 12 m out, and the surface is
     /// lifted 2 mm: within the window between the shadow map's bias below (~5 mm at 14°) and the
     /// GI rays' 1 cm start offset above. It lies over the coarse proxy, which rays no longer reach.
-    static func visorGround(terrain: LunarTerrain) -> [(name: String, near: MeshGeometry, mid: MeshGeometry)] {
+    static func visorGround(terrain: LunarTerrain) -> [(name: String, near: MeshGeometry, mid: MeshGeometry, tread: MeshGeometry)] {
         let centre = VisitorLayout.companion
         let radius: Float = 12
         let scale = TerrainDetail.meshScale
@@ -176,6 +178,8 @@ enum TerrainBuilder {
 
     struct Materials {
         let near: MaterialID
+        /// Print floors with the sole pattern (`TreadTextures`).
+        let tread: MaterialID
         let far: MaterialID
         let rock: MaterialID
         let rockVesicular: MaterialID
@@ -190,6 +194,11 @@ enum TerrainBuilder {
             n.baseColorTexture = scene.add(textures.nearAlbedo)
             n.normalTexture = scene.add(textures.nearNormal)
             near = scene.add(n)
+            let soles = TreadTextures.make()
+            n.name = "regolith.tread"
+            n.baseColorTexture = scene.add(soles.albedo)
+            n.normalTexture = scene.add(soles.normal)
+            tread = scene.add(n)
             var f = Material(name: "regolith.far", baseColor: SIMD3(repeating: scale), roughness: 1)
             f.shadingModel = .regolith
             f.baseColorTexture = scene.add(textures.farAlbedo)
@@ -302,7 +311,8 @@ enum TerrainBuilder {
             // Light edge wear and irregular swelling preserve angular fragments (the
             // low-resolution meshes would otherwise be crisp convex little cubes).
             let glass = kind == .glass
-            let g = RockMeshes.geometry(shapes[shape % shapes.count], subdivisions: sub, kind: kind, colorScale: Materials.rockColorScale,
+            let g = RockMeshes.geometry(RockMeshes.merged(shapes[shape % shapes.count], subdivisions: sub), subdivisions: sub, kind: kind,
+                                        colorScale: Materials.rockColorScale,
                                         tone: glass ? 1 : (pebble ? RockLook.pebbleTone : RockLook.smallTone),
                                         erosion: glass ? 0 : RockLook.smallErosion[shape % 3], dust: glass ? 0 : RockLook.smallDust,
                                         lumps: glass ? 0 : RockLook.smallLumps, topDust: glass ? 0 : RockLook.blockTopDust)
@@ -343,7 +353,8 @@ enum TerrainBuilder {
                 for k in (chunk * 64)..<min(candidates.count, chunk * 64 + 64) {
                     let i = candidates[k], r = rocks[i]
                     let small = !isInstanced(r)
-                    let shape = r.boulder ? RockMeshes.boulder(shapes[r.shape % shapes.count]) : shapes[r.shape % shapes.count]
+                    var shape = r.boulder ? RockMeshes.boulder(shapes[r.shape % shapes.count]) : shapes[r.shape % shapes.count]
+                    if small { shape = RockMeshes.merged(shape, subdivisions: RockFillet.subdivisions(r)) }
                     let unit = RockMeshes.geometry(shape, subdivisions: RockFillet.subdivisions(r), kind: r.kind,
                                                    colorScale: Materials.rockColorScale,
                                                    erosion: small ? RockLook.smallErosion[r.shape % 3] : 0,
@@ -374,7 +385,7 @@ enum TerrainBuilder {
                 continue
             }
             let key = cellKey(r.position)
-            let sub = r.diameter < 0.04 ? 0 : (r.diameter < 0.12 ? 1 : (r.diameter < 0.3 ? 2 : 3))
+            let sub = RockMeshes.mergedSubdivisions(r.diameter)
             let mat = r.kind == .glass ? materials.glass : materials.rock
             var entry = cells[key] ?? (MeshBatch(), MeshBatch())
             let pebble = r.diameter < 0.15

@@ -32,6 +32,9 @@ enum RockMeshes {
         var scoops: [SIMD4<Float>] = []
         var fresh: [SIMD3<Float>]      // directions of dark fresh faces
         var seed: UInt32
+        /// Sharpness of the soft blend of planes that shapes the worn fragments (a p-norm: higher
+        /// keeps flatter faces and tighter shoulders).
+        var blend: Float = 8
     }
 
     /// Unit icosphere directions, faces and vertex neighbours for subdivisions 0…5.
@@ -84,28 +87,35 @@ enum RockMeshes {
     static func shape(_ index: Int) -> Shape {
         var rng = SplitMix(seed: UInt64(index) &* 0x9E37_79B9 ^ 0x0C0B)
         let angular = index % 10 != 3 && index % 10 != 4 && index % 10 != 7 && index % 10 != 9   // four in ten sub-rounded
-        let count = angular ? 4 + Int(rng.unit() * 5) : 7 + Int(rng.unit() * 4)
+        let count = angular ? 2 + Int(rng.unit() * 4) : 3 + Int(rng.unit() * 3)
         var planes: [SIMD4<Float>] = []
-        if angular {
+        do {
             // Unequally spaced, oblique fracture faces around the fragment, rather than
             // three pairs of box sides. Stagger the roof fractures relative to the flanks;
             // there is no horizontal lid or rectangular shoulder to read as a cut block.
+            // Lunar fragments are blocky: steep joint faces round a broad, gently tilted top,
+            // its shoulders bevelled. Roofs of three steep planes met in a ridge or an apex and
+            // read as pyramids and shards in every view.
             let yaw = rng.unit() * 2 * .pi
-            let sides = 5 + index % 2
+            // Every fragment differs: three to six flanks, some tapering, a top anywhere from
+            // flat to steeply tilted and from a low slab to a tall block.
+            let sides = 3 + (index * 7 + 1) % 4
             for k in 0..<sides {
-                let a = yaw + (Float(k) + 0.3 * (rng.unit() - 0.5)) * 2 * .pi / Float(sides)
-                let n = simd_normalize(SIMD3<Float>(cos(a), rng.unit() * 0.8 - 0.35, sin(a)))
-                planes.append(SIMD4(n, 0.43 + 0.24 * rng.unit()))
+                let a = yaw + (Float(k) + 0.35 * (rng.unit() - 0.5)) * 2 * .pi / Float(sides)
+                let n = simd_normalize(SIMD3<Float>(cos(a), rng.unit() * 0.45 - 0.2, sin(a)))
+                planes.append(SIMD4(n, 0.4 + 0.2 * rng.unit()))
             }
+            let tilt = 0.6 * rng.unit(), ta = rng.unit() * 2 * .pi
+            planes.append(SIMD4(simd_normalize(SIMD3<Float>(tilt * cos(ta), 1, tilt * sin(ta))), 0.32 + 0.2 * rng.unit()))
             for k in 0..<3 {
                 let a = yaw + (Float(k) + 0.45) * 2 * .pi / 3
-                let n = simd_normalize(SIMD3<Float>(cos(a), 0.8 + 0.65 * rng.unit(), sin(a)))
-                planes.append(SIMD4(n, 0.43 + 0.18 * rng.unit()))
+                let n = simd_normalize(SIMD3<Float>(cos(a), 0.9 + 0.5 * rng.unit(), sin(a)))
+                planes.append(SIMD4(n, 0.5 + 0.12 * rng.unit()))
             }
         }
         for _ in 0..<count {
             let n = randomDirection(&rng)
-            planes.append(SIMD4(n, (angular ? 0.42 : 0.38) + 0.4 * rng.unit()))
+            planes.append(SIMD4(n, (angular ? 0.5 : 0.38) + (angular ? 0.3 : 0.4) * rng.unit()))
         }
         // A flatter underside so it sits, and on some a tilted top face so few planes meeting
         // high up do not make a pyramid (basalt blocks break along joints).
@@ -185,8 +195,24 @@ enum RockMeshes {
             let r = sqrt(max(0, 1 - z * z))
             fresh.append(SIMD3(r * cos(a), z, r * sin(a)))
         }
-        return Shape(planes: planes, rounding: angular ? 0.035 + 0.02 * rng.unit() : 0.055 + 0.02 * rng.unit(),
+        // Rounded-angular: every fracture edge worn to a few per cent of the size.
+        return Shape(planes: planes, rounding: angular ? 0.05 + 0.025 * rng.unit() : 0.06 + 0.02 * rng.unit(),
                      angular: angular, pits: pits, scoops: scoops, fresh: fresh, seed: UInt32(index))
+    }
+
+    /// Mesh subdivision of a merged rock under half a metre (rendered once, no LODs but one).
+    static func mergedSubdivisions(_ diameter: Float) -> Int {
+        diameter < 0.04 ? 0 : (diameter < 0.12 ? 1 : (diameter < 0.3 ? 2 : 3))
+    }
+
+    /// The shape a merged rock is drawn with. On a coarse icosphere (≤ 162 vertices) a hard
+    /// polytope is sampled into a few sharp facets, a shard or tetrahedron at every distance;
+    /// the soft blend of the same fracture planes keeps the block's proportions with worn,
+    /// rounded-angular edges instead.
+    static func merged(_ s: Shape, subdivisions: Int) -> Shape {
+        var m = s
+        if subdivisions <= 2 && s.angular { m.angular = false; m.blend = subdivisions == 2 ? 22 : 14 }
+        return m
     }
 
     /// A weathered boulder: lightly worn edges retain fracture shoulders at every LOD, and
@@ -282,10 +308,14 @@ enum RockMeshes {
                 var support: Float = 0
                 for p in s.planes {
                     let v = max(0, simd_dot(d, SIMD3(p.x, p.y, p.z))) / p.w
-                    let v2 = v * v, v4 = v2 * v2
-                    support += v4 * v4
+                    if s.blend == 8 {
+                        let v2 = v * v, v4 = v2 * v2
+                        support += v4 * v4
+                    } else {
+                        support += pow(v, s.blend)
+                    }
                 }
-                pts[i] = d * pow(max(support, 0.001), -0.125)
+                pts[i] = d * pow(max(support, 0.001), -1 / s.blend)
             }
         }
         // 2. Snap the vertices round each fracture edge and corner onto it.
