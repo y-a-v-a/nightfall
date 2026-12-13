@@ -94,8 +94,27 @@ enum LanderTextures {
         return f.amp * exp(-q * q) * taper
     }
 
-    /// The film's height (m) over one repeat, n × n texels: `foilFolds`, slow swells and a faint
-    /// crinkle.
+    /// The crumple of the film over one repeat (wrapping): `coarse`, long straight creases (5-35 cm,
+    /// their flanks 0.8-4 cm wide, tilted 3-7°) crossing every which way, so the film between them
+    /// breaks into flat polygonal facets 1-5 cm across; `fine`, the crinkle of thin film handled
+    /// and pressed down, facets of a few millimetres tilted 2-4°. Summed tents (`CrinkleField`)
+    /// have planar sides and sharp crests: each facet throws its own crisp glint of the sun, as
+    /// metallised Kapton does, where soft Gaussian wrinkles alone (the old map) shaded like paper
+    /// or cloth. (Short tents, as many as long ones, dented the film like hammered copper.)
+    /// (History: facets of 1-12 cm at 6-14° made camouflage blotches in shade; facets this
+    /// small break the tone at the crinkle's scale, a few pixels in the hero views.)
+    static let foilCrumple: (coarse: CrinkleField, fine: CrinkleField) = {
+        var rng = ContentRNG(seed: 0xC2A4)
+        let L = foilRepeat
+        let coarse = CrinkleField(size: SIMD2(L, L), density: 900, width: 0.006...0.035, length: 0.035...0.2,
+                                  slope: 0.035...0.085, rng: &rng, period: SIMD2(L, L), sizeSkew: 1.3)
+        let fine = CrinkleField(size: SIMD2(L, L), density: 9000, width: 0.0015...0.006, length: 0.004...0.02,
+                                slope: 0.035...0.07, rng: &rng, period: SIMD2(L, L))
+        return (coarse, fine)
+    }()
+
+    /// The film's height (m) over one repeat, n × n texels: `foilFolds`, slow swells, the crumple
+    /// (`foilCrumple`) and a faint crinkle.
     static func foilHeight(n: Int) -> [Float] {
         let L = foilRepeat
         let folds = foilFolds
@@ -126,7 +145,8 @@ enum LanderTextures {
         }
         // RMS slope of the swells ~0.012.
         let norm = 1 / sqrt(waves.reduce(0) { $0 + $1.amp * $1.amp * 0.5 })
-        let swell: Float = 0.012 * L / (2 * .pi) * 0.35
+        let swell: Float = 0.012 * L / (2 * .pi) * 0.25
+        let crumple = foilCrumple
         var h = [Float](repeating: 0, count: n * n)
         h.withUnsafeMutableBufferPointer { buf in
             let base = buf.baseAddress!
@@ -145,7 +165,11 @@ enum LanderTextures {
                     }
                     var w: Float = 0
                     for wv in waves { w += wv.amp * sin(2 * .pi * (wv.k.x * u + wv.k.y * v) / L + wv.phase) }
-                    base[y * n + x] = s + swell * norm * w + crinkle.height(p)
+                    // The film was crumpled more in some places than in others: smoother stretches
+                    // between harder-crushed ones, over 20-50 cm, so a panel is not one even texture.
+                    let crush = 0.75 + 0.5 * Noise.tileableFBM(u / L * 3, v / L * 3, period: 3, octaves: 2, seed: 0xC2A5)
+                    base[y * n + x] = s + swell * norm * w + crinkle.height(p) + crush * crumple.coarse.height(p)
+                        + (0.5 + 0.5 * crush) * crumple.fine.height(p)
                 }
             }
         }
@@ -155,14 +179,20 @@ enum LanderTextures {
     /// The slope of the film (d height / d u, d height / d v: metres per metre) per texel over one
     /// repeat (n × n, wrapping), from `foilHeight`.
     static func foilSlopeField(n: Int) -> [SIMD2<Float>] {
-        let h = foilHeight(n: n)
-        let texel = foilRepeat / Float(n)
+        slopeField(foilHeight(n: n), n: n, texel: foilRepeat / Float(n))
+    }
+
+    /// Central-difference slopes of an n × n height field (`texel` metres apart, wrapping).
+    static func slopeField(_ h: [Float], n: Int, texel: Float) -> [SIMD2<Float>] {
         var s = [SIMD2<Float>](repeating: .zero, count: n * n)
-        for y in 0..<n {
-            for x in 0..<n {
-                let l = y * n + (x + n - 1) % n, r = y * n + (x + 1) % n
-                let d = ((y + n - 1) % n) * n + x, u = ((y + 1) % n) * n + x
-                s[y * n + x] = SIMD2(h[r] - h[l], h[u] - h[d]) / (2 * texel)
+        s.withUnsafeMutableBufferPointer { buf in
+            let base = buf.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: n) { y in
+                for x in 0..<n {
+                    let l = y * n + (x + n - 1) % n, r = y * n + (x + 1) % n
+                    let d = ((y + n - 1) % n) * n + x, u = ((y + 1) % n) * n + x
+                    base[y * n + x] = SIMD2(h[r] - h[l], h[u] - h[d]) / (2 * texel)
+                }
             }
         }
         return s
@@ -176,9 +206,13 @@ enum LanderTextures {
     /// sky and sunlit ground; with the wrinkles at 0.8 (`LanderMaterials`) the sunlit panels keep
     /// their long highlights). (Broad patches of gloss made broad patches of crisp and blurred
     /// reflection: blotches.)
+    ///
+    /// Now 0.17-0.25 over the crumple (`foilCrumple`): thin metallised film is glossy, and its
+    /// crisp facets need a sharp lobe to glint; the blotches above came from tilts 10-30 cm across,
+    /// which the crumple breaks into facets of a few centimetres.
     static func foilGloss(_ u: Float, _ v: Float) -> Float {
         let n = Noise.tileableFBM(u * 16, v * 16, period: 16, octaves: 3, seed: 11)
-        return min(max(0.32 + 0.03 * (n - 0.5) * 2, 0.29), 0.35)
+        return min(max(0.21 + 0.04 * (n - 0.5) * 2, 0.17), 0.25)
     }
 
     /// Toksvig-filtered roughness: GGX α² of a texel grows by the spread of the unit normals it
@@ -192,41 +226,31 @@ enum LanderTextures {
         return sqrt(sqrt(alpha2 + 2 / kappa))
     }
 
-    /// The foil's normal map and its ORM (r = occlusion, g = roughness on a material roughness
-    /// of 1, b = metallic), both `size` square (2048 over a metre: ~0.5 mm a texel, for the close
-    /// views) so their mips line up. The normal map's mips are
-    /// the hardware's box filter (the mean of the normals, as `toksvig` assumes); the ORM's are
-    /// built here, each level's roughness Toksvig-filtered from the normals it covers. Under the
-    /// night work lamps the unfiltered crinkle sparkled: at 10-20 m one pixel covers a few
-    /// centimetres of film, and with the mean normal and the old sharp 0.1-0.25 roughness every
-    /// pixel whose few crinkles faced the lamp lit up on its own.
-    static func foilMaps(size n: Int = 2048) -> (normal: TextureAsset, orm: TextureAsset) {
-        let slope = foilSlopeField(n: n)
-        var normals = [SIMD3<Float>](repeating: SIMD3(0, 0, 1), count: n * n)
-        var npx = [UInt8](repeating: 255, count: n * n * 4)
-        for y in 0..<n {
-            for x in 0..<n {
-                // Same conventions as TextureGen.normalMap (+v is +row).
-                let g = slope[y * n + x]
-                let nn = simd_normalize(SIMD3<Float>(-g.x, -g.y, 1))
-                normals[y * n + x] = nn
-                let i = (y * n + x) * 4
-                npx[i] = UInt8((nn.x * 0.5 + 0.5) * 255 + 0.5)
-                npx[i + 1] = UInt8((nn.y * 0.5 + 0.5) * 255 + 0.5)
-                npx[i + 2] = UInt8((nn.z * 0.5 + 0.5) * 255 + 0.5)
-            }
+    /// Unit normals and their rgba8 pixels from a slope field (same conventions as
+    /// TextureGen.normalMap: +v is +row).
+    static func normalPixels(_ slope: [SIMD2<Float>]) -> (normals: [SIMD3<Float>], pixels: [UInt8]) {
+        var normals = [SIMD3<Float>](repeating: SIMD3(0, 0, 1), count: slope.count)
+        var npx = [UInt8](repeating: 255, count: slope.count * 4)
+        for i in slope.indices {
+            let g = slope[i]
+            let nn = simd_normalize(SIMD3<Float>(-g.x, -g.y, 1))
+            normals[i] = nn
+            npx[i * 4] = UInt8((nn.x * 0.5 + 0.5) * 255 + 0.5)
+            npx[i * 4 + 1] = UInt8((nn.y * 0.5 + 0.5) * 255 + 0.5)
+            npx[i * 4 + 2] = UInt8((nn.z * 0.5 + 0.5) * 255 + 0.5)
         }
-        let normal = TextureAsset(name: "lander.foil.normal", width: n, height: n, format: .rgba8Unorm, pixels: npx)
+        return (normals, npx)
+    }
 
+    /// An ORM texture (r = occlusion 1, g = roughness on a material roughness of 1, b = metallic 1)
+    /// over n × n `normals` whose resolved roughness is `roughness` per texel, with every mip
+    /// built here: each level's roughness Toksvig-filtered from the normals it covers.
+    /// `metallic` (optional, per texel) goes in blue, box-averaged down the mips.
+    static func filteredORM(name: String, normals: [SIMD3<Float>], roughness: [Float], metallic: [Float]? = nil, n: Int) -> TextureAsset {
         // Level 0: the resolved roughness. Then 2 × 2 sums of normals and α² down to 1 × 1.
         var sumN = normals
-        var sumA2 = [Float](repeating: 0, count: n * n)
-        for y in 0..<n {
-            for x in 0..<n {
-                let r = foilGloss((Float(x) + 0.5) / Float(n), (Float(y) + 0.5) / Float(n))
-                sumA2[y * n + x] = r * r * r * r
-            }
-        }
+        var sumA2 = roughness.map { $0 * $0 * $0 * $0 }
+        var sumM = metallic ?? []
         var levels: [[UInt8]] = []
         var w = n, count: Float = 1
         while true {
@@ -235,50 +259,272 @@ enum LanderTextures {
                 let len = simd_length(sumN[i]) / count
                 let r = toksvig(meanNormalLength: len, alpha2: sumA2[i] / count)
                 px[i * 4 + 1] = UInt8(min(max(r, 0), 1) * 255 + 0.5)
+                if !sumM.isEmpty { px[i * 4 + 2] = UInt8(min(max(sumM[i] / count, 0), 1) * 255 + 0.5) }
             }
             levels.append(px)
             guard w > 1 else { break }
             let w2 = w / 2
             var nN = [SIMD3<Float>](repeating: .zero, count: w2 * w2), nA = [Float](repeating: 0, count: w2 * w2)
+            var nM = [Float](repeating: 0, count: sumM.isEmpty ? 0 : w2 * w2)
             for y in 0..<w2 {
                 for x in 0..<w2 {
                     let a = 2 * y * w + 2 * x, b = a + w
                     nN[y * w2 + x] = sumN[a] + sumN[a + 1] + sumN[b] + sumN[b + 1]
                     nA[y * w2 + x] = sumA2[a] + sumA2[a + 1] + sumA2[b] + sumA2[b + 1]
+                    if !sumM.isEmpty { nM[y * w2 + x] = sumM[a] + sumM[a + 1] + sumM[b] + sumM[b + 1] }
                 }
             }
-            sumN = nN; sumA2 = nA; w = w2; count *= 4
+            sumN = nN; sumA2 = nA; sumM = nM; w = w2; count *= 4
         }
-        let orm: TextureAsset
-        if let device = MTLCreateSystemDefaultDevice() {
-            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: n, height: n, mipmapped: true)
-            d.usage = [.shaderRead]
-            d.storageMode = .shared
-            let t = device.makeTexture(descriptor: d)!
-            t.label = "lander.foil.orm"
-            for (k, px) in levels.enumerated() where k < t.mipmapLevelCount {
-                let lw = max(1, n >> k)
-                px.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, lw, lw), mipmapLevel: k, withBytes: $0.baseAddress!,
-                                               bytesPerRow: lw * 4) }
-            }
-            orm = TextureAsset(name: "lander.foil.orm", texture: t)
-        } else {
-            orm = TextureAsset(name: "lander.foil.orm", width: n, height: n, format: .rgba8Unorm, pixels: levels[0])
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            return TextureAsset(name: name, width: n, height: n, format: .rgba8Unorm, pixels: levels[0])
         }
-        return (normal, orm)
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: n, height: n, mipmapped: true)
+        d.usage = [.shaderRead]
+        d.storageMode = .shared
+        let t = device.makeTexture(descriptor: d)!
+        t.label = name
+        for (k, px) in levels.enumerated() where k < t.mipmapLevelCount {
+            let lw = max(1, n >> k)
+            px.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, lw, lw), mipmapLevel: k, withBytes: $0.baseAddress!,
+                                           bytesPerRow: lw * 4) }
+        }
+        return TextureAsset(name: name, texture: t)
     }
 
-    /// Base-colour multiplier for every foil: nearly uniform, a faint film unevenness and the
-    /// odd fingerprint. Ageing is per panel (vertex tints), not blotches.
-    static func foilAlbedo(size: Int = 256) -> TextureAsset {
-        TextureGen.color(name: "lander.foil.albedo", width: size) { u, v in
-            let film = Noise.tileableFBM(u * 32, v * 32, period: 32, octaves: 2, seed: 22)
-            let smudge = Noise.tileableFBM(u * 12 + 3, v * 12, period: 12, octaves: 3, seed: 23)
-            var c = SIMD3<Float>(repeating: 0.95 + 0.05 * film)
-            if smudge > 0.78 { c *= SIMD3(0.96, 0.95, 0.94) }
-            return SIMD4(c, 1)
-        }
+    /// How far each texel of an n × n height field lies below its neighbourhood (a Gaussian-ish
+    /// blur of `radius` texels, wrapping), in units of the field's RMS of that: > 0 down a crease
+    /// or a valley between facets, < 0 along a ridge.
+    static func cavity(_ h: [Float], n: Int, radius: Int) -> [Float] {
+        let blur = boxBlur(h, n: n, radius: radius, passes: 2)
+        var c = [Float](repeating: 0, count: n * n)
+        var ss: Float = 0
+        for i in c.indices { c[i] = blur[i] - h[i]; ss += c[i] * c[i] }
+        let sigma = max(sqrt(ss / Float(c.count)), 1e-9)
+        for i in c.indices { c[i] /= sigma }
+        return c
     }
+
+    /// The foil's normal map, its ORM (r = occlusion, g = roughness on a material roughness
+    /// of 1, b = metallic) and its base-colour multiplier, all over one repeat of the film
+    /// (`foilHeight`). The normal map and ORM are `size` square (2048 over a metre: ~0.5 mm a
+    /// texel, for the close views) so their mips line up. The normal map's mips are
+    /// the hardware's box filter (the mean of the normals, as `toksvig` assumes); the ORM's are
+    /// built here, each level's roughness Toksvig-filtered from the normals it covers. Under the
+    /// night work lamps the unfiltered crinkle sparkled: at 10-20 m one pixel covers a few
+    /// centimetres of film, and with the mean normal and the old sharp 0.1-0.25 roughness every
+    /// pixel whose few crinkles faced the lamp lit up on its own.
+    ///
+    /// The base colour (half size) darkens the film down its creases (`cavity`, `foilCreaseShade`):
+    /// a crease of thin film is a fold the light reaches less of and that reflects some of what it
+    /// gets onto the film beside it; with a faint film unevenness and the odd fingerprint.
+    static func foilMaps(size n: Int = 2048) -> (normal: TextureAsset, orm: TextureAsset, albedo: TextureAsset) {
+        let height = foilHeight(n: n)
+        let slope = slopeField(height, n: n, texel: foilRepeat / Float(n))
+        let (normals, npx) = normalPixels(slope)
+        let normal = TextureAsset(name: "lander.foil.normal", width: n, height: n, format: .rgba8Unorm, pixels: npx)
+        var gloss = [Float](repeating: 0, count: n * n)
+        for y in 0..<n {
+            for x in 0..<n { gloss[y * n + x] = foilGloss((Float(x) + 0.5) / Float(n), (Float(y) + 0.5) / Float(n)) }
+        }
+        let orm = filteredORM(name: "lander.foil.orm", normals: normals, roughness: gloss, n: n)
+        // Creases over ~3 mm and the valleys between facets over ~1.5 cm.
+        let fine = cavity(height, n: n, radius: max(1, n / 512)), broad = cavity(height, n: n, radius: max(1, n / 128))
+        let m = n / 2
+        var apx = [UInt8](repeating: 255, count: m * m * 4)
+        for y in 0..<m {
+            for x in 0..<m {
+                var k: Float = 0
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let i = (2 * y + dy) * n + 2 * x + dx
+                    let c = foilCreaseShade.fine * min(max(fine[i] - 0.5, 0), 3) + foilCreaseShade.broad * min(max(broad[i], 0), 3)
+                    k += exp(-c) / 4
+                }
+                let u = (Float(x) + 0.5) / Float(m), v = (Float(y) + 0.5) / Float(m)
+                let film = Noise.tileableFBM(u * 32, v * 32, period: 32, octaves: 2, seed: 22)
+                let smudge = Noise.tileableFBM(u * 12 + 3, v * 12, period: 12, octaves: 3, seed: 23)
+                var c = SIMD3<Float>(repeating: (0.95 + 0.05 * film) * k)
+                if smudge > 0.78 { c *= SIMD3(0.96, 0.95, 0.94) }
+                let i = (y * m + x) * 4
+                for j in 0..<3 { apx[i + j] = UInt8(ColorMath.linearToSrgb(min(max(c[j], 0), 1)) * 255 + 0.5) }
+            }
+        }
+        let albedo = TextureAsset(name: "lander.foil.albedo", width: m, height: m, format: .rgba8Unorm_srgb, pixels: apx)
+        return (normal, orm, albedo)
+    }
+
+    /// Log-albedo per RMS of `cavity` down the film's creases (`fine`, over ~3 mm, above half an
+    /// RMS) and in the valleys between its facets (`broad`, over ~1.5 cm).
+    static let foilCreaseShade = (fine: Float(0.22), broad: Float(0.1))
+
+    // MARK: Footpad cover: crumpled gold film, partly under the dust thrown up at landing
+
+    /// The pad maps span this many metres of pad coordinates (x, z about the socket, centred): the
+    /// 0.94 m pad sits inside the uv disc of radius 0.5, so a pad may turn them any way.
+    static let padSpan: Float = 0.96
+    /// The tape over the lap where the cover's inner ring overlaps its outer one: centre radius and
+    /// width (m).
+    static let padTape = (radius: Float(0.283), width: Float(0.028))
+
+    /// The crumple of the pads' film (pad coordinates + `padSpan` / 2, not wrapping): hit at
+    /// landing, it is crushed harder than the stage's panels: long straight creases crossing into
+    /// facets 1-7 cm across tilted 4-10°, and crinkled finely over them.
+    static let padCrumple: (coarse: CrinkleField, fine: CrinkleField) = {
+        var rng = ContentRNG(seed: 0x9AD5)
+        let S = SIMD2<Float>(padSpan, padSpan)
+        let coarse = CrinkleField(size: S, density: 420, width: 0.01...0.05, length: 0.05...0.28, slope: 0.12...0.3, rng: &rng,
+                                  sizeSkew: 1.3)
+        let fine = CrinkleField(size: S, density: 6000, width: 0.002...0.008, length: 0.006...0.025, slope: 0.05...0.1, rng: &rng)
+        return (coarse, fine)
+    }()
+
+    /// How much of the pad's film is under tape at pad point p (0…1, soft over 3 mm at the edges):
+    /// a ring laid by hand, wandering a few millimetres either way and a little uneven in width.
+    @inline(__always) static func padTapeCover(_ p: SIMD2<Float>) -> Float {
+        let th = atan2(p.y, p.x)
+        let r = simd_length(p) + 0.003 * sin(3 * th + 0.7) + 0.0015 * sin(7 * th + 2.1)
+        let w = padTape.width * (1 + 0.08 * sin(5 * th + 1.3))
+        return 1 - CrinkleField.smooth((abs(r - padTape.radius) - w / 2) / 0.003 + 0.5)
+    }
+
+    /// The pad cover's relief (m) at pad point p: the crumple, smoothed under the tape, which
+    /// stands a fraction of a millimetre proud.
+    static func padHeight(_ p: SIMD2<Float>) -> Float {
+        let q = p + padSpan / 2
+        let tape = padTapeCover(p)
+        let c = padCrumple
+        return c.coarse.height(q) * (1 - 0.6 * tape) + c.fine.height(q) * (1 - 0.85 * tape) + 0.0005 * tape
+    }
+
+    /// The broad part of the relief, for the cover's mesh (1.6-2.5 cm cells): the coarse crumple
+    /// averaged over a ring 1.2 cm round p, so the mesh carries the big folds, not their aliases.
+    static func padMeshHeight(_ p: SIMD2<Float>) -> Float {
+        let q = p + padSpan / 2
+        var s = padCrumple.coarse.height(q)
+        for k in 0..<6 {
+            let a = Float(k) * .pi / 3
+            s += padCrumple.coarse.height(q + SIMD2(cos(a), sin(a)) * 0.012)
+        }
+        return s / 7
+    }
+
+    /// How thick the dust thrown up at landing lies on the pad at pad point p, with `cavity` how far
+    /// the film there lies below its neighbourhood (`cavity`, RMS units): 0 clean film, ~0.5 the
+    /// edge of a patch of soil (`padDustEdge`), 1 and more thick soil. Thick towards the rim, where
+    /// the soil the pad dug into splashed over it, and heavier on the side it slid to (`side`, a
+    /// pad-coordinate angle); thin and patchy towards the socket, the engine's blast having
+    /// scoured it; streaked radially by the spray and caught in the creases. Seeded per pad.
+    static func padDust(_ p: SIMD2<Float>, cavity: Float, side: Float, seed: UInt32) -> Float {
+        let r = simd_length(p)
+        let th = atan2(p.y, p.x)
+        let rim = pow(CrinkleField.smooth((r - 0.14) / 0.31), 1.4)
+        let lean = 1 + 0.3 * cos(th - side)
+        let patches = Noise.fbm(p.x / 0.09, p.y / 0.09, octaves: 4, seed: seed)
+        // Streaks: noise long along the radius, narrow across it.
+        // (Blended across the cut at ±π with the same noise a turn on, so it has no seam.)
+        let w = 0.5 * CrinkleField.smooth((abs(th) - (.pi - 0.5)) / 0.5)
+        let alt = th - 2 * .pi * (th < 0 ? -1 : 1)
+        let streak = Noise.fbm(th * r / 0.012, r / 0.09, octaves: 3, seed: seed &+ 1) * (1 - w)
+            + Noise.fbm(alt * r / 0.012, r / 0.09, octaves: 3, seed: seed &+ 1) * w
+        let splash = CrinkleField.smooth((r - 0.43) / 0.035)
+        return 0.62 * rim * lean + 0.55 * patches + 0.04 * streak + 0.09 * min(max(cavity, 0), 3) + 0.12 * splash - 0.08
+    }
+
+    /// The dust's thickness at the edge of a patch of soil (`padDust`); below it, down to
+    /// `padDustFilm`, the film is dulled by a haze of fines.
+    static let padDustEdge: Float = 0.5, padDustFilm: Float = 0.36
+
+    struct PadMaps {
+        var normal: TextureAsset
+        var orm: TextureAsset
+        /// The film's colour (gold, darker down the creases, greyed where dust hazes it).
+        var film: TextureAsset
+        /// The soil over it: grey, alpha its coverage (alpha-tested at 0.5).
+        var dust: TextureAsset
+        /// Mean of `dust`'s colour (linear) where it covers.
+        var dustMean: Float
+    }
+
+    /// The pad cover's maps over `padSpan` (`size` square for the relief, half that for the
+    /// colours): the crumple (`padHeight`), the film's roughness 0.24-0.3 Toksvig-filtered and
+    /// rising to 0.6 with a third of the metal gone under a haze of dust, and the dust's coverage
+    /// (`padDust`). One set for the four pads, each turning it its own way (`padDustSide`: the
+    /// side the dust leans to is fixed in the maps).
+    static func padMaps(size n: Int = 2048) -> PadMaps {
+        var h = [Float](repeating: 0, count: n * n)
+        h.withUnsafeMutableBufferPointer { buf in
+            let base = buf.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: n) { y in
+                for x in 0..<n {
+                    let p = (SIMD2(Float(x), Float(y)) + 0.5) / Float(n) * padSpan - padSpan / 2
+                    base[y * n + x] = padHeight(p)
+                }
+            }
+        }
+        let texel = padSpan / Float(n)
+        let (normals, npx) = normalPixels(slopeField(h, n: n, texel: texel))
+        let fine = cavity(h, n: n, radius: max(1, n / 384)), broad = cavity(h, n: n, radius: max(1, n / 96))
+        func pad(_ x: Int, _ y: Int) -> SIMD2<Float> { (SIMD2(Float(x), Float(y)) + 0.5) / Float(n) * padSpan - padSpan / 2 }
+        // Dust thickness per texel.
+        var dust = [Float](repeating: 0, count: n * n)
+        dust.withUnsafeMutableBufferPointer { buf in
+            let base = buf.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: n) { y in
+                for x in 0..<n {
+                    let i = y * n + x
+                    base[i] = padDust(pad(x, y), cavity: 0.5 * fine[i] + broad[i], side: padDustSide, seed: 0x5A1D)
+                }
+            }
+        }
+        var rough = [Float](repeating: 0.27, count: n * n), metal = rough
+        for i in rough.indices {
+            let film = CrinkleField.smooth((dust[i] - padDustFilm) / (padDustEdge - padDustFilm))
+            let tape = padTapeCover(pad(i % n, i / n))
+            rough[i] = 0.15 + 0.03 * tape + 0.4 * film
+            metal[i] = 1 - 0.35 * film
+        }
+        // Metal under the haze: a third of it gone (the ORM's blue).
+        let ormAsset = filteredORM(name: "lander.pad.orm", normals: normals, roughness: rough, metallic: metal, n: n)
+        let m = n / 2
+        var film = [UInt8](repeating: 255, count: m * m * 4), soil = film
+        var soilSum: Float = 0, soilCount: Float = 0
+        let gold = SIMD3<Float>(0.80, 0.58, 0.2), haze = SIMD3<Float>(0.2, 0.19, 0.175), tapeGold = SIMD3<Float>(0.74, 0.52, 0.17)
+        for y in 0..<m {
+            for x in 0..<m {
+                var shade: Float = 0, d: Float = 0
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let i = (2 * y + dy) * n + 2 * x + dx
+                    let c = 0.26 * min(max(fine[i] - 0.5, 0), 3) + 0.12 * min(max(broad[i], 0), 3)
+                    shade += exp(-c) / 4
+                    d += dust[i] / 4
+                }
+                let p = (SIMD2(Float(x), Float(y)) + 0.5) / Float(m) * padSpan - padSpan / 2
+                let tape = padTapeCover(p)
+                let hz = CrinkleField.smooth((d - padDustFilm) / (padDustEdge - padDustFilm))
+                var c = (gold * (1 - tape) + tapeGold * tape) * shade
+                c = c * (1 - 0.8 * hz) + haze * (0.8 * hz)
+                let i = (y * m + x) * 4
+                for k in 0..<3 { film[i + k] = UInt8(ColorMath.linearToSrgb(min(max(c[k], 0), 1)) * 255 + 0.5) }
+                // The soil: a little lighter where it lies thick, mottled, darker down the creases.
+                let mott = 0.6 * Noise.fbm(p.x / 0.02, p.y / 0.02, octaves: 3, seed: 0x5A1E) + 0.4 * Noise.fbm(p.x / 0.003, p.y / 0.003, octaves: 2, seed: 0x5A1F)
+                let g = (0.88 + 0.12 * min(max((d - padDustEdge) / 0.6, 0), 1) + 0.22 * mott) * (0.6 + 0.4 * shade)
+                let s = SIMD3<Float>(g, g * 0.985, g * 0.96)
+                for k in 0..<3 { soil[i + k] = UInt8(ColorMath.linearToSrgb(min(max(s[k], 0), 1)) * 255 + 0.5) }
+                // Coverage: an edge a few tenths of a millimetre wide at the edge thickness.
+                let a = min(max(0.5 + (d - padDustEdge) / 0.06, 0), 1)
+                soil[i + 3] = UInt8(a * 255 + 0.5)
+                if a > 0.5 { soilSum += s.x; soilCount += 1 }
+            }
+        }
+        return PadMaps(normal: TextureAsset(name: "lander.pad.normal", width: n, height: n, format: .rgba8Unorm, pixels: npx),
+                       orm: ormAsset,
+                       film: TextureAsset(name: "lander.pad.film", width: m, height: m, format: .rgba8Unorm_srgb, pixels: film),
+                       dust: TextureAsset(name: "lander.pad.dust", width: m, height: m, format: .rgba8Unorm_srgb, pixels: soil),
+                       dustMean: soilCount > 0 ? soilSum / soilCount : 1)
+    }
+
+    /// The side (pad-coordinate angle) the dust in `padMaps` leans to.
+    static let padDustSide: Float = 0.6
 
     // MARK: Black blanket (black Kapton, painted Inconel), one repeat = 1 m
 
@@ -319,23 +565,29 @@ enum LanderTextures {
 
     /// Separable box blur, wrapping, `passes` times (3 passes ≈ a Gaussian of σ ≈ radius).
     static func boxBlur(_ src: [Float], n: Int, radius r: Int, passes: Int) -> [Float] {
+        // A running sum along each row, then each column (the same sums as a loop over the window).
         var a = src
+        let inv = 1 / Float(2 * r + 1)
+        func pass(_ src: [Float], _ dst: inout [Float], stride: Int, step: Int) {
+            src.withUnsafeBufferPointer { sb in
+                dst.withUnsafeMutableBufferPointer { db in
+                    let s0 = sb.baseAddress!, d0 = db.baseAddress!
+                    DispatchQueue.concurrentPerform(iterations: n) { line in
+                        let o = line * stride
+                        var s: Float = 0
+                        for k in -r...r { s += s0[o + ((k % n + n) % n) * step] }
+                        for x in 0..<n {
+                            d0[o + x * step] = s * inv
+                            s += s0[o + ((x + r + 1) % n) * step] - s0[o + ((x - r + n * (r / n + 1)) % n) * step]
+                        }
+                    }
+                }
+            }
+        }
+        var tmp = a
         for _ in 0..<passes {
-            var tmp = a
-            for y in 0..<n {
-                for x in 0..<n {
-                    var s: Float = 0
-                    for k in -r...r { s += a[y * n + (x + k + n) % n] }
-                    tmp[y * n + x] = s / Float(2 * r + 1)
-                }
-            }
-            for y in 0..<n {
-                for x in 0..<n {
-                    var s: Float = 0
-                    for k in -r...r { s += tmp[((y + k + n) % n) * n + x] }
-                    a[y * n + x] = s / Float(2 * r + 1)
-                }
-            }
+            pass(a, &tmp, stride: n, step: 1)
+            pass(tmp, &a, stride: 1, step: n)
         }
         return a
     }
@@ -506,7 +758,7 @@ enum LanderTextures {
                             // Albedo (linear): film, a little darker down the groove; grey thread.
                             let tone = 1 + 0.08 * (Noise.tileableFBM(s * 6, t * 6, period: 6, octaves: 3, seed: 91) - 0.5) * 2
                             var c = film * tone * (1 - 0.25 * groove)
-                            c = c * (1 - thread) + SIMD3(0.085, 0.085, 0.08) * thread
+                            c = c * (1 - thread) + SIMD3(0.065, 0.065, 0.06) * thread
                             let i = (y * n + x) * 4
                             for k in 0..<3 { ap[i + k] = UInt8(ColorMath.linearToSrgb(min(max(c[k], 0), 1)) * 255 + 0.5) }
                             // ORM: occlusion, roughness, metallic.
@@ -591,7 +843,7 @@ enum LanderTextures {
     // MARK: MESA thermal blanket (white beta cloth over the insulation), one repeat = 0.5 m
 
     /// Stitch lines per repeat each way: the blanket is quilted in 12.5 cm squares.
-    static let betaQuilt: Float = 4
+    static let betaQuilt: Float = 2
 
     /// The MESA blanket's relief (m) at tile point (u, v) ∈ [0, 1)²: low cushions between the stitch lines,
     /// a groove where the thread pulls the layers together, a tack at every crossing, soft
@@ -600,11 +852,11 @@ enum LanderTextures {
         let q = betaQuilt
         let fu = (u * q).truncatingRemainder(dividingBy: 1), fv = (v * q).truncatingRemainder(dividingBy: 1)
         // Cushion: domed between the lines, pulled down into them.
-        let cushion = 0.0028 * pow(max(sin(.pi * fu) * sin(.pi * fv), 0), 0.45)
+        let cushion = 0.0045 * pow(max(sin(.pi * fu) * sin(.pi * fv), 0), 0.6)
         let du = min(fu, 1 - fu) / q * 0.5, dv = min(fv, 1 - fv) / q * 0.5   // metres to the nearest line
-        let groove = 0.0006 * (exp(-(du / 0.0015) * (du / 0.0015)) + exp(-(dv / 0.0015) * (dv / 0.0015)))
-        let tack = 0.0008 * exp(-(du * du + dv * dv) / (0.004 * 0.004))
-        let wrinkle = 0.0016 * Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 4, seed: 141)
+        let groove = 0.0006 * (exp(-(du / 0.003) * (du / 0.003)) + exp(-(dv / 0.003) * (dv / 0.003)))
+        let tack = 0.0006 * exp(-(du * du + dv * dv) / (0.004 * 0.004))
+        let wrinkle = 0.0028 * Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 4, seed: 141)
         let weave = 0.00005 * (sin(u * 2 * .pi * 128) * sin(v * 2 * .pi * 128))
         return cushion - groove - tack + wrinkle + weave
     }
@@ -625,12 +877,12 @@ enum LanderTextures {
             let (line, tack) = lines(u, v)
             let grime = Noise.tileableFBM(u * 5 + 0.7, v * 5, period: 5, octaves: 4, seed: 142)
             let smudge = Noise.tileableFBM(u * 14, v * 14 + 0.3, period: 14, octaves: 3, seed: 143)
-            var c = SIMD3<Float>(0.6, 0.585, 0.55)
+            var c = SIMD3<Float>(0.66, 0.645, 0.61)
             // Dust worked into the weave in broad patches, finer smudges where it was handled.
             let dust = min(max((grime - 0.45) * 1.6, 0), 0.4) + min(max((smudge - 0.62) * 1.5, 0), 0.2)
             c = c * (1 - dust) + SIMD3(0.3, 0.285, 0.26) * dust
-            c *= 1 - 0.18 * line
-            c *= 1 - 0.35 * tack
+            c *= 1 - 0.07 * line
+            c *= 1 - 0.15 * tack
             return SIMD4(c, 1)
         }
         let normal = TextureGen.normalMap(name: "lander.beta.normal", width: n, texelSize: 0.5 / Float(n), strength: 1) { u, v in
@@ -638,7 +890,7 @@ enum LanderTextures {
         }
         let orm = TextureGen.orm(name: "lander.beta.orm", width: n / 2) { u, v in
             let (line, tack) = lines(u, v)
-            return SIMD3(1 - 0.25 * line - 0.3 * tack, 1 - 0.05 * line, 1)
+            return SIMD3(1 - 0.12 * line - 0.15 * tack, 1 - 0.05 * line, 1)
         }
         return (albedo, normal, orm)
     }

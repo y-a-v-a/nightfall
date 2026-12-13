@@ -15,6 +15,7 @@ struct LanderMaterials {
     let silver: MaterialID      // aluminised Mylar, nickel foil, bare foil (dark tints: the pad rims)
     let black: MaterialID       // black Kapton / painted Inconel blankets, secondary struts
     let quilt: MaterialID       // the quilted black blankets: stitched diamonds, tie-down buttons
+    let blackWrap: MaterialID   // black film wrapped round struts and rods: crinkled, semi-gloss
     let aluminium: MaterialID   // ladder, porch, MESA frame, tubes
     let darkMetal: MaterialID   // fittings, bolts, mechanisms
     let bell: MaterialID        // descent engine nozzle extension
@@ -25,8 +26,9 @@ struct LanderMaterials {
     let satin: MaterialID       // MESA pallet structure
     let mylar: MaterialID       // MESA covers: aluminised Mylar blanket, satin
     let beta: MaterialID        // MESA thermal blankets: quilted white beta cloth
-    let rim: MaterialID         // footpad rims: rough crumpled nickel foil
-    let padFilm: MaterialID     // footpad tops: gold film dulled with dust
+    let rim: MaterialID         // footpad rims: thin aluminium lip, satin, scuffed
+    let padFilm: MaterialID     // footpad tops: crumpled gold film, hazed with dust in places
+    let padDust: MaterialID     // the soil lying on the footpad tops (alpha-tested patches)
 
     /// Vertex tints (multiplied with the base colours above).
     enum Tint {
@@ -57,24 +59,26 @@ struct LanderMaterials {
         let foilMaps = LanderTextures.foilMaps()
         let foilNormal = scene.add(foilMaps.normal)
         let foilORM = scene.add(foilMaps.orm)
-        let foilAlbedo = scene.add(LanderTextures.foilAlbedo())
+        let foilAlbedo = scene.add(foilMaps.albedo)
 
-        // The roughness is in the ORM texture (0.29-0.35 where the wrinkles are resolved, a little
-        // wider in its distant mips: `LanderTextures.foilMaps`), so the material's is a scale.
+        // The roughness is in the ORM texture (0.17-0.25 where the crumple is resolved, wider in
+        // its distant mips: `LanderTextures.foilMaps`), so the material's is a scale.
         func foil(_ name: String, _ color: SIMD3<Float>, roughness: Float = 1) -> MaterialID {
-            // Kapton is a tinted film over the aluminium, not bare metal: a fifth of diffuse body
-            // gives a panel in shade a calm amber floor under its reflections of the ground and
-            // the black sky. (A tenth, over sharper facets, left facets mirroring the sky near
-            // black beside ones mirroring the ground: black-and-orange camouflage.)
-            var m = Material(name: name, baseColor: color, metallic: 0.8, roughness: roughness)
+            // Kapton is a tinted film over the aluminium: a mirror seen through amber, with a little
+            // diffuse body (a tenth) from the film's haze, so a panel in shade keeps an amber floor
+            // under its reflections of the ground and the black sky. (A fifth of diffuse read as
+            // paper; a tenth over facets 10-30 cm across made black-and-orange camouflage in shade,
+            // which the crumple's few-centimetre facets break into the fine broken tone of foil.)
+            var m = Material(name: name, baseColor: color, metallic: 0.9, roughness: roughness)
             m.baseColorTexture = foilAlbedo
             m.normalTexture = foilNormal
             m.ormTexture = foilORM
-            // The wrinkles at 0.8 and the satin at ~0.32 (`LanderTextures.foilGloss`): in shade, with the
-            // full relief and 0.25, each wrinkle flank tilted up mirrored the black sky and each one
-            // tilted down the sunlit ground beyond the stage's shadow, and the panels showed dappled,
-            // leaf-like blotches; in sun the wrinkles' long highlights are much the same.
-            m.normalScale = 0.8
+            // The full relief: the crumple's facets of a few centimetres (`LanderTextures.foilCrumple`)
+            // and a glossy ~0.21 (`LanderTextures.foilGloss`) give the crisp glints and the fine
+            // broken tone of thin metallised film. (Long soft wrinkles at 0.8 under a satin 0.32
+            // shaded like paper or cloth; the shade blotches of the earlier facets came from tilts
+            // 10-30 cm across, which the crumple breaks up.)
+            m.normalScale = 1
             return scene.add(m)
         }
         amber = foil("lander.foil.amber", SIMD3(0.62, 0.30, 0.10))
@@ -113,6 +117,17 @@ struct LanderMaterials {
         m.normalScale = 0.25
         m.ormTexture = scene.add(LanderTextures.blackORM())
         black = scene.add(m)
+
+        // Black film wrapped tight round the secondary struts and rods: the same film as the
+        // blankets but thin and crumpled, so it takes the foil's crinkle (`LanderTextures.foilMaps`)
+        // and a semi-gloss (~0.34, the foil's 0.21 scaled): each facet a dull sheen of the sky light
+        // or the ground, where the blankets' matte lobe made the struts flat black shapes in shade.
+        m = Material(name: "lander.wrap.black", baseColor: SIMD3(0.034, 0.028, 0.022), metallic: 0.8, roughness: 1.6)
+        m.baseColorTexture = foilAlbedo
+        m.normalTexture = foilNormal
+        m.ormTexture = foilORM
+        m.normalScale = 0.8
+        blackWrap = scene.add(m)
 
         // The quilted panels: the same film, stitched. The texture carries the whole look (film,
         // thread, buttons: `LanderTextures.quiltMaps`), laid on the quilt's lattice so the
@@ -180,26 +195,39 @@ struct LanderMaterials {
         m.ormTexture = scene.add(betaMaps.orm)
         beta = scene.add(m)
 
-        // The footpads' rolled rims: nickel foil crumpled over the honeycomb and scuffed with soil
-        // when the pads slid in: rough (0.85) and not much metal left showing. Looking into the sun, at the foil's
-        // satin 0.25 (and still at 0.55) the whole ring of the lip lit up at once, a glowing halo
-        // round each pad. The foil's normal map at a lower scale keeps the crumple in the light.
-        m = Material(name: "lander.pad.rim", baseColor: SIMD3(0.42, 0.42, 0.4), metallic: 0.4, roughness: 0.85)
-        m.normalTexture = foilNormal
-        m.normalScale = 0.6
+        // The footpads' rims: the honeycomb dish's thin rolled aluminium lip, satin and scuffed by
+        // the soil it slid through (`LanderGear.footpad`: the soil line greys it). Looking into the
+        // sun the lip carries a thin line of highlight; the old fat crumpled-foil rim, at the foil's
+        // satin, lit up as a glowing halo round each pad, and matte (0.85) it read as grey rubber.
+        m = Material(name: "lander.pad.rim", baseColor: SIMD3(0.55, 0.55, 0.54), metallic: 0.9, roughness: 0.4)
+        m.normalTexture = aluNormal
+        m.ormTexture = scene.add(LanderTextures.aluminiumORM())
         rim = scene.add(m)
 
-        // The gold film over the footpads, filmed over with the dust the pads threw up as they
-        // landed and slid: it scatters the light as the soil does (`ShadingModel.regolith`: no
-        // specular lobe), about twice as bright and warmed by the gold under it. The sun is 14° up,
-        // so looking into it the pad tops lie at the mirror angle: as satin gold film (and still at
-        // roughness 0.72, a third metallic) every one was a blown-out disc, like a lamp on the
-        // ground, against the soil that is dim towards the sun.
-        m = Material(name: "lander.pad.film", baseColor: SIMD3(0.24, 0.175, 0.075), roughness: 0.95)
-        m.shadingModel = .regolith
-        m.baseColorTexture = foilAlbedo
-        m.normalTexture = foilNormal
-        m.normalScale = 0.7
+        // The footpads' cover: gold Kapton crumpled at landing (`LanderTextures.padMaps`: facets of a
+        // few centimetres between sharp creases, a tape ring over the lap), its colour and gloss
+        // in the maps: gold, darker down the creases, hazed grey and dulled where a film of fines
+        // lies on it. The sun is 14° up, so looking into it the pad tops lie at the mirror angle:
+        // a smooth satin film (and still at roughness 0.72) was a blown-out disc, like a lamp on
+        // the ground. The crumple tilts most facets off that angle, and the dust covers half the
+        // film, so what is left at it glints in a scatter of small facets.
+        let padMaps = LanderTextures.padMaps()
+        let padNormal = scene.add(padMaps.normal)
+        m = Material(name: "lander.pad.film", baseColor: SIMD3(0.8, 0.8, 0.8), metallic: 0.85, roughness: 1)
+        m.baseColorTexture = scene.add(padMaps.film)
+        m.normalTexture = padNormal
+        m.ormTexture = scene.add(padMaps.orm)
         padFilm = scene.add(m)
+
+        // The soil on the pad tops: grey, the soil's own tone and photometry (`ShadingModel.regolith`),
+        // in patches (the dust map's alpha), lying in the film's creases (its normal map, softened).
+        m = Material(name: "lander.pad.dust", baseColor: SIMD3(0.105, 0.1, 0.094) / padMaps.dustMean, roughness: 1)
+        m.shadingModel = .regolith
+        m.baseColorTexture = scene.add(padMaps.dust)
+        m.alphaMode = .mask
+        m.alphaCutoff = 0.5
+        m.normalTexture = padNormal
+        m.normalScale = 0.6
+        padDust = scene.add(m)
     }
 }
