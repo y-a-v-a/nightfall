@@ -88,8 +88,11 @@ enum FlagBuilder {
         let W: Float = 1.52, H: Float = 0.91
         let ns = 120, nt = 72
         let seed = UInt32(truncatingIfNeeded: rng.next())
-        // Fold line for the fly-bottom corner, in cloth coordinates.
-        let f0 = SIMD2<Float>(W - 0.42, H), f1 = SIMD2<Float>(W, H - 0.33)
+        // Fold line for the fly-bottom corner, in cloth coordinates: at 45° to the hem, so the stripes
+        // on the turned-back flap (its back, the design mirrored) run square across those under it,
+        // as a folded corner of a striped cloth does. (At 38° they lay at 76°, and with no visible turn
+        // of the cloth at the crease the flap read as a texture-mapping error.)
+        let f0 = SIMD2<Float>(W - 0.38, H), f1 = SIMD2<Float>(W, H - 0.38)
         let fd = simd_normalize(f1 - f0)
         let fn = SIMD2<Float>(fd.y, -fd.x)   // points towards the corner side? checked below
         let cornerSide: Float = simd_dot(SIMD2(W, H) - f0, fn) > 0 ? 1 : -1
@@ -112,8 +115,11 @@ enum FlagBuilder {
                     let q = SIMD2(s, t) - fn * cornerSide * side
                     s = q.x; t = q.y
                     side = 0
-                    lifted = 0.0035   // the crease: half way up the turn of the fold
+                    lifted = 0.005   // the crease: half way up the turn of the fold
                 }
+                // The cloth under the crease rises into the turn of the fold, so the folded edge is a
+                // rounded lip with its own highlight and shadow, not a printed line.
+                if side < 0 && side > -0.04 { lifted = 0.0042 * pow(1 + side / 0.04, 2) }
                 flap.append(side > 0)
                 // The texture follows the cloth point, the snapped one on the crease included (with
                 // the grid's uv there the stripes jogged a cell sideways all along the fold).
@@ -168,6 +174,9 @@ enum FlagBuilder {
                 var dust = Dust.valley * low * (ripple < -0.3 ? 1 : 0.6)
                 dust = max(dust, Dust.edge * (1 - ItemWeather.smooth(0.0, Dust.edgeWidth, edge)))
                 if lifted > 0 && side == 0 { dust = max(dust, Dust.edge * 0.8) }
+                // The turned-back flap shows the cloth's back, its print paler and greyer, and has
+                // held more dust on its raised edges.
+                if side > 0 { dust = max(dust, Dust.flap * (0.5 + 0.5 * ItemWeather.smooth(0.08, 0.25, side))) }
                 dust = min(1, dust * (0.4 + 0.8 * patchy) + Dust.film * patchy)
                 // Vertex colour multiplies the cloth's texture, channel by channel: it takes the design's
                 // colour at this point most of the way to the soil's grey (a red stripe greys, it does not
@@ -175,8 +184,19 @@ enum FlagBuilder {
                 let d = ItemTextures.flagDesign(x: uv.x * W, y: uv.y * H, texel: 0.01)
                 let design = simd_mix(simd_mix(ItemTextures.flagWhite, ItemTextures.flagRed, SIMD3(repeating: d.red)),
                                       ItemTextures.flagBlue, SIMD3(repeating: d.blue))
-                let soil = simd_min(SIMD3(repeating: 1), SIMD3(repeating: Dust.albedo) / simd_max(design, SIMD3(repeating: 0.05)))
-                let mul = simd_mix(SIMD3(repeating: 1), soil, SIMD3(repeating: dust * Dust.strength))
+                // Along the fly and bottom hems the soil has drifted over the cloth: there the dust goes to the
+                // soil's own tone (`ItemWeather.dustAlbedo`), so the edge fades into the ground in a lumpy
+                // band instead of ending as a clean cut line (the settled dust elsewhere is paler, finer).
+                let drift = (1 - ItemWeather.smooth(0.0, Dust.driftWidth * (0.5 + lumpy), edge)) * (0.6 + 0.4 * patchy)
+                let target = simd_mix(SIMD3(repeating: Dust.albedo), ItemWeather.dustAlbedo, SIMD3(repeating: drift))
+                let soil = simd_min(SIMD3(repeating: 1), target / simd_max(design, SIMD3(repeating: 0.05)))
+                var mul = simd_mix(SIMD3(repeating: 1), soil, SIMD3(repeating: max(dust * Dust.strength, drift)))
+                // The flap shows the cloth's back: the print came through, greyer than the face.
+                if side > 0 {
+                    let grey = SIMD3(repeating: simd_dot(design, SIMD3(0.2126, 0.7152, 0.0722)) * 1.1)
+                    mul *= simd_mix(SIMD3(repeating: 1), simd_min(SIMD3(repeating: 1), grey / simd_max(design, SIMD3(repeating: 0.05))),
+                                    SIMD3(repeating: Dust.flapGrey))
+                }
                 g.vertices.append(Vertex(position: SIMD3(p2.x, h, p2.y), normal: SIMD3(0, 1, 0), uv0: uv,
                                          color: ColorMath.packRGBA8(SIMD4(mul, 1))))
             }
@@ -228,8 +248,11 @@ enum FlagBuilder {
     /// bottom edges, a thin `film` in patches everywhere; at full cover the design is taken `strength` of
     /// the way to the soil's grey `albedo`.
     enum Dust {
-        static let valley: Float = 1, edge: Float = 1, edgeWidth: Float = 0.05, film: Float = 0.15
+        static let valley: Float = 1, edge: Float = 1, edgeWidth: Float = 0.07, film: Float = 0.3, flap: Float = 0.4
         static let albedo: Float = 0.24, strength: Float = 0.9
+        /// Soil drifted over the hems (to the soil's tone, within about `driftWidth` m), and how far the
+        /// flap's print is greyed (the cloth's back).
+        static let driftWidth: Float = 0.09, flapGrey: Float = 0.8
     }
 
     /// Height a sheet of cloth rests at over each point of a grid of ground positions (row-major,
