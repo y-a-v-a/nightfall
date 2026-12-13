@@ -311,7 +311,8 @@ enum TerrainBuilder {
             // Light edge wear and irregular swelling preserve angular fragments (the
             // low-resolution meshes would otherwise be crisp convex little cubes).
             let glass = kind == .glass
-            let g = RockMeshes.geometry(shapes[shape % shapes.count], subdivisions: sub, kind: kind, colorScale: Materials.rockColorScale,
+            let g = RockMeshes.geometry(RockMeshes.merged(shapes[shape % shapes.count], subdivisions: sub), subdivisions: sub, kind: kind,
+                                        colorScale: Materials.rockColorScale,
                                         tone: glass ? 1 : (pebble ? RockLook.pebbleTone : RockLook.smallTone),
                                         erosion: glass ? 0 : RockLook.smallErosion[shape % 3], dust: glass ? 0 : RockLook.smallDust,
                                         lumps: glass ? 0 : RockLook.smallLumps, topDust: glass ? 0 : RockLook.blockTopDust)
@@ -352,7 +353,8 @@ enum TerrainBuilder {
                 for k in (chunk * 64)..<min(candidates.count, chunk * 64 + 64) {
                     let i = candidates[k], r = rocks[i]
                     let small = !isInstanced(r)
-                    let shape = r.boulder ? RockMeshes.boulder(shapes[r.shape % shapes.count]) : shapes[r.shape % shapes.count]
+                    var shape = r.boulder ? RockMeshes.boulder(shapes[r.shape % shapes.count]) : shapes[r.shape % shapes.count]
+                    if small { shape = RockMeshes.merged(shape, subdivisions: RockFillet.subdivisions(r)) }
                     let unit = RockMeshes.geometry(shape, subdivisions: RockFillet.subdivisions(r), kind: r.kind,
                                                    colorScale: Materials.rockColorScale,
                                                    erosion: small ? RockLook.smallErosion[r.shape % 3] : 0,
@@ -383,7 +385,7 @@ enum TerrainBuilder {
                 continue
             }
             let key = cellKey(r.position)
-            let sub = r.diameter < 0.04 ? 0 : (r.diameter < 0.12 ? 1 : (r.diameter < 0.3 ? 2 : 3))
+            let sub = RockMeshes.mergedSubdivisions(r.diameter)
             let mat = r.kind == .glass ? materials.glass : materials.rock
             var entry = cells[key] ?? (MeshBatch(), MeshBatch())
             let pebble = r.diameter < 0.15

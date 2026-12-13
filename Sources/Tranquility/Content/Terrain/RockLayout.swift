@@ -1,3 +1,4 @@
+import DemoKit
 import Foundation
 import simd
 
@@ -54,6 +55,34 @@ enum RockScatter {
     /// The rays of coarse blocks from West Crater: lines from its centre, one passing
     /// north of the lander (AS11-37-5468), one south of it; the LM landed between them.
     static let rayTargets: [SIMD2<Float>] = [SIMD2(-200, -150), SIMD2(-220, 140), SIMD2(-150, 360), SIMD2(-100, -360)]
+
+    /// Rocks lie in clusters with bare stretches between (fragments of buried blocks broken up
+    /// together, ejecta of the small craters), not evenly sown: a log-normal field at 3-20 m,
+    /// scaled to a mean of 1 over the site and capped at `clumpingMax`.
+    static let clumpingMax: Float = 6
+
+    private static func clumpingRaw(_ p: SIMD2<Float>) -> Float {
+        let n = Noise.fbm(p.x / 11 + 17.3, p.y / 11 - 5.1, octaves: 3, seed: 61)
+            + 0.45 * Noise.perlin(p.x / 2.7 + 3.3, p.y / 2.7 - 1.1, seed: 62)
+        return exp(4.2 * n)
+    }
+
+    /// The scale that gives the capped field a mean of 1 (over a 340 m square round the site).
+    static let clumpingNorm: Float = {
+        var samples: [Float] = []
+        samples.reserveCapacity(10_000)
+        for j in 0..<100 { for i in 0..<100 { samples.append(clumpingRaw(SIMD2(Float(i) * 3.41 - 170, Float(j) * 3.37 - 170))) } }
+        var k: Float = 1 / (samples.reduce(0, +) / Float(samples.count))
+        for _ in 0..<6 {
+            let mean = samples.reduce(0) { $0 + min(clumpingMax, $1 * k) } / Float(samples.count)
+            k /= mean
+        }
+        return k
+    }()
+
+    static func clumping(_ p: SIMD2<Float>) -> Float {
+        min(clumpingMax, clumpingRaw(p) * clumpingNorm)
+    }
 
     /// Density multiplier for blocks ≥ ~0.3 m.
     static func blockDensity(_ p: SIMD2<Float>) -> Float {
@@ -170,7 +199,10 @@ enum RockScatter {
                     var rng = SplitMix(seed: seed ^ (UInt64(bitPattern: Int64(i)) &* 0x9E37_79B9_7F4A_7C15)
                                        ^ (UInt64(bitPattern: Int64(j)) &* 0xC2B2_AE3D_27D4_EB4F) ^ UInt64(k) &* 0x1656_67B1)
                     let density = d0 >= 0.2 ? blockDensity(centre) : 1 + 0.3 * (blockDensity(centre) - 1)
-                    let mean = meanPerCell * density
+                    // Sow `clumpingMax` times as many and keep each with the local clumping
+                    // (the metre blocks and the far field stay a plain random scatter).
+                    let clumped = d0 < 0.5 && simd_length(centre) < 400
+                    let mean = meanPerCell * density * (clumped ? clumpingMax : 1)
                     var count = Int(mean)
                     if rng.unit() < mean - Float(count) { count += 1 }
                     for _ in 0..<count {
@@ -182,9 +214,11 @@ enum RockScatter {
                         let flat = (d < 0.12 ? 0.6 : 0.45) + 0.35 * rng.unit()
                         let width = 0.6 + 0.35 * rng.unit()
                         // Rocks under half a metre sit deeper: many are humps half sunk in the soil.
-                        let burial = d < 0.5 ? 0.28 + 0.32 * rng.unit() : 0.24 + 0.30 * rng.unit()
+                        let burial = d < 0.5 ? 0.36 + 0.3 * rng.unit() : 0.3 + 0.28 * rng.unit()
                         let kindU = rng.unit()
+                        let keep = rng.unit()
                         guard d >= dmin(p) else { continue }
+                        if clumped && keep * clumpingMax > clumping(p) { continue }
                         var blocked = false
                         for (c, r) in keepOut where simd_distance_squared(p, c) < (r + d * 0.5) * (r + d * 0.5) { blocked = true; break }
                         if blocked { continue }
@@ -228,14 +262,21 @@ enum RockScatter {
         aprons += mappedCraters.filter { $0.freshness > 0.55 && $0.diameter < 40 }
             .map { ($0.centre, $0.radii, $0.freshness) }
         for (centre, radii, fresh) in aprons {
-            for _ in 0..<12 {
-                let a = ejectaRng.unit() * 2 * .pi
-                let p = centre + SIMD2(cos(a), sin(a)) * radii * (1.03 + 0.65 * pow(ejectaRng.unit(), 2))
-                let d = min(0.24, max(0.055, radii.x * (0.025 + 0.04 * ejectaRng.unit())))
-                guard !keepOut.contains(where: { simd_distance(p, $0.0) < $0.1 + d }) else { continue }
-                rocks.append(RockPlacement(position: p, size: SIMD3(d, d * (0.5 + 0.35 * ejectaRng.unit()), d * 0.8),
-                    yaw: ejectaRng.unit() * 2 * .pi, shape: Int(ejectaRng.unit() * Float(shapeCount)),
-                    burial: 0.25 + 0.15 * (1 - fresh), kind: .breccia, name: nil))
+            // Many small fragments and a few big ones (the same power law), crowded against the
+            // rim and thinning outwards, in a few rays.
+            let count = min(70, 14 + Int(10 * radii.x))
+            let largest = min(0.45, max(0.08, 0.09 * radii.x))
+            let rayPhase = ejectaRng.unit() * 2 * .pi
+            for _ in 0..<count {
+                var a = ejectaRng.unit() * 2 * .pi
+                if ejectaRng.unit() < 0.6 { a = rayPhase + Float(Int(ejectaRng.unit() * 5)) * 1.257 + 0.25 * ejectaRng.gauss() }
+                let p = centre + SIMD2(cos(a), sin(a)) * radii * (1.0 + 0.9 * pow(ejectaRng.unit(), 2.2))
+                let d = RockLaw.diameter(u: ejectaRng.unit(), dmin: 0.03, dmax: largest)
+                let flat = 0.5 + 0.35 * ejectaRng.unit(), yaw = ejectaRng.unit() * 2 * .pi
+                let shape = Int(ejectaRng.unit() * Float(shapeCount)), kind: RockKind = ejectaRng.unit() < 0.5 ? .breccia : .basalt
+                guard d >= 0.8 * dmin(p), !keepOut.contains(where: { simd_distance(p, $0.0) < $0.1 + d }) else { continue }
+                rocks.append(RockPlacement(position: p, size: SIMD3(d, d * flat, d * 0.8), yaw: yaw, shape: shape,
+                    burial: 0.3 + 0.15 * (1 - fresh), kind: kind, name: nil))
             }
         }
         return removeOverlaps(rocks)

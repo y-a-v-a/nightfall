@@ -617,6 +617,83 @@ final class TerrainTests: XCTestCase {
         XCTAssertGreaterThan(layout.rocks.filter { $0.kind == .glass }.count, 0, "glass blebs")
     }
 
+    /// The seeded rocks: many small and few large (the power law), gathered in clusters with bare
+    /// stretches between, every one sunk into the soil and none floating.
+    func testRockPopulationClumpedAndBuried() {
+        let population = layout.rocks.filter { $0.name == nil && $0.kind != .glass }
+        // Size law in open ground 30-150 m out, where every rock over 0.25 m is placed.
+        let open = population.filter { simd_length($0.position) > 30 && simd_length($0.position) < 150 }
+        let over25 = open.filter { $0.diameter >= 0.25 }.count, over100 = open.filter { $0.diameter >= 1 }.count
+        let slope = log(Float(over25) / Float(max(over100, 1))) / log(4)
+        print("Rocks 30-150 m out: \(over25) ≥ 0.25 m, \(over100) ≥ 1 m, cumulative slope \(slope)")
+        // The law's own slope is 2.52; West Crater's rays and apron add blocks (flattening it) and
+        // no boulders sit on the walls of the mapped craters.
+        XCTAssertGreaterThan(slope, 1.3)
+        XCTAssertLessThan(slope, 3.4)
+        // Clumping: counts of the ≥ 12 cm rocks in 5 m cells, 15-80 m out, are over-dispersed.
+        var cells: [SIMD2<Int32>: Int] = [:]
+        for j in -16..<16 { for i in -16..<16 {
+            let c = SIMD2<Float>(Float(i) + 0.5, Float(j) + 0.5) * 5
+            if simd_length(c) > 15 && simd_length(c) < 80 { cells[SIMD2(Int32(i), Int32(j))] = 0 }
+        } }
+        for r in population where r.diameter >= 0.12 {
+            let k = SIMD2<Int32>(Int32(floor(r.position.x / 5)), Int32(floor(r.position.y / 5)))
+            if cells[k] != nil { cells[k]! += 1 }
+        }
+        let counts = cells.values.map(Float.init)
+        let mean = counts.reduce(0, +) / Float(counts.count)
+        let variance = counts.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Float(counts.count)
+        let empty = Float(counts.filter { $0 == 0 }.count) / Float(counts.count)
+        print("Rocks ≥ 12 cm per 5 m cell: mean \(mean), variance/mean \(variance / mean), empty \(empty)")
+        XCTAssertGreaterThan(variance / mean, 2, "clusters, not an even scatter (Poisson would be 1)")
+        XCTAssertGreaterThan(empty, 0.15, "bare stretches")
+        // The clumping field keeps the overall density (mean about 1).
+        var sum: Float = 0
+        for j in 0..<200 { for i in 0..<200 { sum += RockScatter.clumping(SIMD2(Float(i) * 1.7 - 170, Float(j) * 1.7 - 170)) } }
+        print("Mean clumping \(sum / 40_000)")
+        XCTAssertEqual(sum / 40_000, 1, accuracy: 0.15)
+        // Sunk into the soil: the base under the bed, the top above it, for every rock near the site.
+        var checked = 0
+        for r in population where simd_length(r.position) < 60 && r.diameter >= 0.05 {
+            XCTAssertGreaterThanOrEqual(r.burial, 0.3)
+            let h = RockMeshes.restingHeights(r, terrain: terrain)
+            XCTAssertLessThan(h.bottom, h.ground - 0.25 * r.size.y, "sunk, not set down on the soil")
+            XCTAssertGreaterThan(h.top, h.ground)
+            checked += 1
+            if checked == 600 { break }
+        }
+        XCTAssertEqual(checked, 600)
+    }
+
+    /// Fragments are blocks, not pyramids or shards: the mesh fills a good part of its box at every
+    /// mesh resolution a camera sees (a tetrahedron fills 1/6, a pyramid 1/3, an ellipsoid 0.52).
+    /// Blocks with tapering flanks and a tilted top fill a little under 0.4.
+    func testRockShapesAreBlocky() {
+        func fill(_ g: MeshGeometry) -> Float {
+            var volume: Float = 0
+            for t in stride(from: 0, to: g.indices.count, by: 3) {
+                let a = g.vertices[Int(g.indices[t])].position, b = g.vertices[Int(g.indices[t + 1])].position
+                let c = g.vertices[Int(g.indices[t + 2])].position
+                volume += simd_dot(a, simd_cross(b, c)) / 6
+            }
+            return abs(volume)      // the geometry spans the unit box
+        }
+        var fills: [Float] = []
+        for index in 0..<RockScatter.shapeCount {
+            let s = RockMeshes.shape(index)
+            for sub in 1...2 {
+                let m = RockMeshes.geometry(RockMeshes.merged(s, subdivisions: sub), subdivisions: sub, kind: .basalt, colorScale: 0.25)
+                fills.append(fill(m))
+                print("Rock \(index) sub \(sub) fill \(fill(m))")
+                XCTAssertGreaterThan(fill(m), 0.38, "merged shape \(index) at subdivision \(sub)")
+            }
+            let big = fill(RockMeshes.geometry(s, subdivisions: 4, kind: .basalt, colorScale: 0.25))
+            fills.append(big)
+            XCTAssertGreaterThan(big, 0.36, "instanced shape \(index)")
+        }
+        print("Rock fill of the bounding box: \(fills.min()!) ... \(fills.max()!), mean \(fills.reduce(0, +) / Float(fills.count))")
+    }
+
     /// Dusty dark stone at every LOD: no pale close-up or brightness jump when switching meshes.
     /// The low-resolution meshes retain irregular outlines.
     func testRockLooksAtADistance() {

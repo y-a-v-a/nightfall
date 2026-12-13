@@ -21,7 +21,7 @@ enum RockFillet {
     /// appreciably from the coarse proxy. Small merged rocks use their rendered subdivision.
     static func subdivisions(_ r: RockPlacement) -> Int {
         if r.name != nil || r.diameter >= 0.5 { return simd_length(r.position) < 40 ? 5 : 3 }
-        return r.diameter < 0.12 ? 1 : (r.diameter < 0.3 ? 2 : 3)
+        return RockMeshes.mergedSubdivisions(r.diameter)
     }
 
     /// Smooth around the seam, unique to this placement, independent of ring resolution.
@@ -31,8 +31,17 @@ enum RockFillet {
             &+ UInt32(truncatingIfNeeded: Int((r.position.y * 100).rounded())) &* 104_729
         let broad = Noise.perlin(d.x * 2.3, d.y * 2.3, seed: seed &+ 71)
         let fine = Noise.perlin(d.x * 6.1, d.y * 6.1, seed: seed &+ 73)
-        return (1.05 + 0.3 * broad + 0.16 * fine, 1 + 0.35 * broad + 0.15 * fine)
+        // Banked higher and wider on the side towards the sun, where it shows: the lit side of a
+        // rock otherwise met the soil in a clean line and the rock looked set down on it.
+        let up = max(0, simd_dot(d, sunward))
+        return (1.05 + 0.3 * broad + 0.16 * fine + 0.35 * up, 1 + 0.35 * broad + 0.15 * fine + 0.5 * up)
     }
+
+    /// Horizontal direction towards the sun (its azimuth does not change with the time of day).
+    static let sunward: SIMD2<Float> = {
+        let s = TranquilityConfig().sunDirection
+        return simd_normalize(SIMD2(s.x, s.z))
+    }()
 
     static func ring(_ r: RockPlacement, rock: MeshGeometry, transform m: simd_float4x4, terrain: LunarTerrain,
                      uvScale: Float = 0.5, footprint: (SIMD2<Float>) -> Float = { _ in 0.02 }) -> MeshGeometry? {
