@@ -55,8 +55,6 @@ enum Cover {
     case mylar
     /// Quilted white beta-cloth thermal blanket (the MESA's): a thick cloth, soft folds.
     case beta
-    /// The gold film over the footpads, dulled with dust.
-    case padGold
 }
 
 /// Shared state while building: the geometry batches, materials, randomness and ground.
@@ -84,14 +82,13 @@ struct LanderKit {
         case .tape: return m.cloth
         case .mylar: return m.mylar
         case .beta: return m.beta
-        case .padGold: return m.padFilm
         }
     }
 
     mutating func tint(_ c: Cover) -> SIMD3<Float> {
         switch c {
         case .amber: return LanderMaterials.Tint.amber(&rng)
-        case .gold, .padGold: return LanderMaterials.Tint.gold(&rng)
+        case .gold: return LanderMaterials.Tint.gold(&rng)
         case .silver: return LanderMaterials.Tint.silver(&rng)
         case .black: return LanderMaterials.Tint.black(&rng)
         case .darkSilver: return SIMD3(repeating: rng.range(0.26, 0.36))

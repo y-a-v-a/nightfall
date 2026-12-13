@@ -36,9 +36,9 @@ enum LanderGear {
     /// Shallow honeycomb dish, 0.94 m across: its underside a bowl curving up from the ~0.3 m
     /// it bears on to a thin rolled aluminium lip (a smooth lathe, 160 facets round: the crumpled
     /// foil rim before read as an inflated rubber tube with a sawtooth edge); over it a cover of
-    /// gold film that dips just inside the rim (the dish) and rises as a low cone to the white
-    /// ball-joint socket in the middle, crumpled at landing (`padCover`) and partly buried under
-    /// the grey soil it threw up. Pressed `LanderLayout.padPenetration` into the soil, so the soil
+    /// gold film that dips into a shallow bowl inside the rim and rises as a low cone to the white
+    /// ball-joint socket in the middle, crumpled at landing (`padCover`) and dusted with the grey
+    /// soil it threw up, heaviest at the rim. Pressed `LanderLayout.padPenetration` into the soil, so the soil
     /// line runs round the bowl's curve, not under a wall. (A flat top on a steep side 17 cm high
     /// read as a drum standing on the ground.) On its own random stream.
     static func footpad(_ kit: inout LanderKit, _ fit: LanderLayout.LegFit) {
@@ -81,81 +81,72 @@ enum LanderGear {
         kit.add(ball.transformed(by: m), kit.m.darkMetal)
     }
 
-    /// The pad cover's height (pad frame, m) at radius r: just under the lip at its edge `rOut`,
-    /// dipping 1.5 cm into the dish inside the rim, then a low cone up to the socket at 0.1 m.
+    /// The pad cover's height (pad frame, m) at radius r: a shallow bowl inside the rim, lowest
+    /// (7 cm) at 0.34 m and curving up to just under the lip at its edge `rOut`, and inside it a
+    /// low cone curving up to the socket at 0.1 m. Smooth through the bottom (no crease, no ring).
     static func padCoverY(_ r: Float, rOut: Float) -> Float {
-        let dip: Float = 0.395, rIn: Float = 0.1, socketY: Float = 0.18
-        if r >= dip { return 0.09 + 0.012 * CrinkleField.smooth((r - dip) / (rOut - dip)) }
-        return 0.09 + (socketY - 0.09) * pow((dip - r) / (dip - rIn), 1.15)
+        let low: Float = 0.34, rIn: Float = 0.1, socketY: Float = 0.18, bottom: Float = 0.07, edge: Float = 0.102
+        if r >= low {
+            let t = (r - low) / (rOut - low)
+            return bottom + (edge - bottom) * t * t
+        }
+        return bottom + (socketY - bottom) * pow((low - r) / (low - rIn), 1.3)
     }
 
-    /// The gold film over the pad, in two rings, the inner lapping 2 mm over the outer under a
-    /// ring of tape (`LanderTextures.padTape`), each a polar grid (1.6 cm rings, 150 and 72
-    /// segments) carrying the crumple's broad folds (`LanderTextures.padMeshHeight`, a few
-    /// millimetres, faded out at the lip and the socket); the maps carry the rest, laid in pad
-    /// coordinates turned a random way per pad. Over it, 1.5 mm up, the soil thrown up at landing
-    /// (the dust material, alpha-tested on the maps' coverage), only the triangles that may carry
-    /// some of it.
+    /// The gold film over the pad, one polar grid from the socket to under the lip (1.2 cm rings,
+    /// 160 segments), carrying the crumple's broad folds (`LanderTextures.padMeshHeight`, up to
+    /// 6 mm, faded out at the lip and the socket) and the soil heaped against the rim on the side
+    /// the pad slid to (`LanderTextures.padHeap`, up to 1.6 cm). The maps carry the rest: the fine
+    /// crumple, the gold and the soil blended over it (`LanderTextures.padMaps`). They are laid in
+    /// pad coordinates turned so their heavy side (`padDustSide`) points down-range, world +z,
+    /// where the terrain's skid mound rises against the outside of the lip (`SiteFeatures`), so the
+    /// soil runs over the rim there. (Two rings of film lapped under tape, with the soil an
+    /// alpha-tested layer over them, showed concentric lines and hard painted islands.)
     static func padCover(_ kit: inout LanderKit, frame m: simd_float4x4, rOut: Float, rIn: Float) {
-        let turn = kit.rng.range(0, 2 * .pi)
+        let south4 = Site.landerToWorld.inverse * SIMD4<Float>(0, 0, 1, 0)
+        let south = SIMD3(south4.x, south4.y, south4.z)
+        let ax = SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z), az = SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z)
+        let downRange = atan2(simd_dot(south, az), simd_dot(south, ax))
+        let turn = LanderTextures.padDustSide - downRange + kit.rng.range(-0.15, 0.15)
         let rot = simd_float2x2(SIMD2(cos(turn), sin(turn)), SIMD2(-sin(turn), cos(turn)))
         let span = LanderTextures.padSpan
-        let tint = kit.tint(.gold) * kit.rng.range(0.94, 1.0)
-        let col = ColorMath.packRGBA8(SIMD4(simd_clamp(tint, SIMD3(repeating: 0), SIMD3(repeating: 1)), 1))
-        let lapEdge: Float = 0.296
-        var film = MeshGeometry(), dust = MeshGeometry()
-        for (r0, r1, segs, lift) in [(Float(0.27), rOut, 150, Float(0)), (rIn, lapEdge, 72, Float(0.002))] {
-            let rows = Int(((r1 - r0) / 0.016).rounded(.up))
-            var g = MeshGeometry()
-            var thick: [Float] = []
-            for j in 0...rows {
-                let r = r0 + (r1 - r0) * Float(j) / Float(rows)
-                let y0 = padCoverY(r, rOut: rOut)
-                let dydr = (padCoverY(r + 0.004, rOut: rOut) - padCoverY(r - 0.004, rOut: rOut)) / 0.008
-                // The folds fade out where the film tucks under the lip and meets the socket.
-                let fade = CrinkleField.smooth((rOut - r) / 0.03) * CrinkleField.smooth((r - rIn) / 0.03)
-                for i in 0...segs {
-                    let th = Float(i) / Float(segs) * 2 * .pi
-                    let p = SIMD2(r * cos(th), r * sin(th))
-                    let q = rot * p
-                    let h = min(max(LanderTextures.padMeshHeight(q), -0.004), 0.004) * fade
-                    let local = SIMD3(p.x, y0 + lift + h, p.y)
-                    let ln = simd_normalize(SIMD3(-dydr * cos(th), 1, -dydr * sin(th)))
-                    g.vertices.append(Vertex(position: m.transformPoint(local), normal: simd_normalize(m.upperLeft3x3 * ln),
-                                             uv0: q / span + 0.5, color: col))
-                    thick.append(LanderTextures.padDust(q, cavity: 0, side: LanderTextures.padDustSide, seed: 0x5A1D))
-                }
-            }
-            let row = UInt32(segs + 1)
-            for j in 0..<UInt32(rows) {
-                for i in 0..<UInt32(segs) {
-                    let a = j * row + i, b = a + 1, c = a + row, d = c + 1
-                    g.indices += [a, c, d, a, d, b]
-                }
-            }
-            fixWinding(&g)
-            g.generateTangents()
-            // The soil: the triangles where any corner or the middle may have some (the maps' creases
-            // add up to ~0.3 to the thickness), lifted 1.5 mm off the film.
-            var d = MeshGeometry()
-            d.vertices = g.vertices.map { v in
-                var w = v
-                w.position += v.normal * 0.0015
-                return w
-            }
-            for t in stride(from: 0, to: g.indices.count, by: 3) {
-                let ids = (0..<3).map { Int(g.indices[t + $0]) }
-                let mid = (g.vertices[ids[0]].uv0 + g.vertices[ids[1]].uv0 + g.vertices[ids[2]].uv0) / 3
-                let tm = LanderTextures.padDust((mid - 0.5) * span, cavity: 0, side: LanderTextures.padDustSide, seed: 0x5A1D)
-                if max(thick[ids[0]], thick[ids[1]], thick[ids[2]], tm) > LanderTextures.padDustEdge - 0.32 {
-                    d.indices += ids.map { UInt32($0) }
-                }
-            }
-            film.append(g)
-            dust.append(d)
+        let white = ColorMath.packRGBA8(SIMD4<Float>(1, 1, 1, 1))
+        // The smooth surface: the dish and the heap (the heap kept under the lip's top).
+        func surface(_ p: SIMD2<Float>) -> Float {
+            let r = simd_length(p)
+            let y = padCoverY(r, rOut: rOut)
+            return y + max(min(0.016 * LanderTextures.padHeap(rot * p), 0.111 - y), 0)
         }
-        kit.add(film, kit.m.padFilm)
-        if !dust.indices.isEmpty { kit.add(dust, kit.m.padDust) }
+        let segs = 160, rows = Int(((rOut - rIn) / 0.012).rounded(.up))
+        var g = MeshGeometry()
+        for j in 0...rows {
+            let r = rIn + (rOut - rIn) * Float(j) / Float(rows)
+            // The folds fade out where the film tucks under the lip and rises to the socket.
+            let fade = CrinkleField.smooth((rOut - r) / 0.03) * CrinkleField.smooth((r - rIn) / 0.1)
+            for i in 0...segs {
+                let th = Float(i) / Float(segs) * 2 * .pi
+                let p = SIMD2(r * cos(th), r * sin(th))
+                let q = rot * p
+                let h = min(max(LanderTextures.padMeshHeight(q), -0.006), 0.006) * fade
+                let e: Float = 0.004
+                let gx = (surface(p + SIMD2(e, 0)) - surface(p - SIMD2(e, 0))) / (2 * e)
+                let gz = (surface(p + SIMD2(0, e)) - surface(p - SIMD2(0, e))) / (2 * e)
+                let local = SIMD3(p.x, surface(p) + h, p.y)
+                let ln = simd_normalize(SIMD3(-gx, 1, -gz))
+                g.vertices.append(Vertex(position: m.transformPoint(local), normal: simd_normalize(m.upperLeft3x3 * ln),
+                                         uv0: q / span + 0.5, color: white))
+            }
+        }
+        let row = UInt32(segs + 1)
+        for j in 0..<UInt32(rows) {
+            for i in 0..<UInt32(segs) {
+                let a = j * row + i, b = a + 1, c = a + row, d = c + 1
+                g.indices += [a, c, d, a, d, b]
+            }
+        }
+        fixWinding(&g)
+        g.generateTangents()
+        kit.add(g, kit.m.padFilm)
     }
 
     // MARK: Primary strut

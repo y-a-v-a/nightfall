@@ -357,46 +357,34 @@ enum LanderTextures {
     /// RMS) and in the valleys between its facets (`broad`, over ~1.5 cm).
     static let foilCreaseShade = (fine: Float(0.22), broad: Float(0.1))
 
-    // MARK: Footpad cover: crumpled gold film, partly under the dust thrown up at landing
+    // MARK: Footpad cover: crumpled gold film, dusted with the soil thrown up at landing
 
     /// The pad maps span this many metres of pad coordinates (x, z about the socket, centred): the
     /// 0.94 m pad sits inside the uv disc of radius 0.5, so a pad may turn them any way.
     static let padSpan: Float = 0.96
-    /// The tape over the lap where the cover's inner ring overlaps its outer one: centre radius and
-    /// width (m).
-    static let padTape = (radius: Float(0.283), width: Float(0.028))
 
-    /// The crumple of the pads' film (pad coordinates + `padSpan` / 2, not wrapping): hit at
-    /// landing, it is crushed harder than the stage's panels: long straight creases crossing into
-    /// facets 1-7 cm across tilted 4-10°, and crinkled finely over them.
+    /// The crumple of the pads' film (pad coordinates + `padSpan` / 2, not wrapping): crushed at
+    /// landing far harder than the stage's hanging panels: long straight creases crossing into
+    /// facets 1-7 cm across tilted 11-26°, finely crinkled over them. A dish lying nearly flat
+    /// under a 14° sun mirrors the black sky; only facets tilted this far catch the sun and the
+    /// bright ground, so the film glints and breaks up like the struts' wraps. (Tilted 4-10°, under
+    /// a haze of dust, it mirrored the sky over most of the dish and read as mustard paint.)
     static let padCrumple: (coarse: CrinkleField, fine: CrinkleField) = {
         var rng = ContentRNG(seed: 0x9AD5)
         let S = SIMD2<Float>(padSpan, padSpan)
-        let coarse = CrinkleField(size: S, density: 420, width: 0.01...0.05, length: 0.05...0.28, slope: 0.12...0.3, rng: &rng,
+        let coarse = CrinkleField(size: S, density: 420, width: 0.01...0.05, length: 0.05...0.28, slope: 0.2...0.48, rng: &rng,
                                   sizeSkew: 1.3)
-        let fine = CrinkleField(size: S, density: 6000, width: 0.002...0.008, length: 0.006...0.025, slope: 0.05...0.1, rng: &rng)
+        let fine = CrinkleField(size: S, density: 6000, width: 0.002...0.008, length: 0.006...0.025, slope: 0.06...0.13, rng: &rng)
         return (coarse, fine)
     }()
 
-    /// How much of the pad's film is under tape at pad point p (0…1, soft over 3 mm at the edges):
-    /// a ring laid by hand, wandering a few millimetres either way and a little uneven in width.
-    @inline(__always) static func padTapeCover(_ p: SIMD2<Float>) -> Float {
-        let th = atan2(p.y, p.x)
-        let r = simd_length(p) + 0.003 * sin(3 * th + 0.7) + 0.0015 * sin(7 * th + 2.1)
-        let w = padTape.width * (1 + 0.08 * sin(5 * th + 1.3))
-        return 1 - CrinkleField.smooth((abs(r - padTape.radius) - w / 2) / 0.003 + 0.5)
-    }
-
-    /// The pad cover's relief (m) at pad point p: the crumple, smoothed under the tape, which
-    /// stands a fraction of a millimetre proud.
+    /// The pad cover's relief (m) at pad point p: the crumple.
     static func padHeight(_ p: SIMD2<Float>) -> Float {
         let q = p + padSpan / 2
-        let tape = padTapeCover(p)
-        let c = padCrumple
-        return c.coarse.height(q) * (1 - 0.6 * tape) + c.fine.height(q) * (1 - 0.85 * tape) + 0.0005 * tape
+        return padCrumple.coarse.height(q) + padCrumple.fine.height(q)
     }
 
-    /// The broad part of the relief, for the cover's mesh (1.6-2.5 cm cells): the coarse crumple
+    /// The broad part of the relief, for the cover's mesh (1.2-2 cm cells): the coarse crumple
     /// averaged over a ring 1.2 cm round p, so the mesh carries the big folds, not their aliases.
     static func padMeshHeight(_ p: SIMD2<Float>) -> Float {
         let q = p + padSpan / 2
@@ -408,48 +396,64 @@ enum LanderTextures {
         return s / 7
     }
 
-    /// How thick the dust thrown up at landing lies on the pad at pad point p, with `cavity` how far
-    /// the film there lies below its neighbourhood (`cavity`, RMS units): 0 clean film, ~0.5 the
-    /// edge of a patch of soil (`padDustEdge`), 1 and more thick soil. Thick towards the rim, where
-    /// the soil the pad dug into splashed over it, and heavier on the side it slid to (`side`, a
-    /// pad-coordinate angle); thin and patchy towards the socket, the engine's blast having
-    /// scoured it; streaked radially by the spray and caught in the creases. Seeded per pad.
-    static func padDust(_ p: SIMD2<Float>, cavity: Float, side: Float, seed: UInt32) -> Float {
+    /// The side (an angle in the maps' pad coordinates) the pad slid to: the soil lies thickest
+    /// there and heaps against the rim. Each pad turns the maps to point it down-range
+    /// (`LanderGear.padCover`).
+    static let padDustSide: Float = 0.6
+
+    /// The soil heaped against the inside of the rim on the side the pad slid to, 0…1 at pad point
+    /// p: a crescent ~6 cm wide hugging the lip, fading out ±60° round, its inner edge wavy.
+    static func padHeap(_ p: SIMD2<Float>) -> Float {
         let r = simd_length(p)
-        let th = atan2(p.y, p.x)
-        let rim = pow(CrinkleField.smooth((r - 0.14) / 0.31), 1.4)
-        let lean = 1 + 0.3 * cos(th - side)
-        let patches = Noise.fbm(p.x / 0.09, p.y / 0.09, octaves: 4, seed: seed)
-        // Streaks: noise long along the radius, narrow across it.
-        // (Blended across the cut at ±π with the same noise a turn on, so it has no seam.)
-        let w = 0.5 * CrinkleField.smooth((abs(th) - (.pi - 0.5)) / 0.5)
-        let alt = th - 2 * .pi * (th < 0 ? -1 : 1)
-        let streak = Noise.fbm(th * r / 0.012, r / 0.09, octaves: 3, seed: seed &+ 1) * (1 - w)
-            + Noise.fbm(alt * r / 0.012, r / 0.09, octaves: 3, seed: seed &+ 1) * w
-        let splash = CrinkleField.smooth((r - 0.43) / 0.035)
-        return 0.62 * rim * lean + 0.55 * patches + 0.04 * streak + 0.09 * min(max(cavity, 0), 3) + 0.12 * splash - 0.08
+        var dth = atan2(p.y, p.x) - padDustSide
+        dth -= 2 * .pi * (dth / (2 * .pi)).rounded()
+        let wave = 0.014 * Noise.fbm(dth * 4, 1.3, octaves: 3, seed: 0x4EA9)
+        let across = CrinkleField.smooth((r - 0.385 + wave) / 0.06)
+        let along = exp(-dth * dth / (2 * 0.5 * 0.5))
+        return across * along
     }
 
-    /// The dust's thickness at the edge of a patch of soil (`padDust`); below it, down to
-    /// `padDustFilm`, the film is dulled by a haze of fines.
-    static let padDustEdge: Float = 0.5, padDustFilm: Float = 0.36
+    /// How thick the soil thrown up at landing lies on the pad at pad point p (0 or less clean
+    /// film, 1 and more film buried; `padDustCover`), `cavity` how far the film lies below its
+    /// neighbourhood (RMS units): heavy towards the rim, where the soil the pad dug into splashed
+    /// over it, more on the side it slid to and heaped against the rim there (`padHeap`); thin
+    /// towards the socket, which the engine's blast scoured; caught in the creases; patchy over
+    /// 8 cm and grainy at the finest scale, so it thins out over centimetres into a scatter of
+    /// grains instead of ending at an edge.
+    static func padDust(_ p: SIMD2<Float>, cavity: Float) -> Float {
+        let r = simd_length(p)
+        let dth = atan2(p.y, p.x) - padDustSide
+        let rim = pow(CrinkleField.smooth((r - 0.15) / 0.31), 1.5)
+        let lean = 1 + 0.35 * cos(dth)
+        let patches = Noise.fbm(p.x / 0.08, p.y / 0.08, octaves: 4, seed: 0x5A1D)
+        let grain = Noise.fbm(p.x / 0.0025, p.y / 0.0025, octaves: 2, seed: 0x5A1E)
+        return 0.7 * rim * lean + 0.25 * patches + 0.1 * min(max(cavity, 0), 3) + 1.2 * padHeap(p) + 0.12 * grain - 0.12
+    }
+
+    /// How much of the film the soil hides at thickness d (`padDust`): none below 0.1, all above
+    /// 0.9, smoothly between. (Soil cut at one thickness, alpha-tested, made hard painted islands.)
+    @inline(__always) static func padDustCover(_ d: Float) -> Float {
+        CrinkleField.smooth((d - 0.1) / 0.8)
+    }
+
+    /// The soil on the pads (linear): the defaultLit film is lit by Lambert's law, darker than the
+    /// regolith model at a low sun, so this is lighter than the soil's own 0.16 × its tint
+    /// would be under it, to look the same grey.
+    static let padSoil = SIMD3<Float>(0.17, 0.164, 0.154)
 
     struct PadMaps {
         var normal: TextureAsset
         var orm: TextureAsset
-        /// The film's colour (gold, darker down the creases, greyed where dust hazes it).
-        var film: TextureAsset
-        /// The soil over it: grey, alpha its coverage (alpha-tested at 0.5).
-        var dust: TextureAsset
-        /// Mean of `dust`'s colour (linear) where it covers.
-        var dustMean: Float
+        /// Gold film, darker down the creases, blending to the grey soil where the dust lies.
+        var albedo: TextureAsset
     }
 
     /// The pad cover's maps over `padSpan` (`size` square for the relief, half that for the
-    /// colours): the crumple (`padHeight`), the film's roughness 0.24-0.3 Toksvig-filtered and
-    /// rising to 0.6 with a third of the metal gone under a haze of dust, and the dust's coverage
-    /// (`padDust`). One set for the four pads, each turning it its own way (`padDustSide`: the
-    /// side the dust leans to is fixed in the maps).
+    /// colour): the crumple (`padHeight`), flattened where the soil fills it; the film glossy
+    /// (0.18, Toksvig-filtered) and metal (0.88: an eighth of diffuse gold, the film's haze, so
+    /// facets mirroring the black sky keep a gold floor), dulling to matte, non-metallic soil as the dust
+    /// thickens (`padDust`, `padDustCover`): a blend, with no edge anywhere. One set for the four
+    /// pads, each turning it its own way.
     static func padMaps(size n: Int = 2048) -> PadMaps {
         var h = [Float](repeating: 0, count: n * n)
         h.withUnsafeMutableBufferPointer { buf in
@@ -462,69 +466,55 @@ enum LanderTextures {
             }
         }
         let texel = padSpan / Float(n)
-        let (normals, npx) = normalPixels(slopeField(h, n: n, texel: texel))
         let fine = cavity(h, n: n, radius: max(1, n / 384)), broad = cavity(h, n: n, radius: max(1, n / 96))
-        func pad(_ x: Int, _ y: Int) -> SIMD2<Float> { (SIMD2(Float(x), Float(y)) + 0.5) / Float(n) * padSpan - padSpan / 2 }
-        // Dust thickness per texel.
-        var dust = [Float](repeating: 0, count: n * n)
-        dust.withUnsafeMutableBufferPointer { buf in
+        var cover = [Float](repeating: 0, count: n * n)
+        cover.withUnsafeMutableBufferPointer { buf in
             let base = buf.baseAddress!
             DispatchQueue.concurrentPerform(iterations: n) { y in
                 for x in 0..<n {
                     let i = y * n + x
-                    base[i] = padDust(pad(x, y), cavity: 0.5 * fine[i] + broad[i], side: padDustSide, seed: 0x5A1D)
+                    let p = (SIMD2(Float(x), Float(y)) + 0.5) / Float(n) * padSpan - padSpan / 2
+                    base[i] = padDustCover(padDust(p, cavity: 0.5 * fine[i] + broad[i]))
                 }
             }
         }
-        var rough = [Float](repeating: 0.27, count: n * n), metal = rough
+        // The soil fills the creases: the relief under it flattens.
+        var slope = slopeField(h, n: n, texel: texel)
+        for i in slope.indices { slope[i] *= 1 - 0.8 * cover[i] }
+        let (normals, npx) = normalPixels(slope)
+        var rough = [Float](repeating: 0, count: n * n), metal = rough
         for i in rough.indices {
-            let film = CrinkleField.smooth((dust[i] - padDustFilm) / (padDustEdge - padDustFilm))
-            let tape = padTapeCover(pad(i % n, i / n))
-            rough[i] = 0.15 + 0.03 * tape + 0.4 * film
-            metal[i] = 1 - 0.35 * film
+            let s = cover[i].squareRoot()
+            rough[i] = 0.18 + 0.82 * s
+            metal[i] = 0.88 * (1 - s)
         }
-        // Metal under the haze: a third of it gone (the ORM's blue).
         let ormAsset = filteredORM(name: "lander.pad.orm", normals: normals, roughness: rough, metallic: metal, n: n)
         let m = n / 2
-        var film = [UInt8](repeating: 255, count: m * m * 4), soil = film
-        var soilSum: Float = 0, soilCount: Float = 0
-        let gold = SIMD3<Float>(0.80, 0.58, 0.2), haze = SIMD3<Float>(0.2, 0.19, 0.175), tapeGold = SIMD3<Float>(0.74, 0.52, 0.17)
+        var albedo = [UInt8](repeating: 255, count: m * m * 4)
+        let gold = SIMD3<Float>(0.68, 0.47, 0.15)
         for y in 0..<m {
             for x in 0..<m {
-                var shade: Float = 0, d: Float = 0
+                var shade: Float = 0, c: Float = 0
                 for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                     let i = (2 * y + dy) * n + 2 * x + dx
-                    let c = 0.26 * min(max(fine[i] - 0.5, 0), 3) + 0.12 * min(max(broad[i], 0), 3)
-                    shade += exp(-c) / 4
-                    d += dust[i] / 4
+                    let k = 0.26 * min(max(fine[i] - 0.5, 0), 3) + 0.12 * min(max(broad[i], 0), 3)
+                    shade += exp(-k) / 4
+                    c += cover[i] / 4
                 }
                 let p = (SIMD2(Float(x), Float(y)) + 0.5) / Float(m) * padSpan - padSpan / 2
-                let tape = padTapeCover(p)
-                let hz = CrinkleField.smooth((d - padDustFilm) / (padDustEdge - padDustFilm))
-                var c = (gold * (1 - tape) + tapeGold * tape) * shade
-                c = c * (1 - 0.8 * hz) + haze * (0.8 * hz)
+                // The soil mottled, darker down the creases it fills.
+                let mott = 0.6 * Noise.fbm(p.x / 0.02, p.y / 0.02, octaves: 3, seed: 0x5A1F)
+                    + 0.4 * Noise.fbm(p.x / 0.003, p.y / 0.003, octaves: 2, seed: 0x5A20)
+                let soil = padSoil * (1 + 0.18 * mott) * (0.8 + 0.2 * shade)
+                let col = gold * shade * (1 - c) + soil * c
                 let i = (y * m + x) * 4
-                for k in 0..<3 { film[i + k] = UInt8(ColorMath.linearToSrgb(min(max(c[k], 0), 1)) * 255 + 0.5) }
-                // The soil: a little lighter where it lies thick, mottled, darker down the creases.
-                let mott = 0.6 * Noise.fbm(p.x / 0.02, p.y / 0.02, octaves: 3, seed: 0x5A1E) + 0.4 * Noise.fbm(p.x / 0.003, p.y / 0.003, octaves: 2, seed: 0x5A1F)
-                let g = (0.88 + 0.12 * min(max((d - padDustEdge) / 0.6, 0), 1) + 0.22 * mott) * (0.6 + 0.4 * shade)
-                let s = SIMD3<Float>(g, g * 0.985, g * 0.96)
-                for k in 0..<3 { soil[i + k] = UInt8(ColorMath.linearToSrgb(min(max(s[k], 0), 1)) * 255 + 0.5) }
-                // Coverage: an edge a few tenths of a millimetre wide at the edge thickness.
-                let a = min(max(0.5 + (d - padDustEdge) / 0.06, 0), 1)
-                soil[i + 3] = UInt8(a * 255 + 0.5)
-                if a > 0.5 { soilSum += s.x; soilCount += 1 }
+                for k in 0..<3 { albedo[i + k] = UInt8(ColorMath.linearToSrgb(min(max(col[k], 0), 1)) * 255 + 0.5) }
             }
         }
         return PadMaps(normal: TextureAsset(name: "lander.pad.normal", width: n, height: n, format: .rgba8Unorm, pixels: npx),
                        orm: ormAsset,
-                       film: TextureAsset(name: "lander.pad.film", width: m, height: m, format: .rgba8Unorm_srgb, pixels: film),
-                       dust: TextureAsset(name: "lander.pad.dust", width: m, height: m, format: .rgba8Unorm_srgb, pixels: soil),
-                       dustMean: soilCount > 0 ? soilSum / soilCount : 1)
+                       albedo: TextureAsset(name: "lander.pad.albedo", width: m, height: m, format: .rgba8Unorm_srgb, pixels: albedo))
     }
-
-    /// The side (pad-coordinate angle) the dust in `padMaps` leans to.
-    static let padDustSide: Float = 0.6
 
     // MARK: Black blanket (black Kapton, painted Inconel), one repeat = 1 m
 

@@ -417,44 +417,95 @@ final class LanderTests: XCTestCase {
         // The film is crumpled in the geometry too, a few millimetres (the maps carry the rest).
         let ring = cover.filter { abs(radius($0) - 0.36) < 0.009 }.map(\.y)
         XCTAssertGreaterThan((ring.max() ?? 0) - (ring.min() ?? 0), 0.003, "folds in the film, not a lathe")
-        // Grey soil lies on part of it: its own (regolith, alpha-tested) layer over some of the film.
-        let soil = try XCTUnwrap(k.batch.parts[k.m.padDust], "soil on the pad")
-        let film = try XCTUnwrap(k.batch.parts[k.m.padFilm])
-        XCTAssertGreaterThan(soil.indices.count, film.indices.count / 5)
-        XCTAssertLessThan(soil.indices.count, film.indices.count)
+        // One sheet of film: no second ring lapped over it, no separate soil layer (alpha-tested
+        // soil made hard painted islands, the lap a ring line).
+        XCTAssertEqual(k.batch.parts.keys.filter { [k.m.rim, k.m.padFilm, k.m.darkMetal, k.m.aluminium].contains($0) == false }.count, 0)
+        // Soil heaped against the inside of the rim on the side the pad slid to: the cover rises
+        // there, near the lip, above the other side.
+        let side = LanderTextures.padDustSide
+        let heap = LanderTextures.padHeap(SIMD2(cos(side), sin(side)) * 0.44)
+        let across = LanderTextures.padHeap(-SIMD2(cos(side), sin(side)) * 0.44)
+        XCTAssertGreaterThan(heap, 0.8)
+        XCTAssertLessThan(across, 0.05)
+        // Down-range (world +z, where the terrain's skid mound is) in the pad's frame.
+        let s4 = Site.landerToWorld.inverse * SIMD4<Float>(0, 0, 1, 0)
+        let f = LanderGear.padFrame(fit)
+        let south = SIMD3(s4.x, s4.y, s4.z)
+        let down = atan2(simd_dot(south, SIMD3(f.columns.2.x, f.columns.2.y, f.columns.2.z)),
+                         simd_dot(south, SIMD3(f.columns.0.x, f.columns.0.y, f.columns.0.z)))
+        func lipHeight(towards a: Float) -> Float {
+            let ys = cover.filter {
+                var d = atan2($0.z, $0.x) - a
+                d -= 2 * .pi * (d / (2 * .pi)).rounded()
+                return abs(radius($0) - 0.43) < 0.007 && abs(d) < 0.3
+            }.map(\.y)
+            return ys.reduce(0, +) / Float(max(ys.count, 1))
+        }
+        XCTAssertGreaterThan(lipHeight(towards: down), lipHeight(towards: down + .pi) + 0.008,
+                             "soil heaped inside the rim down-range")
+        // Where the terrain's skid mound (`SiteFeatures`) buries the lip: on the down-range side.
+        let lipTop = (k.batch.parts[k.m.rim]?.vertices ?? []).map(\.position).filter { m.transformPoint($0).y > 0.113 }
+        let buried = lipTop.filter { $0.y < k.ground.y($0.x, $0.z) }
+        let buriedAngles = buried.map { p -> Float in
+            let q = m.transformPoint(p)
+            var d = atan2(q.z, q.x) - down
+            d -= 2 * .pi * (d / (2 * .pi)).rounded()
+            return abs(d)
+        }
+        print("pad lip top buried: \(buried.count) of \(lipTop.count), up to \(buriedAngles.max() ?? 0) rad from down-range")
     }
 
-    /// The soil on a pad top (`LanderTextures.padDust`): about half the film covered, thick towards
-    /// the rim where the soil splashed over it, the film mostly clear round the socket, and grey,
-    /// the soil's own tone (`ShadingModel.regolith`), not a mustard film over the whole pad.
-    func testFootpadPartlyUnderGreySoil() throws {
-        func coverage(_ r0: Float, _ r1: Float) -> Float {
-            var on = 0, all = 0
-            for i in 0..<120 {
-                for j in 0..<12 {
-                    let r = r0 + (r1 - r0) * (Float(j) + 0.5) / 12, th = Float(i) / 120 * 2 * .pi
-                    let d = LanderTextures.padDust(SIMD2(r * cos(th), r * sin(th)), cavity: 0, side: LanderTextures.padDustSide,
-                                                   seed: 0x5A1D)
-                    all += 1
-                    if d > LanderTextures.padDustEdge { on += 1 }
-                }
+    /// The soil on a pad top (`LanderTextures.padDust`, `padDustCover`) is a blend over the film,
+    /// not islands: heavy towards the rim where the soil splashed over it, the film mostly clear
+    /// round the socket, thinning out gradually (much of the outer ring part-covered, not all
+    /// or nothing). The film is glossy crumpled metal, steep enough to glint, like the struts'
+    /// wraps; the soil, matte, non-metallic and grey.
+    func testFootpadDustedNotPainted() throws {
+        var innerCover: Float = 0, outerCover: Float = 0, partial = 0, n = 0
+        for i in 0..<180 {
+            for j in 0..<12 {
+                let th = Float(i) / 180 * 2 * .pi
+                let p0 = SIMD2(cos(th), sin(th))
+                let ri = 0.11 + 0.14 * (Float(j) + 0.5) / 12, ro = 0.36 + 0.09 * (Float(j) + 0.5) / 12
+                innerCover += LanderTextures.padDustCover(LanderTextures.padDust(p0 * ri, cavity: 0))
+                let c = LanderTextures.padDustCover(LanderTextures.padDust(p0 * ro, cavity: 0))
+                outerCover += c
+                if c > 0.1 && c < 0.9 { partial += 1 }
+                n += 1
             }
-            return Float(on) / Float(all)
         }
-        let inner = coverage(0.11, 0.25), outer = coverage(0.36, 0.45)
-        print("pad soil cover: inner \(inner), outer \(outer)")
-        XCTAssertLessThan(inner, 0.25, "the film round the socket mostly clear")
-        XCTAssertGreaterThan(outer, 0.35, "thick towards the rim")
-        XCTAssertLessThan(outer, 0.85, "but the gold still shows there in places")
+        innerCover /= Float(n)
+        outerCover /= Float(n)
+        let soft = Float(partial) / Float(n)
+        print("pad soil cover: inner \(innerCover), outer \(outerCover), part-covered \(soft)")
+        XCTAssertLessThan(innerCover, 0.12, "the film round the socket mostly clear")
+        XCTAssertGreaterThan(outerCover, 0.35, "heavy towards the rim")
+        XCTAssertLessThan(outerCover, 0.85, "but the gold still shows there in places")
+        XCTAssertGreaterThan(soft, 0.25, "a gradual blend, not islands with edges")
+        // The film's crumple: steep facets (RMS slope over 0.2, ~11°) where it is clean.
+        var s2: Float = 0, m = 0
+        let e: Float = 0.0005
+        for i in 0..<4000 {
+            let a = Float(i) * 2.399963, r = 0.12 + 0.12 * Float(i % 97) / 97
+            let p = SIMD2(cos(a), sin(a)) * r
+            let gx = (LanderTextures.padHeight(p + SIMD2(e, 0)) - LanderTextures.padHeight(p - SIMD2(e, 0))) / (2 * e)
+            let gy = (LanderTextures.padHeight(p + SIMD2(0, e)) - LanderTextures.padHeight(p - SIMD2(0, e))) / (2 * e)
+            s2 += gx * gx + gy * gy
+            m += 1
+        }
+        let rms = (s2 / Float(m)).squareRoot()
+        print("pad film RMS slope \(rms)")
+        XCTAssertGreaterThan(rms, 0.2, "crumpled steeply enough to glint")
+        XCTAssertLessThan(rms, 0.6)
         let scene = Scene()
         _ = LanderMaterials(scene: scene)
-        let dust = try XCTUnwrap(scene.materials.first { $0.name == "lander.pad.dust" })
-        XCTAssertEqual(dust.shadingModel, .regolith)
-        XCTAssertEqual(dust.alphaMode, .mask)
-        XCTAssertLessThan(abs(dust.baseColor.x - dust.baseColor.z) / dust.baseColor.x, 0.15, "grey, not mustard")
+        XCTAssertNil(scene.materials.first { $0.name == "lander.pad.dust" }, "no alpha-tested soil layer")
         let film = try XCTUnwrap(scene.materials.first { $0.name == "lander.pad.film" })
         XCTAssertEqual(film.shadingModel, .defaultLit, "metallised film, not matte paint")
-        XCTAssertGreaterThan(film.metallic, 0.7)
+        XCTAssertEqual(film.alphaMode, .opaque)
+        XCTAssertGreaterThan(film.metallic, 0.9)
+        let soil = LanderTextures.padSoil
+        XCTAssertLessThan(abs(soil.x - soil.z) / soil.x, 0.15, "grey, not mustard")
     }
 
     /// The blanket bundles over the corners and fittings are wrapped and taped, irregular and
@@ -609,9 +660,9 @@ final class LanderTests: XCTestCase {
         XCTAssertLessThanOrEqual(tris, 1_500_000)
         // The quilted black blankets added ~39 k triangles to the 551 k stage, the taped bundles,
         // the MESA's covers, its hinge and hanging beta-cloth covers, the pad rings and the strut
-        // bands' rounded edges a few more (747 k). The pad tops are now crumpled film meshes, 150
-        // + 72 segments in 1.6 cm rings with a soil layer over part of each, in place of the old
-        // foil-sheet tops: net +4 k, 751 k. Budget 800 k.
+        // bands' rounded edges a few more (747 k). The pad tops are now crumpled film meshes, 160
+        // segments in 1.2 cm rings, in place of the old foil-sheet tops: net +7 k, 754 k.
+        // Budget 800 k.
         XCTAssertLessThanOrEqual(tris, 800_000, "blanket and pad geometry within its budget")
         print("lander.stage triangles: \(tris)")
         let draws = scene.instances.reduce(0) { $0 + scene.meshes[$1.mesh.index].submeshes.count }
