@@ -27,8 +27,7 @@ struct LanderMaterials {
     let mylar: MaterialID       // MESA covers: aluminised Mylar blanket, satin
     let beta: MaterialID        // MESA thermal blankets: quilted white beta cloth
     let rim: MaterialID         // footpad rims: thin aluminium lip, satin, scuffed
-    let padFilm: MaterialID     // footpad tops: crumpled gold film, hazed with dust in places
-    let padDust: MaterialID     // the soil lying on the footpad tops (alpha-tested patches)
+    let padFilm: MaterialID     // footpad tops: crumpled gold film, dusted with soil towards the rim
 
     /// Vertex tints (multiplied with the base colours above).
     enum Tint {
@@ -204,30 +203,17 @@ struct LanderMaterials {
         m.ormTexture = scene.add(LanderTextures.aluminiumORM())
         rim = scene.add(m)
 
-        // The footpads' cover: gold Kapton crumpled at landing (`LanderTextures.padMaps`: facets of a
-        // few centimetres between sharp creases, a tape ring over the lap), its colour and gloss
-        // in the maps: gold, darker down the creases, hazed grey and dulled where a film of fines
-        // lies on it. The sun is 14° up, so looking into it the pad tops lie at the mirror angle:
-        // a smooth satin film (and still at roughness 0.72) was a blown-out disc, like a lamp on
-        // the ground. The crumple tilts most facets off that angle, and the dust covers half the
-        // film, so what is left at it glints in a scatter of small facets.
+        // The footpads' cover: gold Kapton crumpled at landing, dusted with soil
+        // (`LanderTextures.padMaps`): the colour, gloss and metal in the maps, from glossy gold film
+        // (0.18, steep facets that glint like the struts' wraps) blending to matte, non-metallic
+        // grey soil where the dust lies thick. The sun is 14° up, so looking into it the pad tops
+        // lie near the mirror angle: a smooth satin film was a blown-out disc there; the crumple
+        // tilts most facets off that angle and the soil dulls the rim, so it glints in a scatter.
         let padMaps = LanderTextures.padMaps()
-        let padNormal = scene.add(padMaps.normal)
-        m = Material(name: "lander.pad.film", baseColor: SIMD3(0.8, 0.8, 0.8), metallic: 0.85, roughness: 1)
-        m.baseColorTexture = scene.add(padMaps.film)
-        m.normalTexture = padNormal
+        m = Material(name: "lander.pad.film", baseColor: SIMD3(1, 1, 1), metallic: 1, roughness: 1)
+        m.baseColorTexture = scene.add(padMaps.albedo)
+        m.normalTexture = scene.add(padMaps.normal)
         m.ormTexture = scene.add(padMaps.orm)
         padFilm = scene.add(m)
-
-        // The soil on the pad tops: grey, the soil's own tone and photometry (`ShadingModel.regolith`),
-        // in patches (the dust map's alpha), lying in the film's creases (its normal map, softened).
-        m = Material(name: "lander.pad.dust", baseColor: SIMD3(0.105, 0.1, 0.094) / padMaps.dustMean, roughness: 1)
-        m.shadingModel = .regolith
-        m.baseColorTexture = scene.add(padMaps.dust)
-        m.alphaMode = .mask
-        m.alphaCutoff = 0.5
-        m.normalTexture = padNormal
-        m.normalScale = 0.6
-        padDust = scene.add(m)
     }
 }
