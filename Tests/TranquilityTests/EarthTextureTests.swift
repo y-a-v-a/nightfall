@@ -235,6 +235,108 @@ final class EarthTextureTests: XCTestCase {
         XCTAssertGreaterThan(meanGlint, 2 * meanAway, "the sea glints round the specular point")
     }
 
+    /// The terminator is narrow: the day side follows the cosine down to the last few degrees (no
+    /// broad fade dimming its last 13°, a vignette), then dies over ~3-5° to black before μ0 = 0,
+    /// where the renderer cuts it off; high cloud tops keep the light a little longer than the sea.
+    func testNarrowTerminatorWithLitCloudTops() {
+        XCTAssertEqual(EarthLighting.twilight(0), 0)
+        XCTAssertEqual(EarthLighting.twilight(0, cloudTop: 14), 0, "black at the terminator, even the highest tops")
+        XCTAssertEqual(EarthLighting.twilight(0.09), 1, accuracy: 1e-4, "no fade 5° in")
+        XCTAssertGreaterThan(EarthLighting.twilight(0.035), 0.2)
+        XCTAssertLessThan(EarthLighting.twilight(0.035), 0.8)
+        XCTAssertGreaterThan(EarthLighting.twilight(0.03, cloudTop: 12), EarthLighting.twilight(0.03) + 0.2,
+                             "the high tops catch the last light")
+        // Drawn brightness at 8-15° from the terminator against the middle of the day side: the
+        // cosine's ~0.2, not dimmed further by the fade.
+        let width = 256
+        let config = TranquilityConfig()
+        let view = SkyBuilder.earthView(config: config)
+        let values = EarthLighting.radiance(width: width, seed: config.seed, view: view)
+        let sun = simd_normalize(view.sun), C = simd_normalize(view.toward)
+        var low: Float = 0, lowN: Float = 0, high: Float = 0, highN: Float = 0
+        for j in 0..<(width / 2) {
+            for i in 0..<width {
+                let g = EarthLighting.View.texel(i, j, width: width)
+                let N = view.normal(latitude: g.lat, longitude: g.lon)
+                let mu0 = simd_dot(N, sun)
+                guard simd_dot(N, -C) > 0.3, mu0 > 0 else { continue }
+                let k = (j * width + i) * 4
+                let lum = (0.2126 * Float(values[k]) + 0.7152 * Float(values[k + 1]) + 0.0722 * Float(values[k + 2])) * mu0
+                if mu0 > 0.14 && mu0 < 0.26 { low += lum / mu0; lowN += 1 }
+                if mu0 > 0.7 { high += lum / mu0; highN += 1 }
+            }
+        }
+        XCTAssertGreaterThan(lowN, 10)
+        XCTAssertGreaterThan(highN, 10)
+        // Per unit μ0 (the albedo the disc shows), 8-15° from the terminator is not darker than
+        // the middle by more than the air's reddening and the scene's variety.
+        print("terminator: ρ/μ0 at μ0 0.14-0.26 \(low / lowN), above 0.7 \(high / highN)")
+        XCTAssertGreaterThan(low / lowN, 0.6 * high / highN, "the day side fades too early")
+    }
+
+    /// The continents have their terrain at the texture's resolution: mountain belts, salt pans,
+    /// dune fields and river valleys, not soft blobs of one colour.
+    func testLandHasTerrainDetail() {
+        let key = EarthTexture.foldedSeed(19_690_720)
+        func albedo(_ lat: Float, _ lon: Float) -> SIMD3<Float> {
+            let p = EarthTexture.sphere(latitude: lat, longitude: lon)
+            let d = EarthTexture.coast(latitude: lat, longitude: lon, point: p, seed: key)
+            return EarthTexture.surface(latitude: lat, longitude: lon, point: p, distance: d, seed: key).albedo
+        }
+        func lum(_ c: SIMD3<Float>) -> Float { simd_dot(c, SIMD3(0.2126, 0.7152, 0.0722)) }
+        // Australia's interior at ~10 km: varied, a texture of light and dark, not one paint.
+        var values: [Float] = []
+        for y in 0..<60 {
+            for x in 0..<80 {
+                let lat = -20 - Float(y) * 0.1, lon = 124 + Float(x) * 0.1
+                values.append(lum(albedo(lat, lon)))
+            }
+        }
+        let mean = values.reduce(0, +) / Float(values.count)
+        let sd = sqrt(values.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Float(values.count))
+        // Texel to texel, too: the next sample 0.1° on.
+        var step: Float = 0
+        for i in 1..<values.count where i % 80 != 0 { step += abs(values[i] - values[i - 1]) }
+        step /= Float(values.count - 60)
+        print("Australia's interior: mean \(mean), sd \(sd), mean step \(step)")
+        XCTAssertGreaterThan(sd / mean, 0.15, "a blob of one colour")
+        XCTAssertGreaterThan(step / mean, 0.04, "no detail at the texel scale")
+        // Lake Eyre's salt is pale against the red desert round it.
+        XCTAssertGreaterThan(lum(albedo(-28.4, 137.3)), 1.5 * lum(albedo(-27.0, 133.0)), "Lake Eyre")
+        // New Guinea's cordillera: rock and snow-free forest differ from the lowland forest.
+        XCTAssertNotEqual(albedo(-4.5, 139.5), albedo(-7.5, 140.5))
+        let (onBelt, _) = EarthTerrain.belt(latitude: -4.5, longitude: 139.5)
+        XCTAssertGreaterThan(onBelt, 0.8, "the cordillera's crest")
+        XCTAssertEqual(EarthTerrain.belt(latitude: -27, longitude: 133).cover, 0, "the desert is not a range")
+    }
+
+    /// The clouds are made of smooth gradient noise: no lattice plateaus or creases at the
+    /// texel scale. The second difference of the optical depth along a line, 10 km steps, stays
+    /// small against its first difference (|noise| creases and value-noise steps make spikes).
+    func testCloudsAreSmoothNotCellular() {
+        let key = EarthTexture.foldedSeed(19_690_720)
+        var d1: Float = 0, d2: [Float] = []
+        var prev: Float?, prevD: Float?
+        for i in 0..<4000 {
+            let lat = -20 + Float(i) * 0.09 * 0.3, lon = -170 + Float(i) * 0.09
+            let p = EarthTexture.sphere(latitude: lat, longitude: lon)
+            let t = EarthTexture.cloud(latitude: lat, point: p, inland: -500, seed: key).tau
+            if let q = prev {
+                let d = t - q
+                d1 += abs(d)
+                if let e = prevD { d2.append(abs(d - e)) }
+                prevD = d
+            }
+            prev = t
+        }
+        d1 /= 3999
+        d2.sort()
+        let p999 = d2[d2.count * 999 / 1000]
+        print("cloud τ: mean |Δ| \(d1), 99.9th percentile |Δ²| \(p999)")
+        XCTAssertGreaterThan(d1, 0.05, "no texture at all")
+        XCTAssertLessThan(p999, 12 * d1, "creases: the cloud breaks into cells")
+    }
+
     /// Opt-in dump, shared with the content texture helpers.
     private func writeDebugPNG(_ asset: TextureAsset) throws {
         guard let directory = ProcessInfo.processInfo.environment["TRANQ_DEBUG_DIR"] else { return }

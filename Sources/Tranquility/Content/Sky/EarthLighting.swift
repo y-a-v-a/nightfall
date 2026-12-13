@@ -19,10 +19,12 @@ import simd
 ///     by taller cloud towards the sun, marched through the cloud-top heights;
 ///   - the surface under them, shadowed by the cloud towards the sun: near the terminator the
 ///     shadows fall tens of kilometres beside the clouds that cast them;
-///   - the sun's glint on open water (Cox and Munk's wave slopes, a 4-9 m/s wind), broad and soft;
-///   - the air: sunlight and the view through it dimmed (and reddened) by its airmass, and the
-///     last ~13° before the terminator fading to black (`twilightWidth`), and the blue light it scatters
-///     (Rayleigh, with a little haze; single scattering), which brightens towards the lit limb.
+///   - the sun's glint on open water (Cox and Munk's wave slopes): a compact core from a calm sea
+///     with a fainter skirt, dimmed under cloud;
+///   - the air: sunlight and the view through it dimmed (and reddened) by its airmass, the twilight
+///     (`twilight`): the last ~3.5° before the terminator fading to black, warm in its last two,
+///     high cloud tops keeping the light longer than the sea beside them, and the blue light the
+///     air scatters (Rayleigh, with a little haze; single scattering), brighter towards the lit limb.
 ///
 /// The night side stays black: the renderer draws nothing where μ0 < 0.
 enum EarthLighting {
@@ -62,9 +64,26 @@ enum EarthLighting {
 
     static let earthRadius: Float = 6371
 
-    /// μ0 over which the day side fades into the terminator (0.22: the last ~13°; over 8° the
-    /// fade read as a dark blur under a disc still bright above it).
-    static let twilightWidth: Float = 0.22
+    /// μ0 over which the ground and the sea fade into the terminator: the last ~4° of arc. (0.22,
+    /// the last 13°, read from the Moon as a blurred horizontal smear, a vignette with grey ghosts
+    /// of cloud in it; over the last ~0.5° nothing is left, the renderer's hard cut at μ0 = 0
+    /// must find black.)
+    static let twilightWidth: Float = 0.062
+    static let twilightStart: Float = 0.008
+
+    /// The day side's fade into the terminator at the sun's height μ0. Sunlight grazing the
+    /// lowest, thickest air dims and reddens (the airmasses) and is cut off by the horizon's
+    /// clouds and relief over a few degrees; the twilight beyond it lies past μ0 = 0, where the
+    /// renderer draws nothing, so the fade is moved onto the day side. Cloud tops `cloudTop` km
+    /// up see the sun for longer (a 10 km top until the sun is ~3° under the ground's horizon):
+    /// their fade is narrower, so towers and the thick systems stand lit a little past the
+    /// low cloud and the sea, and the terminator is ragged where high cloud catches the last light.
+    @inline(__always) static func twilight(_ mu0: Float, cloudTop: Float = 0) -> Float {
+        let lift = sqrt(2 * max(cloudTop, 0) / earthRadius)
+        let w = max(twilightWidth - 0.75 * lift, 0.022)
+        let start = twilightStart * (1 - min(lift / 0.06, 1) * 0.6)
+        return EarthTexture.smooth(start, start + w, mu0)
+    }
 
     /// Optical depth of the air, vertically (red, green, blue): Rayleigh (650, 550, 450 nm) and a
     /// little haze. Somewhat under the textbook values (0.054, 0.097, 0.22) in red and green: with
@@ -199,7 +218,7 @@ enum EarthLighting {
                         - surfaceHeight(at(tau, lat: lat, lon: lon - 360 / Float(w)), at(top, lat: lat, lon: lon - 360 / Float(w)))
                     let hN = surfaceHeight(at(tau, lat: lat + 180 / Float(h), lon: lon), at(top, lat: lat + 180 / Float(h), lon: lon))
                         - surfaceHeight(at(tau, lat: lat - 180 / Float(h), lon: lon), at(top, lat: lat - 180 / Float(h), lon: lon))
-                    let relief: Float = 0.8
+                    let relief: Float = 0.5
                     let slopeE = relief * hE / (2 * texelKm * max(cos(la), 0.05)), slopeN = relief * hN / (2 * texelKm)
                     let muC = max((mu0 - slopeE * sE - slopeN * sN) / sqrt(1 + slopeE * slopeE + slopeN * slopeN), 0)
                     let muCe = max(muC, 0.0015)
@@ -212,28 +231,45 @@ enum EarthLighting {
 
                     // The cloud: Lambert (Minnaert, k = 1), shadowed by taller cloud towards the sun.
                     let k: Float = 1
-                    var rho = SIMD3<Float>(repeating: 0)
+                    var rho = SIMD3<Float>(repeating: 0), rhoCloud = SIMD3<Float>(repeating: 0)
                     if a > 1e-4 {
                         let lit = pow(muCe, k) * pow(mv, k - 1) * shadow(from: surfaceHeight(t, z), skipOwn: true)
-                        rho += EarthTexture.cloudWhite * (a * lit) * sunCloud * viewCloud
+                        rhoCloud = EarthTexture.cloudWhite * (a * lit) * sunCloud * viewCloud
                     }
                     // The surface under it: Lambert, shadowed by the cloud towards the sun (its own
                     // included) and seen through the cloud above it.
-                    var ground = s.albedo * m0
+                    let ground = s.albedo * m0
+                    let groundLight = shadow(from: 0, skipOwn: false)
+                    var specular: Float = 0
                     if s.water > 0 {
-                        // Sun glint: Cox and Munk, the wind 4-9 m/s from place to place.
+                        // Sun glint: the sun mirrored by the waves' facets (Cox and Munk). A compact
+                        // core, the near calm under the subtropical high there (waves sloped
+                        // ~1.7-2.5°), over a fainter skirt of the rougher sea round it (~3.6°). Its
+                        // mirror image of the sun needs the direct beam both ways, so cloud over the
+                        // sea dims it (below). At the Earth's exposure (f/8, 1/250 s: mid-grey is a
+                        // radiance factor of ~0.03) the glint shows wherever it passes ~0.05, so its
+                        // visible size is set by how fast its flanks fall, not by its peak, which is
+                        // held to 4 (a white spot, without a halo of bloom round it). (With Cox and
+                        // Munk's 4-9 m/s, and even with a 1 m/s core, the glint was a broad foggy
+                        // white haze some 250 pixels across in the gallery's frame.)
                         let hv = simd_normalize(sun + -C)
                         let cb = max(simd_dot(N, hv), 1e-3)
                         let tan2 = (1 - cb * cb) / (cb * cb)
-                        let wind = 6.5 + 2.5 * EarthTexture.fractal(p * 30, seed: key &+ 77, octaves: 3)
-                        let sigma2 = 0.003 + 0.00512 * wind
-                        let pdf = exp(-tan2 / sigma2) / (.pi * sigma2)
+                        let wind = 0.6 + 0.4 * EarthTexture.gfbm(p * 30, seed: key &+ 77, octaves: 3)
+                        let core2 = 0.0009 + 0.001 * wind, skirt2: Float = 0.004
+                        let pdf = 0.9 * exp(-tan2 / core2) / (.pi * core2) + 0.1 * exp(-tan2 / skirt2) / (.pi * skirt2)
                         let cosI = max(simd_dot(sun, hv), 0)
                         let fresnel = 0.02 + 0.98 * pow(1 - cosI, 5)
-                        let glint = Float.pi * fresnel * pdf / (4 * mv * pow(cb, 4))
-                        ground += SIMD3(repeating: s.water * glint * EarthTexture.smooth(0, 0.08, mu0) * EarthTexture.smooth(0, 0.08, muV))
+                        // The beam through the cloud: its forward-scattered part still images the
+                        // sun, blurred: twice the delta-scaled depth, (1 − g) τ, of `cloudAlbedo`,
+                        // so a veil dims it and a deck puts it out. (The full τ ringed every cloud
+                        // with a dark halo where its thin edge cut the glint; the delta-scaled depth
+                        // alone let it shine through the cloud as a haze.)
+                        let direct = exp(-0.3 * t * (1 / m0 + 1 / mv))
+                        let glint = min(Float.pi * fresnel * pdf / (4 * mv * pow(cb, 4)), 4) * direct
+                        specular = s.water * glint * EarthTexture.smooth(0, 0.08, mu0) * EarthTexture.smooth(0, 0.08, muV)
                     }
-                    rho += ground * (1 - a) * shadow(from: 0, skipOwn: false) * sunGround * viewGround
+                    rho += (ground * (1 - a) + SIMD3(repeating: specular)) * groundLight * sunGround * viewGround
                     // The air's own light: single scattering in a plane-parallel layer with spherical
                     // airmasses, Rayleigh and haze.
                     let mSum = m0a + mva
@@ -244,16 +280,48 @@ enum EarthLighting {
                     // thickest air, refracted and scattered (the plane-parallel airmasses above stop
                     // at ~38) and cut by the horizon's clouds and relief, and the twilight reaches
                     // a few degrees into the night. The renderer draws nothing past μ0 = 0, so the
-                    // bake fades the last ~13° of the day side to black instead: without it the
-                    // disc kept a twelfth of its middle brightness to the very terminator and was
-                    // cut off there within a few pixels, a dome sliced with a knife.
-                    let twilight = EarthTexture.smooth(0, twilightWidth, mu0)
-                    let value = simd_min(rho * twilight / m0, SIMD3(repeating: 60))
+                    // bake fades the last ~3.5° of the day side to black instead (`twilight`):
+                    // without it the disc kept a twelfth of its middle brightness to the very
+                    // terminator and was cut off there within a few pixels, a dome sliced with a
+                    // knife; faded over ~13° it was a broad smudge with grey ghosts of cloud in it.
+                    // The last degree or two: what light is left has crossed the most air, and is warm.
+                    let warm = EarthTexture.mix(SIMD3<Float>(1.3, 0.92, 0.62), SIMD3<Float>(repeating: 1),
+                                                EarthTexture.smooth(0.0, 0.04, mu0))
+                    let lit = rho * twilight(mu0) + rhoCloud * twilight(mu0, cloudTop: surfaceHeight(t, z))
+                    let value = simd_min(lit * warm / m0, SIMD3(repeating: 60))
                     op[o] = Float16(value.x); op[o + 1] = Float16(value.y); op[o + 2] = Float16(value.z)
                 }
             }
         }
         return out
+    }
+
+    /// The colour of the disc as a whole: the Lambert albedo a uniform sphere would need to send
+    /// the same light towards the viewer (the drawn radiance factor summed over the visible disc,
+    /// over the sum of μ0 there). What the earthlight's colour and strength follow at night: a
+    /// mostly oceanic, Rayleigh-blue disc with white weather.
+    static func meanAlbedo(_ values: [Float16], width: Int, view: View) -> SIMD3<Float> {
+        let w = width, h = width / 2
+        let sun = simd_normalize(view.sun), C = simd_normalize(view.toward)
+        var sum = SIMD3<Double>(repeating: 0), norm: Double = 0
+        let step = max(1, w / 512)
+        for j in stride(from: 0, to: h, by: step) {
+            let g0 = View.texel(0, j, width: w)
+            let area = Double(cos(g0.lat * .pi / 180))
+            for i in stride(from: 0, to: w, by: step) {
+                let g = View.texel(i, j, width: w)
+                let N = view.normal(latitude: g.lat, longitude: g.lon)
+                let muV = simd_dot(N, -C), mu0 = simd_dot(N, sun)
+                guard muV > 0, mu0 > 0 else { continue }
+                let k = (j * w + i) * 4
+                let rho = SIMD3<Double>(Double(values[k]), Double(values[k + 1]), Double(values[k + 2])) * Double(mu0)
+                sum += rho * Double(muV) * area
+                norm += Double(mu0) * Double(muV) * area
+            }
+        }
+        guard norm > 0 else { return SIMD3(0.3, 0.33, 0.4) }
+        let m = sum / norm
+        return SIMD3(Float(m.x), Float(m.y), Float(m.z))
     }
 
     /// The disc as it will be drawn (ρ / μ0 × max(μ0, 0), tone-mapped), equirectangular, for debugging.
