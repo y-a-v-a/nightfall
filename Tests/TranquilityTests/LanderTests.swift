@@ -279,10 +279,9 @@ final class LanderTests: XCTestCase {
         XCTAssertGreaterThan(count, 0, "the deck still carries some")
     }
 
-    /// The foil's roughness is Toksvig-filtered: a satin sheen where the wrinkles are resolved, a
-    /// little wider in the mips that average them away, so distant film shows the same sheen
-    /// instead of sparkling, and not much wider (the earlier crinkle went from a mirror close up
-    /// to flat paint a few metres off).
+    /// The foil's roughness is Toksvig-filtered: glossy where the crumple is resolved (thin
+    /// metallised film glints; the old satin 0.32 over soft wrinkles read as paper), wider in the
+    /// mips that average the facets away, so distant film shows a sheen instead of sparkling.
     func testFoilRoughnessFiltered() throws {
         XCTAssertEqual(LanderTextures.toksvig(meanNormalLength: 1, alpha2: pow(0.2, 4)), 0.2, accuracy: 1e-4)
         XCTAssertGreaterThan(LanderTextures.toksvig(meanNormalLength: 0.98, alpha2: pow(0.2, 4)), 0.35)
@@ -298,22 +297,20 @@ final class LanderTests: XCTestCase {
         }
         let r0 = meanRoughness(0), r3 = meanRoughness(3), r6 = meanRoughness(6)
         print("foil roughness mip 0/3/6: \(r0) \(r3) \(r6)")
-        XCTAssertGreaterThan(r0, 0.18, "dulled film, not a mirror of the sky and the ground")
-        // (Below 0.3, in shade each long wrinkle mirrored either the black sky or the sunlit ground
-        // beyond the stage's shadow: dappled, leaf-like blotches on the shaded faces.)
-        XCTAssertLessThan(r0, 0.38, "a sheen where the wrinkles are resolved")
+        XCTAssertGreaterThan(r0, 0.15, "a gloss, not a mirror of the sky and the ground")
+        XCTAssertLessThan(r0, 0.3, "glossy film where the crumple is resolved: crisp glints")
         XCTAssertGreaterThan(r3, r0)
         XCTAssertGreaterThan(r6, r3)
-        XCTAssertLessThan(r6, r0 + 0.12, "the same sheen far off, not flat paint")
+        XCTAssertLessThan(r6, 0.6, "a sheen far off, not flat paint")
     }
 
-    /// The film in large soft wrinkles, roughly parallel (along v, up the panels) and gentle
-    /// (a few degrees), with a few sharp creases: no blob-like facets tilted every which way. In
-    /// shade a wrinkle tilting the film sideways keeps its reflection at the same height above or
-    /// below the horizon, so the tone stays calm; tilts up and down flip it between the black sky
-    /// and the bright ground (the camouflage of the old facets).
-    func testFoilLongGentleWrinkles() {
-        let n = 256
+    /// The film is crumpled into flat facets a few centimetres across between sharp creases, tilted
+    /// a few degrees every which way: the tone breaks up at the crinkle's scale (no blotches 10-30
+    /// cm across, which in shade mirrored the black sky or the bright ground), and the slope is
+    /// nearly constant across a facet and jumps at a crease (planar facets throw crisp glints;
+    /// soft Gaussian wrinkles shaded like paper or cloth).
+    func testFoilCrumpledInFacets() {
+        let n = 512
         let slope = LanderTextures.foilSlopeField(n: n)
         var sx: Float = 0, sy: Float = 0
         var mags: [Float] = []
@@ -322,26 +319,58 @@ final class LanderTests: XCTestCase {
         let rmsX = sqrt(sx / count), rmsY = sqrt(sy / count)
         mags.sort()
         let p99 = mags[mags.count * 99 / 100]
-        print("foil slopes RMS across \(rmsX) along \(rmsY), 99th percentile \(p99)")
-        XCTAssertGreaterThan(rmsX, 0.025, "wrinkled, not a flat sheet")
-        XCTAssertLessThan(rmsX, 0.1, "gentle wrinkles")
-        XCTAssertLessThan(p99, 0.2, "no steep facets (99 % within ~11°)")
-        XCTAssertGreaterThan(rmsX, 1.5 * rmsY, "the wrinkles run along v: they tilt the film sideways")
-        // Long: the sideways tilt 5 cm further along v is still much like here; 5 cm across, not.
-        let lag = Int(0.05 / LanderTextures.foilRepeat * Float(n))
-        var alongV: Float = 0, acrossU: Float = 0
+        print("foil slopes RMS u \(rmsX) v \(rmsY), 99th percentile \(p99)")
+        XCTAssertGreaterThan(min(rmsX, rmsY), 0.04, "crumpled, not a flat sheet")
+        XCTAssertLessThan(max(rmsX, rmsY), 0.16, "a few degrees, not crushed paper")
+        XCTAssertLessThan(p99, 0.4, "no steep facets (99 % within ~22°)")
+        // Short-range: 10 cm apart the tilts have little in common (no broad blotches).
+        let lag = Int(0.1 / LanderTextures.foilRepeat * Float(n))
+        var c10: Float = 0
         for y in 0..<n {
             for x in 0..<n {
-                let g = slope[y * n + x].x
-                alongV += g * slope[((y + lag) % n) * n + x].x
-                acrossU += g * slope[y * n + (x + lag) % n].x
+                let g = slope[y * n + x]
+                c10 += simd_dot(g, slope[((y + lag) % n) * n + (x + lag) % n])
             }
         }
-        alongV /= sx; acrossU /= sx
-        print("foil wrinkle correlation at 5 cm: along \(alongV) across \(acrossU)")
-        XCTAssertGreaterThan(alongV, 0.4, "long wrinkles")
-        XCTAssertLessThan(acrossU, 0.5 * alongV, "narrow across")
-        XCTAssertGreaterThan(LanderTextures.foilFolds.filter(\.sharp).count, 3, "a few sharp creases")
+        c10 /= sx + sy
+        print("foil tilt correlation at 10 cm: \(c10)")
+        XCTAssertLessThan(abs(c10), 0.25, "the tone breaks up within a few centimetres")
+        // Facets: from one texel (2 mm) to the next the tilt mostly holds; at the creases it jumps.
+        var steps: [Float] = []
+        for y in 0..<n {
+            for x in 0..<n { steps.append(simd_length(slope[y * n + (x + 1) % n] - slope[y * n + x])) }
+        }
+        steps.sort()
+        let median = steps[steps.count / 2], p995 = steps[steps.count * 995 / 1000]
+        print("foil tilt steps median \(median), 99.5th percentile \(p995)")
+        XCTAssertGreaterThan(p995, 4 * median, "flat facets between sharp creases")
+        XCTAssertGreaterThan(LanderTextures.foilFolds.filter(\.sharp).count, 3, "a few long sharp creases")
+    }
+
+    /// The black film round the secondary struts is thin and crinkled (the foil's maps under a
+    /// semi-gloss), not the blankets' matte lobe: in the plaque view's shade those struts read as
+    /// flat black shapes.
+    func testBlackStrutWrapCrinkled() throws {
+        let (scene, fresh) = kit()
+        var k = fresh
+        k.wrap(.black, from: SIMD3(0, 1, 0), to: SIMD3(1, 1, 0), radius: 0.033)
+        XCTAssertNotNil(k.batch.parts[k.m.blackWrap])
+        XCTAssertNil(k.batch.parts[k.m.black])
+        let m = try XCTUnwrap(scene.materials.first { $0.name == "lander.wrap.black" })
+        XCTAssertNotNil(m.normalTexture)
+        XCTAssertLessThan(m.baseColor.max(), 0.05, "black")
+        XCTAssertLessThan(m.roughness * LanderTextures.foilGloss(0.5, 0.5), 0.45, "a sheen on the crinkles")
+    }
+
+    /// The foil's colour darkens down its creases (a fold reflects less light out), a little.
+    func testFoilDarkerInTheCreases() throws {
+        let maps = LanderTextures.foilMaps(size: 256)
+        guard case .pixels(let px) = maps.albedo.source else { throw XCTSkip("albedo not in memory") }
+        let values = stride(from: 1, to: px.count, by: 4).map { ColorMath.srgbToLinear(Float(px[$0]) / 255) }.sorted()
+        let p5 = values[values.count / 20], p50 = values[values.count / 2]
+        print("foil albedo 5th percentile \(p5) median \(p50)")
+        XCTAssertLessThan(p5, 0.85 * p50, "darker down the creases")
+        XCTAssertGreaterThan(p50, 0.8, "the film itself stays bright")
     }
 
     /// A footpad is a shallow dish pressed into the soil: its bowl curves up from the middle to a
@@ -377,6 +406,55 @@ final class LanderTests: XCTestCase {
         let middle = cover.filter { radius($0) < 0.15 }.map(\.y)
         XCTAssertLessThan(dish.max() ?? 1, rim - 0.005, "the cover dips inside the rim: a dish")
         XCTAssertGreaterThan(middle.min() ?? 0, (dish.max() ?? 1) + 0.04, "a low cone up to the socket")
+
+        // The lip is round and smooth: no gap of more than 2.5° between its vertices round the pad
+        // (the crumpled foil rim showed a sawtooth outline).
+        let lipAngles = Set(shell.filter { radius($0) > R + 0.002 }.map { Int((atan2($0.z, $0.x) * 180 / .pi * 10).rounded()) })
+            .sorted()
+        XCTAssertGreaterThan(lipAngles.count, 120)
+        let gaps = zip(lipAngles, lipAngles.dropFirst()).map { Float($1 - $0) / 10 }
+        XCTAssertLessThan(gaps.max() ?? 360, 2.5, "a round lip")
+        // The film is crumpled in the geometry too, a few millimetres (the maps carry the rest).
+        let ring = cover.filter { abs(radius($0) - 0.36) < 0.009 }.map(\.y)
+        XCTAssertGreaterThan((ring.max() ?? 0) - (ring.min() ?? 0), 0.003, "folds in the film, not a lathe")
+        // Grey soil lies on part of it: its own (regolith, alpha-tested) layer over some of the film.
+        let soil = try XCTUnwrap(k.batch.parts[k.m.padDust], "soil on the pad")
+        let film = try XCTUnwrap(k.batch.parts[k.m.padFilm])
+        XCTAssertGreaterThan(soil.indices.count, film.indices.count / 5)
+        XCTAssertLessThan(soil.indices.count, film.indices.count)
+    }
+
+    /// The soil on a pad top (`LanderTextures.padDust`): about half the film covered, thick towards
+    /// the rim where the soil splashed over it, the film mostly clear round the socket, and grey,
+    /// the soil's own tone (`ShadingModel.regolith`), not a mustard film over the whole pad.
+    func testFootpadPartlyUnderGreySoil() throws {
+        func coverage(_ r0: Float, _ r1: Float) -> Float {
+            var on = 0, all = 0
+            for i in 0..<120 {
+                for j in 0..<12 {
+                    let r = r0 + (r1 - r0) * (Float(j) + 0.5) / 12, th = Float(i) / 120 * 2 * .pi
+                    let d = LanderTextures.padDust(SIMD2(r * cos(th), r * sin(th)), cavity: 0, side: LanderTextures.padDustSide,
+                                                   seed: 0x5A1D)
+                    all += 1
+                    if d > LanderTextures.padDustEdge { on += 1 }
+                }
+            }
+            return Float(on) / Float(all)
+        }
+        let inner = coverage(0.11, 0.25), outer = coverage(0.36, 0.45)
+        print("pad soil cover: inner \(inner), outer \(outer)")
+        XCTAssertLessThan(inner, 0.25, "the film round the socket mostly clear")
+        XCTAssertGreaterThan(outer, 0.35, "thick towards the rim")
+        XCTAssertLessThan(outer, 0.85, "but the gold still shows there in places")
+        let scene = Scene()
+        _ = LanderMaterials(scene: scene)
+        let dust = try XCTUnwrap(scene.materials.first { $0.name == "lander.pad.dust" })
+        XCTAssertEqual(dust.shadingModel, .regolith)
+        XCTAssertEqual(dust.alphaMode, .mask)
+        XCTAssertLessThan(abs(dust.baseColor.x - dust.baseColor.z) / dust.baseColor.x, 0.15, "grey, not mustard")
+        let film = try XCTUnwrap(scene.materials.first { $0.name == "lander.pad.film" })
+        XCTAssertEqual(film.shadingModel, .defaultLit, "metallised film, not matte paint")
+        XCTAssertGreaterThan(film.metallic, 0.7)
     }
 
     /// The blanket bundles over the corners and fittings are wrapped and taped, irregular and
@@ -453,7 +531,8 @@ final class LanderTests: XCTestCase {
         XCTAssertLessThan(valley.reduce(0, +) / Float(valley.count), 0.8 * crown.reduce(0, +) / Float(crown.count),
                           "stitched valleys between the diamonds")
 
-        // The texture: light thread along the stitch lines, black film between, and no buttons at
+        // The texture: thread a shade lighter than the film along the stitch lines (a faint line,
+        // not the pale lattice of tufted upholstery), black film between, and no buttons at
         // the tie-downs (they read as tufted upholstery).
         let maps = LanderTextures.quiltMaps(size: 256)
         guard case .pixels(let px) = maps.albedo.source else { throw XCTSkip("albedo not in memory") }
@@ -472,7 +551,7 @@ final class LanderTests: XCTestCase {
                 let s = (Float(x) + 0.5) / 256, t = (Float(y) + 0.5) / 256
                 let g = LanderTextures.quiltGeometry(s, t)
                 if g.stitch > 0.012 && g.tie > 0.05 { film.append(albedo(s, t)) }
-                if g.stitch < 0.0005 && g.tie > 0.02 { onLine += 1; if albedo(s, t) > 0.06 { light += 1 } }
+                if g.stitch < 0.0005 && g.tie > 0.02 { onLine += 1; if albedo(s, t) > 0.045 { light += 1 } }
             }
         }
         XCTAssertLessThan(film.reduce(0, +) / Float(film.count), 0.035, "black film")
@@ -530,8 +609,10 @@ final class LanderTests: XCTestCase {
         XCTAssertLessThanOrEqual(tris, 1_500_000)
         // The quilted black blankets added ~39 k triangles to the 551 k stage, the taped bundles,
         // the MESA's covers, its hinge and hanging beta-cloth covers, the pad rings and the strut
-        // bands' rounded edges a few more; the stage stays under 750 k (747 k).
-        XCTAssertLessThanOrEqual(tris, 750_000, "blanket geometry within its budget")
+        // bands' rounded edges a few more (747 k). The pad tops are now crumpled film meshes, 150
+        // + 72 segments in 1.6 cm rings with a soil layer over part of each, in place of the old
+        // foil-sheet tops: net +4 k, 751 k. Budget 800 k.
+        XCTAssertLessThanOrEqual(tris, 800_000, "blanket and pad geometry within its budget")
         print("lander.stage triangles: \(tris)")
         let draws = scene.instances.reduce(0) { $0 + scene.meshes[$1.mesh.index].submeshes.count }
         XCTAssertGreaterThanOrEqual(draws, 5)

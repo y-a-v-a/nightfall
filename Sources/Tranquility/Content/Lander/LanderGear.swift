@@ -34,93 +34,44 @@ enum LanderGear {
     }
 
     /// Shallow honeycomb dish, 0.94 m across: its underside a bowl curving up from the ~0.3 m
-    /// it bears on to a rounded, rolled rim, wrapped in dark grey foil; over it a cover of
-    /// crinkled gold film that dips just inside the rim (the dish) and rises as a low cone to the
-    /// white ball-joint socket in the middle. Pressed `LanderLayout.padPenetration` into the soil,
-    /// so the soil line runs round the bowl's curve, not under a wall. (A flat top on a steep side
-    /// 17 cm high read as a drum standing on the ground.)
+    /// it bears on to a thin rolled aluminium lip (a smooth lathe, 160 facets round: the crumpled
+    /// foil rim before read as an inflated rubber tube with a sawtooth edge); over it a cover of
+    /// gold film that dips just inside the rim (the dish) and rises as a low cone to the white
+    /// ball-joint socket in the middle, crumpled at landing (`padCover`) and partly buried under
+    /// the grey soil it threw up. Pressed `LanderLayout.padPenetration` into the soil, so the soil
+    /// line runs round the bowl's curve, not under a wall. (A flat top on a steep side 17 cm high
+    /// read as a drum standing on the ground.) On its own random stream.
     static func footpad(_ kit: inout LanderKit, _ fit: LanderLayout.LegFit) {
+        let resume = kit.rng
+        kit.rng = resume.fork("pad." + fit.leg.name)
+        defer { kit.rng = resume }
         let m = padFrame(fit)
         let R = LanderLayout.padDiameter / 2
         // Outer profile (r, y), from the bottom round the bowl, over the rolled lip and down its inside.
-        let profile: [SIMD2<Float>] = [SIMD2(0.16, 0), SIMD2(0.26, 0.006), SIMD2(0.34, 0.02), SIMD2(0.395, 0.038),
-                                       SIMD2(0.435, 0.058), SIMD2(0.458, 0.078), SIMD2(R - 0.002, 0.095), SIMD2(R + 0.001, 0.104),
-                                       SIMD2(R - 0.003, 0.111), SIMD2(R - 0.01, 0.113), SIMD2(R - 0.016, 0.108)]
-        var arc: [Float] = [0]
-        for i in 1..<profile.count { arc.append(arc[i - 1] + simd_distance(profile[i], profile[i - 1])) }
-        let total = arc.last!
-        func along(_ v: Float) -> (SIMD2<Float>, SIMD2<Float>) {
-            var i = 0
-            while i < profile.count - 2 && arc[i + 1] < v { i += 1 }
-            let t = (v - arc[i]) / (arc[i + 1] - arc[i])
-            let p = profile[i] + (profile[i + 1] - profile[i]) * min(max(t, 0), 1)
-            let d = simd_normalize(profile[i + 1] - profile[i])
-            return (p, SIMD2(d.y, -d.x))   // outward normal of the profile
-        }
-        let circ = 2 * .pi * R
-        let rimBase: Blanket.Base = { u, v in
-            let th = u / circ * 2 * .pi
-            let (p, n) = along(v)
-            let local = SIMD3(p.x * cos(th), p.y, p.x * sin(th))
-            let ln = SIMD3(n.x * cos(th), n.y, n.x * sin(th))
-            return (m.transformPoint(local), simd_normalize(m.upperLeft3x3 * ln))
-        }
-        var s = Blanket.Style.foil
-        s.billow = 0.006
-        s.cell = 0.016
-        s.density = 120
-        s.slope = 0.1...0.3
-        s.lumps = 0.003
+        let profile: [SIMD2<Float>] = [SIMD2(0.16, 0), SIMD2(0.22, 0.003), SIMD2(0.26, 0.006), SIMD2(0.3, 0.012), SIMD2(0.34, 0.02),
+                                       SIMD2(0.37, 0.028), SIMD2(0.395, 0.038), SIMD2(0.42, 0.05), SIMD2(0.435, 0.058),
+                                       SIMD2(0.448, 0.068), SIMD2(0.458, 0.078), SIMD2(R - 0.004, 0.086), SIMD2(R, 0.091),
+                                       SIMD2(R + 0.003, 0.096), SIMD2(R + 0.005, 0.103), SIMD2(R + 0.0045, 0.1095),
+                                       SIMD2(R + 0.001, 0.1145), SIMD2(R - 0.004, 0.1165), SIMD2(R - 0.009, 0.116),
+                                       SIMD2(R - 0.0135, 0.1125), SIMD2(R - 0.0165, 0.108), SIMD2(R - 0.018, 0.103)]
+        var rim = Shapes.lathe(profile, segments: 160)
         // Soil pressed against the bowl and splashed up it: greyer near and just above the soil line.
-        let bottomY = fit.padBottom.y
         let soilLine = LanderLayout.padPenetration
-        let soil: (SIMD3<Float>) -> SIMD3<Float> = { p in
-            let k = CrinkleField.smooth((p.y - bottomY - soilLine + 0.01) / 0.06)
-            return SIMD3(repeating: 0.5 + 0.5 * k)
+        for i in rim.vertices.indices {
+            let y = rim.vertices[i].position.y
+            let k = CrinkleField.smooth((y - soilLine + 0.01) / 0.06)
+            rim.vertices[i].color = ColorMath.packRGBA8(SIMD4(SIMD3(repeating: 0.55 + 0.45 * k), 1))
         }
-        kit.sheet(.darkSilver, size: SIMD2(circ, total), style: s, pinned: [.v0], wrapU: true, base: rimBase, tintAt: soil)
+        kit.add(rim.transformed(by: m), kit.m.rim)
         // Bottom (buried).
         var bottom = Shapes.lathe([SIMD2(0.17, 0.001), SIMD2(0, 0.001)], segments: 24)
         bottom = bottom.transformed(by: m)
         kit.add(bottom, kit.m.darkMetal)
 
-        // The gold cover from under the lip to the socket, in two rings of film, the inner one
-        // lapping over the outer. (One sheet, its u measured round the rim, squeezed the crinkle
-        // fivefold round the socket into radial streaks: a cymbal rather than film.)
-        let rOut = R - 0.012, rIn: Float = 0.1
-        let socketY: Float = 0.18
-        // The cover's height at radius r: just under the lip at its edge, dipping 1.5 cm into the
-        // dish inside the rim, then a low cone up to the socket.
-        func coverY(_ r: Float) -> Float {
-            let dip: Float = 0.395
-            if r >= dip { return 0.09 + 0.012 * CrinkleField.smooth((r - dip) / (rOut - dip)) }
-            return 0.09 + (socketY - 0.09) * pow((dip - r) / (dip - rIn), 1.15)
-        }
-        var ps = Blanket.Style.glossy
-        ps.billow = 0.008
-        ps.slope = 0.08...0.26
-        ps.lumps = 0.004
-        ps.cell = 0.02
-        ps.width = 0.025...0.07
-        ps.density = 160
-        ps.pin = 0.04
-        let tint = kit.tint(.gold)
-        for (r0, r1, lift) in [(rOut, Float(0.27), Float(0)), (Float(0.29), rIn, Float(0.006))] {
-            let ringCirc = 2 * .pi * r0
-            let topBase: Blanket.Base = { u, v in
-                let th = u / ringCirc * 2 * .pi
-                let r = r0 - v
-                let y = coverY(r) + lift
-                let dydr = (coverY(r + 0.005) - coverY(r - 0.005)) / 0.01
-                let local = SIMD3(r * cos(th), y, r * sin(th))
-                let ln = simd_normalize(SIMD3(-dydr * cos(th), 1, -dydr * sin(th)))
-                return (m.transformPoint(local), simd_normalize(m.upperLeft3x3 * ln))
-            }
-            kit.sheet(.padGold, size: SIMD2(ringCirc, r0 - r1), style: ps, pinned: [.v0, .v1], wrapU: true, base: topBase,
-                      tint: tint * kit.rng.range(0.94, 1.0))
-        }
+        padCover(&kit, frame: m, rOut: R - 0.012, rIn: 0.1)
 
         // Socket and ball joint.
+        let socketY: Float = 0.18
         let joint = LanderLayout.ballJointHeight
         let socket = Shapes.lathe([SIMD2(0, socketY), SIMD2(0.105, socketY), SIMD2(0.105, socketY + 0.015), SIMD2(0.085, socketY + 0.03),
                                    SIMD2(0.08, joint - 0.02), SIMD2(0.06, joint)],
@@ -128,6 +79,83 @@ enum LanderGear {
         kit.add(socket.transformed(by: m), kit.m.aluminium)
         let ball = MeshBuilder.sphere(radius: 0.06, segments: 20, rings: 10, center: SIMD3(0, joint, 0))
         kit.add(ball.transformed(by: m), kit.m.darkMetal)
+    }
+
+    /// The pad cover's height (pad frame, m) at radius r: just under the lip at its edge `rOut`,
+    /// dipping 1.5 cm into the dish inside the rim, then a low cone up to the socket at 0.1 m.
+    static func padCoverY(_ r: Float, rOut: Float) -> Float {
+        let dip: Float = 0.395, rIn: Float = 0.1, socketY: Float = 0.18
+        if r >= dip { return 0.09 + 0.012 * CrinkleField.smooth((r - dip) / (rOut - dip)) }
+        return 0.09 + (socketY - 0.09) * pow((dip - r) / (dip - rIn), 1.15)
+    }
+
+    /// The gold film over the pad, in two rings, the inner lapping 2 mm over the outer under a
+    /// ring of tape (`LanderTextures.padTape`), each a polar grid (1.6 cm rings, 150 and 72
+    /// segments) carrying the crumple's broad folds (`LanderTextures.padMeshHeight`, a few
+    /// millimetres, faded out at the lip and the socket); the maps carry the rest, laid in pad
+    /// coordinates turned a random way per pad. Over it, 1.5 mm up, the soil thrown up at landing
+    /// (the dust material, alpha-tested on the maps' coverage), only the triangles that may carry
+    /// some of it.
+    static func padCover(_ kit: inout LanderKit, frame m: simd_float4x4, rOut: Float, rIn: Float) {
+        let turn = kit.rng.range(0, 2 * .pi)
+        let rot = simd_float2x2(SIMD2(cos(turn), sin(turn)), SIMD2(-sin(turn), cos(turn)))
+        let span = LanderTextures.padSpan
+        let tint = kit.tint(.gold) * kit.rng.range(0.94, 1.0)
+        let col = ColorMath.packRGBA8(SIMD4(simd_clamp(tint, SIMD3(repeating: 0), SIMD3(repeating: 1)), 1))
+        let lapEdge: Float = 0.296
+        var film = MeshGeometry(), dust = MeshGeometry()
+        for (r0, r1, segs, lift) in [(Float(0.27), rOut, 150, Float(0)), (rIn, lapEdge, 72, Float(0.002))] {
+            let rows = Int(((r1 - r0) / 0.016).rounded(.up))
+            var g = MeshGeometry()
+            var thick: [Float] = []
+            for j in 0...rows {
+                let r = r0 + (r1 - r0) * Float(j) / Float(rows)
+                let y0 = padCoverY(r, rOut: rOut)
+                let dydr = (padCoverY(r + 0.004, rOut: rOut) - padCoverY(r - 0.004, rOut: rOut)) / 0.008
+                // The folds fade out where the film tucks under the lip and meets the socket.
+                let fade = CrinkleField.smooth((rOut - r) / 0.03) * CrinkleField.smooth((r - rIn) / 0.03)
+                for i in 0...segs {
+                    let th = Float(i) / Float(segs) * 2 * .pi
+                    let p = SIMD2(r * cos(th), r * sin(th))
+                    let q = rot * p
+                    let h = min(max(LanderTextures.padMeshHeight(q), -0.004), 0.004) * fade
+                    let local = SIMD3(p.x, y0 + lift + h, p.y)
+                    let ln = simd_normalize(SIMD3(-dydr * cos(th), 1, -dydr * sin(th)))
+                    g.vertices.append(Vertex(position: m.transformPoint(local), normal: simd_normalize(m.upperLeft3x3 * ln),
+                                             uv0: q / span + 0.5, color: col))
+                    thick.append(LanderTextures.padDust(q, cavity: 0, side: LanderTextures.padDustSide, seed: 0x5A1D))
+                }
+            }
+            let row = UInt32(segs + 1)
+            for j in 0..<UInt32(rows) {
+                for i in 0..<UInt32(segs) {
+                    let a = j * row + i, b = a + 1, c = a + row, d = c + 1
+                    g.indices += [a, c, d, a, d, b]
+                }
+            }
+            fixWinding(&g)
+            g.generateTangents()
+            // The soil: the triangles where any corner or the middle may have some (the maps' creases
+            // add up to ~0.3 to the thickness), lifted 1.5 mm off the film.
+            var d = MeshGeometry()
+            d.vertices = g.vertices.map { v in
+                var w = v
+                w.position += v.normal * 0.0015
+                return w
+            }
+            for t in stride(from: 0, to: g.indices.count, by: 3) {
+                let ids = (0..<3).map { Int(g.indices[t + $0]) }
+                let mid = (g.vertices[ids[0]].uv0 + g.vertices[ids[1]].uv0 + g.vertices[ids[2]].uv0) / 3
+                let tm = LanderTextures.padDust((mid - 0.5) * span, cavity: 0, side: LanderTextures.padDustSide, seed: 0x5A1D)
+                if max(thick[ids[0]], thick[ids[1]], thick[ids[2]], tm) > LanderTextures.padDustEdge - 0.32 {
+                    d.indices += ids.map { UInt32($0) }
+                }
+            }
+            film.append(g)
+            dust.append(d)
+        }
+        kit.add(film, kit.m.padFilm)
+        if !dust.indices.isEmpty { kit.add(dust, kit.m.padDust) }
     }
 
     // MARK: Primary strut

@@ -275,7 +275,7 @@ enum LanderBody {
         for (k, c) in LanderLayout.octagon.enumerated() {
             let n = simd_normalize(c)
             let big = k % 2 == 1 || kit.rng.chance(0.3)
-            var r = big ? SIMD3<Float>(0.16, 0.12, 0.13) : SIMD3<Float>(0.1, 0.08, 0.09)
+            var r = big ? SIMD3<Float>(0.13, 0.1, 0.09) : SIMD3<Float>(0.085, 0.07, 0.065)
             r *= SIMD3(kit.rng.range(0.8, 1.2), kit.rng.range(0.8, 1.2), kit.rng.range(0.85, 1.25))
             let centre = SIMD3(c.x, top - 0.03, c.y) + SIMD3(n.x, 0, n.y) * 0.01
             let axis = simd_normalize(SIMD3(n.x + kit.rng.range(-0.3, 0.3), 0.7, n.y + kit.rng.range(-0.3, 0.3)))
