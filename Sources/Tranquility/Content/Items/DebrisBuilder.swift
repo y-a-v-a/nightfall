@@ -27,8 +27,11 @@ enum DebrisBuilder {
                                   faceted: false, edgeSink: min(0.004, s.size * 0.03), tear: 1.7, creaseWidth: 0.6)
         let under = IG.underside(top, thickness: 0.001)
         let frame = IG.translation(terrain.point(x: s.centre.x, z: s.centre.y)) * IG.basis(heading: s.heading)
-        // Each scrap's own tone: films vary in age and in how much dust settled on them.
-        var tone = SIMD3<Float>(repeating: rng.range(0.82, 1.0)) * SIMD3(1, rng.range(0.94, 1.02), rng.range(0.9, 1.0))
+        // Each scrap's own tone: films vary in age and in how much dust settled on them. Dusted down to
+        // about the soil's own albedo: a crumpled scrap's facets turned to the low sun take several times
+        // the light the flat ground does, and at 0.7–0.9 they came out as white flecks on the soil in the
+        // up-sun and ladder views.
+        var tone = SIMD3<Float>(repeating: rng.range(0.32, 0.48)) * SIMD3(1, rng.range(0.94, 1.02), rng.range(0.9, 1.0))
         // The far ones, thrown out past the walk, lie in the open under more dust and are a pixel or
         // two across from anywhere we look: at full tone their sunlit sheen came out as lone white
         // pixels on the grey soil in the walk's up-sun views, sparks rather than litter.

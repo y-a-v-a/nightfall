@@ -161,12 +161,16 @@ struct ItemMaterials {
             f.normalScale = 0.3
             return scene.add(f)
         }
-        // Rough enough, and the silver dulled enough, that a face turned square to an up-sun
-        // camera reads as a bright sheen on a crumpled piece rather than a clipped white card.
-        foilGold = foil("items.foil.gold", SIMD3(0.70, 0.45, 0.16), 0.62, metallic: 0.9)
-        foilAged = foil("items.foil.aged", SIMD3(0.42, 0.23, 0.09), 0.66, metallic: 0.9)
-        foilSilver = foil("items.foil.silver", SIMD3(0.62, 0.62, 0.62), 0.6, metallic: 0.9)
-        foilInconel = foil("items.foil.inconel", SIMD3(0.40, 0.38, 0.35), 0.66)
+        // Rough enough, and the metal dulled enough, that a face turned square to an up-sun camera reads
+        // as a dull sheen on a crumpled, dusty piece rather than a clipped white card or a spark: 57 years
+        // of micrometeorite sandblasting and a film of dust have frosted the metal side. (At roughness
+        // 0.6–0.88 and 0.5–0.9 metal the scraps came out as white flecks on the soil in the up-sun and
+        // ladder views; a frosted film's forward sheen is broad and low, the lobe's peak a third lower
+        // at 0.98 than at 0.88.)
+        foilGold = foil("items.foil.gold", SIMD3(0.58, 0.38, 0.15), 0.97, metallic: 0.3)
+        foilAged = foil("items.foil.aged", SIMD3(0.38, 0.22, 0.09), 0.98, metallic: 0.3)
+        foilSilver = foil("items.foil.silver", SIMD3(0.46, 0.455, 0.44), 0.97, metallic: 0.25)
+        foilInconel = foil("items.foil.inconel", SIMD3(0.36, 0.34, 0.31), 0.98, metallic: 0.3)
 
         // Chromel-R: cloth woven from fine nickel-chromium wire. Silvery grey with a metal sheen off
         // the threads, so a fold catching the light brightens like brushed steel rather than chalk,
@@ -210,10 +214,12 @@ struct ItemMaterials {
             goldAnodised: R(base: SIMD3(0.72, 0.58, 0.36), dust: dullMetal, strength: 0.5),
             kapton: R(base: SIMD3(0.62, 0.30, 0.10), dust: SIMD3(0.36, 0.26, 0.16), strength: 0.35),
             mylar: R(base: SIMD3(0.80, 0.80, 0.81), dust: dullMetal, strength: 0.4),
-            foilGold: R(base: SIMD3(0.70, 0.45, 0.16), dust: SIMD3(0.42, 0.3, 0.16), strength: 0.3),
-            foilAged: R(base: SIMD3(0.42, 0.23, 0.09), dust: SIMD3(0.3, 0.2, 0.12), strength: 0.3),
-            foilSilver: R(base: SIMD3(0.62, 0.62, 0.62), dust: dullMetal, strength: 0.3),
-            foilInconel: R(base: SIMD3(0.40, 0.38, 0.35), dust: SIMD3(0.3, 0.28, 0.25), strength: 0.3),
+            // The scraps lie in the open: dust settled on them and in their creases (more than the 0.3 that
+            // left them clean metal).
+            foilGold: R(base: SIMD3(0.58, 0.38, 0.15), dust: SIMD3(0.3, 0.24, 0.15), strength: 0.6),
+            foilAged: R(base: SIMD3(0.38, 0.22, 0.09), dust: SIMD3(0.26, 0.19, 0.12), strength: 0.6),
+            foilSilver: R(base: SIMD3(0.46, 0.455, 0.44), dust: SIMD3(0.3, 0.29, 0.27), strength: 0.6),
+            foilInconel: R(base: SIMD3(0.36, 0.34, 0.31), dust: SIMD3(0.26, 0.25, 0.23), strength: 0.6),
         ]
     }
 }

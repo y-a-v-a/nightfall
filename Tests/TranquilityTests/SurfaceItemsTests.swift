@@ -918,11 +918,13 @@ final class SurfaceItemsTests: XCTestCase {
     }
 
     /// The blown-off foil scraps are crumpled film, not faceted mirrors: smooth shared normals and
-    /// a rough enough sheen (faceted, mirror-smooth scraps drew clusters of glitter on the ground).
+    /// a rough, dusty sheen (faceted, mirror-smooth scraps drew clusters of glitter on the ground, and
+    /// at roughness 0.6 those lying square to the sun still flashed white in the up-sun views).
     func testFoilScrapsAreSmoothAndSatin() throws {
         for name in ["items.foil.gold", "items.foil.silver", "items.foil.aged", "items.foil.inconel"] {
             let mat = try XCTUnwrap(scene.materials.first { $0.name == name })
-            XCTAssertGreaterThanOrEqual(mat.roughness, 0.35, name)
+            XCTAssertGreaterThanOrEqual(mat.roughness, 0.95, name)
+            XCTAssertLessThanOrEqual(mat.metallic, 0.35, name)
             XCTAssertLessThanOrEqual(mat.normalScale, 0.3, name)
         }
         var vertices = 0, corners = 0
