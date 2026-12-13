@@ -290,13 +290,21 @@ struct LunarTerrain: Sendable {
     @inline(__always)
     private func base(_ p: SIMD2<Float>, d: Float, footprint fp: Float) -> Float {
         var h = Self.largeScale(p, d: d, regionalOffset: regionalOffset)
-        // Decimetre undulation and lumps, subdued in the engine-swept zone.
-        if fp < 0.4 {
-            let swept: Float = 0.45 + 0.55 * TMath.smoothstep(3, 8, d)
-            h += Noise.fbm(p.x / 2.6, p.y / 2.6, octaves: 3, seed: 8) * 0.02 * (1 - TMath.smoothstep(0.15, 0.4, fp)) * swept
+        // Decimetre undulation and lumps, subdued in the engine-swept zone. Each fades only where
+        // the mesh can no longer carry its own wavelength (the 2.6 m field used to vanish at 40 cm
+        // cells, so the ground 15-60 m out was a flat, uniform expanse).
+        let swept: Float = 0.45 + 0.55 * TMath.smoothstep(3, 8, d)
+        if fp < 0.9 {
+            h += Noise.fbm(p.x / 2.6, p.y / 2.6, octaves: 3, seed: 8) * 0.02 * (1 - TMath.smoothstep(0.3, 0.9, fp)) * swept
             if fp < 0.08 {
                 h += Noise.fbm(p.x / 0.4, p.y / 0.4, octaves: 2, seed: 9) * 0.005 * (1 - TMath.smoothstep(0.03, 0.08, fp)) * swept
             }
+        }
+        // Low swells and shallow, long-degraded hollows of a few metres beyond the trampled site.
+        let away = TMath.smoothstep(8, 16, d)
+        if away > 0 && fp < 2.5 {
+            let n = Noise.fbm(p.x / 6.5 + 3.1, p.y / 6.5 - 7.7, octaves: 2, seed: 81)
+            h += 0.045 * n * away * (1 - TMath.smoothstep(1.2, 2.5, fp))
         }
         return h
     }
