@@ -325,14 +325,14 @@ struct BlanketBundle {
         // Creases: narrower folds pressed in where the blanket was bunched up and tied, most of
         // them radiating from the neck. (With the broad folds alone the bundle was a smooth
         // stuffed pillow.)
-        for _ in 0..<(5 + rng.int(4)) {
+        for _ in 0..<(3 + rng.int(3)) {
             let e = simd_normalize(SIMD3(rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 0.2)))
             var m = simd_cross(e, SIMD3(0, 0, 1))
             if simd_length_squared(m) < 1e-4 { m = Shapes.basis(e).0 }
             m = simd_normalize(m)
             let tilt = rng.range(-0.5, 0.5)
             m = simd_normalize(m + simd_cross(e, m) * tilt)
-            fs.append((m, e, rng.range(0.35, 0.8), rng.range(0.05, 0.09), (rng.chance(0.8) ? -1 : 1) * rng.range(0.004, 0.008)))
+            fs.append((m, e, rng.range(0.35, 0.8), rng.range(0.04, 0.07), (rng.chance(0.8) ? -1 : 1) * rng.range(0.003, 0.006)))
         }
         folds = fs
         // Tied low round its neck with a narrow tape, not belted round the middle: a belt across the
@@ -386,8 +386,9 @@ struct BlanketBundle {
         let gather = pow(abs(sin(th * Float(gathers) * 0.5 + 0.8 * Noise.fbm(th * 1.7, 0.3, octaves: 2, seed: seed &+ 3))), 0.6)
         r -= cinch * exp(-near * near)
         r += 0.006 * gather * exp(-abs(frac - belt) / 0.09) * min(1, abs(near))
-        // Lumpy where the blanket bunches over what is under it (1 mm left it a stuffed cushion).
-        r += 0.003 * Noise.fbm(d.x * 4 + d.z, d.y * 4 - d.z * 2, octaves: 3, seed: seed)
+        // Faintly lumpy. (3 mm with eight creases left no flat side 3 cm across: the creases make
+        // the bunching now, and the sides stay taut between them.)
+        r += 0.001 * Noise.fbm(d.x * 3 + d.z, d.y * 3 - d.z * 2, octaves: 3, seed: seed)
         return r
     }
 
