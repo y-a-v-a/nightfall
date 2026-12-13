@@ -103,6 +103,14 @@ struct SiteFeatures: Sendable {
                     h -= 0.0025 * min(s, 1) * (1 - TMath.smoothstep(0.02, 0.05, fp))
                 }
             }
+            // The overshoes' beds: each pressed a shallow dent as it settled and pushed the soil up
+            // into a low, lumpy lip round it (in the ground itself, so lip and soil are one surface).
+            if fp < 0.03 {
+                let fade = 1 - TMath.smoothstep(0.012, 0.03, fp)
+                for bed in Self.shoeBeds where simd_distance_squared(p, bed.centre) < 0.36 * 0.36 {
+                    h += Self.shoeBed(p, bed) * fade
+                }
+            }
             if fp < 0.03 {
                 for c in Self.coreHoles {
                     let d = simd_distance(p, c)
@@ -111,6 +119,27 @@ struct SiteFeatures: Sendable {
             }
         }
         return h
+    }
+
+    static let shoeBeds = ItemLayout.shoeBeds
+
+    /// Height change at p for one overshoe's bed: a dent 7 mm deep with a soft wall at the edge of
+    /// the patch it rests on, and outside it a lip up to 5 mm high and ~2 cm wide, lumpier on some
+    /// sides than others.
+    @inline(__always)
+    static func shoeBed(_ p: SIMD2<Float>, _ b: ItemLayout.ShoeBed) -> Float {
+        let q = p - b.centre
+        let along = simd_dot(q, b.axis), across = q.y * b.axis.x - q.x * b.axis.y
+        let e = SIMD2(along / b.half.x, across / b.half.y)
+        let r = simd_length(e)
+        guard r < 2.4 else { return 0 }
+        // Metres outside the patch's outline, along the ray from its centre.
+        let outside = (r - 1) * simd_length(q) / max(r, 1e-4)
+        let ang = atan2(e.y, e.x)
+        let lump = 0.6 + 0.4 * sin(3 * ang + b.phase) * sin(2 * ang + 1.7 * b.phase + 0.5)
+        let dent = -0.007 * (1 - TMath.smoothstep(-0.025, 0.004, outside))
+        let lip = 0.005 * lump * exp(-pow((outside - 0.011) / 0.01, 2))
+        return dent + lip
     }
 
     /// Signed distance across the cable route and distance along it.

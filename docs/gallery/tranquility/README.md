@@ -40,17 +40,17 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 | ![easep](easep.png) | The seismometer, the retroreflector beyond it, and Eagle | `easep` |
 | ![lrrr](lrrr.png) | The laser retroreflector, still in use | `lrrr` |
 | ![flag](flag.png) | The flag, blown over at lift-off and bleached by the sun | `flag` |
-| ![flag.close](flag.close.png) | The cloth close up: bleached evenly, the stripes a dull brick red and the canton a greyed navy, the fifty stars plain; thin nylon lying slack in narrow folds, its low parts sunk in the soil and grey dust in the valleys and along the edges | `flag.close` |
+| ![flag.close](flag.close.png) | The cloth close up: bleached evenly, the stripes a dull brick red and the canton a greyed navy, the fifty stars plain; thin nylon lying slack in narrow folds, its low parts sunk in the soil, grey dust in the valleys and soil drifted over the hems; the folded-back corner shows the greyer back of the print | `flag.close` |
 | ![tv](tv.png) | The TV camera on its stand, at the end of the cable | `tv` |
 | ![jettison](jettison.png) | What was thrown out of the hatch before lift-off: the backpacks, the overshoes, the LiOH canisters and trash bags, each settled into the soil | `jettison` |
 | ![jettison.sun](jettison.sun.png) | The sunlit edge of the pile, looking south out of the stage's shadow: a LiOH canister and the conveyor strap, a trash bag, a backpack on its side | `jettison.sun` |
-| ![overshoes](overshoes.png) | The lunar overshoes in the stage’s shadow, one with the sole up, its blue silicone tread caked with the dark dust that made the prints; the silvery woven Chromel-R upper, the straps through their wire buckles; each shoe pressed into the trampled soil, a low rim pushed up round it | `overshoes` |
+| ![overshoes](overshoes.png) | The second pair of lunar overshoes, thrown out onto the sunlit soil past the stage’s shadow: one on its side, its grey-blue silicone tread packed with the soil that made the prints; one on its sole, the Chromel-R upper slumped and creased, its fine metal weave dusted grey, the seams stitched, a strap trailing on the ground; each pressed into the soil with a dent and a low lip | `overshoes` |
 | ![tools.close](tools.close.png) | The tongs and the gnomon left by the equipment bay, looking down on them in the sunlit band between the strut shadows: the tongs flat on the soil, the gnomon on two legs with its rod fallen on its gimbal | `tools.close` |
 | ![ground.bootprint](ground.bootprint.png) | One bootprint (after AS11-40-5878) | `ground.bootprint` |
 | ![ground.upsun](ground.upsun.png) | The ground looking into the sun | `ground.upsun` |
 | ![ground.littlewest](ground.littlewest.png) | From Little West's rim, 60 m east, back to the stage through a 100 mm lens | `ground.littlewest` |
 | ![ground.lroc](ground.lroc.png) | The site from straight above, as the Lunar Reconnaissance Orbiter sees it | `ground.lroc` |
-| ![earth](earth.png) | The Earth through a 400 mm lens: the phase lit from the Sun, the thin blue limb; the Pacific’s weather of a July day, frontal bands trailing from the southern storm track’s depressions, trade cumulus and clear subtropical highs | `earth` |
+| ![earth](earth.png) | The Earth through a 300 mm lens, off centre on the black sky so its lit part reads as a phase; the thin blue limb; the Pacific’s weather of a July day, cloud decks with crisp, broken margins, frontal bands trailing from the southern storm track’s depressions, trade cumulus and clear subtropical highs | `earth` |
 | ![earthrise](earthrise.png) | The Earth over the descent stage through a 45 mm lens, from low off the sunlit aft face: the amber foil and black quilted quads in full sun, the aft leg's gold strut climbing to the deck, the Earth in the black sky above (after AS11-40-5924, whose ascent stage left in 1969) | `earthrise` |
 
 ## The visitors
@@ -68,7 +68,7 @@ the surface in 1969; f/2, 1/2 s, ISO 400 at night).
 | ![night-hero](night-hero.png) | The stage under the work lights | `hero` |
 | ![night-visitor-night](night-visitor-night.png) | The same from further east | `visitor-night` |
 | ![night-overview](night-overview.png) | The site from above, by earthlight | `overview` |
-| ![night-easep](night-easep.png) | The experiments by earthlight | `easep` |
+| ![night-easep](night-easep.png) | The LRRR by earthlight, the south-east work light's pool spreading over the soil towards the stage and falling off into the dark | `easep` |
 
 ## Real time
 

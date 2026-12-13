@@ -329,7 +329,7 @@ enum EarthTexture {
         let q = SIMD3(p.x, p.y * zonal, p.z)
         let masses = fractal(q * 5.5 + warp * 0.6, seed: seed &+ 211, octaves: 4)
         let cells = fractal(SIMD3(p.x, p.y * zonal * 0.8, p.z) * 38 + warp * 1.4, seed: seed &+ 307, octaves: 3)
-        let fibres = fractal(SIMD3(p.x, p.y * 4, p.z) * 18 + warp * 0.8, seed: seed &+ 401, octaves: 3)
+        let fibres = fractal(SIMD3(p.x, p.y * 2.2, p.z) * 18 + warp * 0.8, seed: seed &+ 401, octaves: 3)
         let clusters = fractal(point * 9 + warp * 1.5, seed: seed &+ 601, octaves: 4) + 0.3 * masses
 
         // The belts (July).
@@ -366,11 +366,16 @@ enum EarthTexture {
         let density = weather + 0.1
         // Cloud has edges: from far off a deck ends within a few tens of kilometres, its margin
         // broken into tufts and streets, and inside it the tops are bright with only thin gaps.
-        // Fewer, larger, coherent masses: only a little breakup at the margins, and the margins soft
-        // over a few tens of kilometres rather than chopped into tufts a pixel or two across.
+        // The margin is a narrow threshold on the density, broken by fine cells (convective tops
+        // ~20-60 km across, a few texels of the 4096 map), so an edge is a crisp, lumpy line and the
+        // thin veils come apart into cells; a wide, smooth ramp drew every edge as a smear, and the
+        // 400 mm view magnifies the map to about a texel a pixel.
         let tufts = fractal(SIMD3(p.x, p.y * zonal * 0.8, p.z) * 40 + warp * 2.2, seed: seed &+ 503, octaves: 3)
-        let edged = density + 0.035 * tufts + 0.015 * cells
-        var cover = smooth(0.03, 0.17, edged) * (0.5 + 0.5 * smooth(0.12, 0.5, density))
+        let fine = noise(p * 110 + warp * 3, seed: seed &+ 509) * 0.65 + noise(p * 230 + warp * 5, seed: seed &+ 511) * 0.35
+        let edged = density + 0.035 * tufts + 0.015 * cells + 0.045 * fine
+        var cover = smooth(0.07, 0.125, edged) * (0.5 + 0.5 * smooth(0.12, 0.5, density))
+        // Inside a deck: brighter tops and shadowed lanes between the cells.
+        cover *= 0.92 + 0.08 * smooth(-0.5, 0.5, fine + 0.6 * cells)
         cover *= 1 - eye
         return cover
     }
