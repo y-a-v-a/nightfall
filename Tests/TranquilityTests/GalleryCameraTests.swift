@@ -204,6 +204,52 @@ final class GalleryCameraTests: XCTestCase {
         XCTAssertEqual(stops, 4, accuracy: 0.2)
     }
 
+    // MARK: The night
+
+    /// The night sky has its stars at the night exposure (f/2, 1/2 s, ISO 400: mid-grey ~0.25
+    /// nits): stars down to the sixth magnitude are drawn, the fourth is a visible grey point; by day
+    /// (EV100 13) even the brightest stays far under the sunlit ground. (With the faintest magnitude
+    /// at 1 and 0.6 nits for magnitude 0, the night pictures were all but starless.)
+    func testNightSkyHasStars() throws {
+        var env = Environment.airless(planetRadius: Site.moonRadius)
+        SkyBuilder.configureStars(&env)
+        XCTAssertGreaterThanOrEqual(env.stars.density, 6, "faintest magnitude drawn")
+        XCTAssertEqual(env.stars.twinkle, 0, "no air")
+        let night = try XCTUnwrap(TranquilityCameras.all(for: .night)["hero"]), day = try camera("hero")
+        // Mid-grey luminance at an exposure: 12.5 × 2^EV100 / 100 (the reflected-light meter's K).
+        func grey(_ c: Camera) -> Float { 0.125 * pow(2, log2(c.aperture * c.aperture / c.shutter) - log2(c.iso / 100)) }
+        let mag4 = env.stars.luminance * pow(10, -0.4 * 4)
+        XCTAssertGreaterThan(mag4, 0.1 * grey(night), "a fourth-magnitude star at night")
+        XCTAssertLessThan(env.stars.luminance * pow(10, 0.4 * 1.5), 0.02 * grey(day), "the brightest star by day")
+    }
+
+    /// The earthlight has the colour of the Earth the bake draws (a blue disc with white weather)
+    /// and the measured strength of a nearly full Earth: ~12 lux (geometric albedo 0.367 over the
+    /// 1.9° disc), from the Earth's own direction, 59° up in the west.
+    func testEarthlightIsTheBakedEarthsColourAndStrength() throws {
+        var config = TranquilityConfig()
+        config.time = .night
+        let view = SkyBuilder.earthView(config: config)
+        let values = EarthLighting.radiance(width: 256, seed: config.seed, view: view)
+        let albedo = EarthLighting.meanAlbedo(values, width: 256, view: view)
+        print("Earth's mean albedo at night: \(albedo)")
+        XCTAssertGreaterThan(albedo.z, 1.2 * albedo.x, "bluish")
+        var env = Environment.airless(planetRadius: Site.moonRadius)
+        env.sunDirection = config.sunDirection
+        env.sunIlluminance = SkyBuilder.sunIlluminance
+        var earth = Environment.Planet(direction: config.earthDirection, angularRadius: SkyBuilder.earthAngularRadius)
+        earth.color = SkyBuilder.earthColor(meanAlbedo: albedo)
+        env.planet = earth
+        env.usePlanetAsNightLight()
+        let light = try XCTUnwrap(env.planetLight)
+        print("earthlight: \(light.illuminance) lux, colour \(light.color)")
+        XCTAssertGreaterThan(light.illuminance, 9)
+        XCTAssertLessThan(light.illuminance, 15)
+        XCTAssertGreaterThan(light.color.z, 1.2 * light.color.x, "bluish earthlight")
+        XCTAssertGreaterThan(env.moon.direction.y, 0.8, "from 59° up")
+        XCTAssertLessThan(env.moon.direction.x, -0.4, "from the west")
+    }
+
     // MARK: The walk
 
     /// The walk's view at stop `i` + `f` (0…1), as DemoKit's `Flythrough` turns it: the yaw the short

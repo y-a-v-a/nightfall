@@ -33,31 +33,64 @@ enum SkyBuilder {
         // Lambert law multiplies the map by μ0, which the bake divides out, so the clouds, their
         // relief and shadows, the glint, the air's reddening and its blue limb are all in the map.
         // 4096 texels round the equator (~10 km): the 450 mm view spans the disc with ~1050 pixels.
-        let lit = EarthLighting.lit(width: earthTextureWidth, seed: config.seed, view: view)
+        let values = EarthLighting.radiance(width: earthTextureWidth, seed: config.seed, view: view)
+        let lit = TextureAsset(name: "Earth (lit)", width: earthTextureWidth, height: earthTextureWidth / 2, format: .rgba16Float,
+                               pixels: values.withUnsafeBytes { Array($0) })
         if let path = config.debugPath("earth-albedo.png") { TextureGen.writePNG(EarthTexture.make(width: 2048, seed: config.seed), to: path) }
-        if let path = config.debugPath("earth-lit.png"), case .pixels(let bytes) = lit.source {
-            let values = bytes.withUnsafeBytes { Array($0.bindMemory(to: Float16.self)) }
+        if let path = config.debugPath("earth-lit.png") {
             TextureGen.writePNG(EarthLighting.preview(values, width: earthTextureWidth, view: view), to: path)
         }
         earth.albedoTexture = scene.add(lit)
-        // Mean albedo of the cloudy disc: what reflections and bounce light see.
-        earth.color = SIMD3(0.30, 0.33, 0.40)
+        // What reflections, bounce light and the earthlight see: the colour of the disc as this
+        // view sees it (the bake's own weather, sea and air: a blue disc with white weather) at
+        // the Earth's measured brightness (`earthColor`).
+        let mean = EarthLighting.meanAlbedo(values, width: earthTextureWidth, view: view)
+        earth.color = earthColor(meanAlbedo: mean)
+        contentLog(String(format: "sky: Earth's mean albedo %.3f %.3f %.3f, as a Lambert sphere %.3f %.3f %.3f",
+                          mean.x, mean.y, mean.z, earth.color.x, earth.color.y, earth.color.z))
         // The air's blue rim is in the bake, on the lit limb only. (The renderer's limb glow reached
         // past the terminator and drew a faint blue band along the night side.)
         earth.limbGlow = .zero
         env.planet = earth
 
-        // No air: the stars are steady and far more numerous than from any place on Earth.
-        // At a sunlit exposure they are still 15 stops under the ground and do not show.
-        env.stars.luminance = 0.6
-        env.stars.density = 1
-        env.stars.twinkle = 0
+        configureStars(&env)
 
         if config.time == .night {
             // The sun is far below the horizon behind us; the nearly full Earth is the light.
             env.usePlanetAsNightLight()
         }
         scene.environment = env
+    }
+
+    /// The Earth's visual geometric albedo, its brightness at full phase over a white Lambert
+    /// disc's: 0.367.
+    static let earthGeometricAlbedo: Float = 0.367
+
+    /// The planet colour for the renderer's Lambert sphere (whose geometric albedo is 2/3 of its
+    /// colour): the hue of the baked disc (`EarthLighting.meanAlbedo`), at the Earth's measured
+    /// brightness. A nearly full Earth then lights the lunar night with ~12 lux, from 59° up in
+    /// the west, as measured, and blue. (A Lambert sphere is too dark near full phase: the clouds'
+    /// and the sea's backscatter is missing from it, and the bake's own disc, so weighted, gave
+    /// ~3 lux. With a fixed grey-blue (0.30, 0.33, 0.40) it gave 7, neutral, and the north-east
+    /// work light's broad spill, a few lux out to 20 m, filled the Earth's shadows: the night
+    /// soil looked like an overcast day.)
+    static func earthColor(meanAlbedo a: SIMD3<Float>) -> SIMD3<Float> {
+        let lum = simd_dot(a, SIMD3(0.2126, 0.7152, 0.0722))
+        return a * (1.5 * earthGeometricAlbedo / max(lum, 1e-4))
+    }
+
+    static func configureStars(_ env: inout Environment) {
+        // No air: the stars are steady, down to the sixth magnitude and past it (`density` is the
+        // faintest magnitude drawn; at 1 the sky held the twenty brightest stars of the whole
+        // sphere, and the night pictures were all but starless). A star's image is a Gaussian of
+        // σ ≈ 0.7 pixel (`sky_stars`), so a star of magnitude 0 (2.5 µlx) peaks at
+        // 2.5e-6 / (2π σ²) nits: ~3.5 nits for the gallery's 35 mm frame at 2560 x 1440 (a pixel
+        // 0.48 mrad). At the night exposure (f/2, 1/2 s, ISO 400: mid-grey ~0.25 nits) the
+        // brightest stars burn white, the fourth magnitude is a faint grey point, ~700 of them in
+        // a hemisphere; by day (EV100 13) even Sirius is six stops under mid-grey, a black sky.
+        env.stars.luminance = 3.5
+        env.stars.density = 6.5
+        env.stars.twinkle = 0
     }
 
     /// Settings that belong to the place: shadows out to the horizon, and a sky that is
