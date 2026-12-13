@@ -152,11 +152,17 @@ struct Bootprint: Sendable {
     @inline(__always)
     func evaluate(_ p: SIMD2<Float>, footprint: Float) -> (cut: Float, raised: Float, inside: Float) {
         let q = soleCoordinates(p)
-        let edgeWear = 0.0012 * sin(q.x * 173 + random * 83) * sin(q.y * 219 + random * 41)
+        // A crumbled, uneven edge: lumps of a few millimetres every few centimetres, unique to
+        // each print (a clean capsule outline stamped thousands of times read as pills).
+        let r = random
+        let edgeWear = 0.0012 * sin(q.x * 173 + r * 83) * sin(q.y * 219 + r * 41)
+            + (pristine ? 0 : 0.0035) * sin(q.x * 47 + q.y * 31 + r * 59) * sin(q.y * 61 - q.x * 23 + r * 17)
         let s = outline(q) + edgeWear
         let soft = softening
-        // Walls hold ~70° (reference 3.3): a horizontal run of 0.36 × depth.
-        let wall = max(0.36 * depth * (1 + 3 * soft), 0.7 * footprint, 0.002)
+        // Walls hold ~70° (reference 3.3): a horizontal run of 0.36 × depth. Stretches of each wall
+        // have slumped back into the print, gentler and lower.
+        let slump: Float = pristine ? 0 : TMath.smoothstep(0.2, 0.9, sin(atan2(q.y, q.x) * 3 + r * 29) * 0.6 + 0.5 * sin(atan2(q.y, q.x) * 5 - r * 13))
+        let wall = max(0.36 * depth * (1 + 3 * soft) * (1 + 1.3 * slump), 0.7 * footprint, 0.002)
         let along = TMath.clamp01(q.x / 0.165 * 0.5 + 0.5)       // 0 heel … 1 toe
         let floorDepth = depth * (1 + tilt * (along * 2 - 1) + 0.12 * sin(random * 73) * q.y / 0.075) * (1 - 0.35 * soft)
         var cut: Float = 0, raised: Float = 0, inside: Float = 0
@@ -197,6 +203,13 @@ struct Bootprint: Sendable {
                 cut = min(cut, trough)
                 if across > 1 { raised += 0.1 * depth * (1 - (across - 1) / 0.6) * lengthwise }
             }
+        }
+        // The lift-off blast filled and scoured the prints round the stage unevenly: patches of
+        // each are filled in, so they are broken hollows rather than a field of soft scallops.
+        if soft > 0.05 {
+            let fill = TMath.smoothstep(-0.25, 0.6, 0.6 * sin(q.x * 23 + r * 37) + 0.5 * sin(q.y * 37 - q.x * 11 + r * 53))
+            cut *= 1 - 0.9 * soft * fill
+            raised *= 1 - 0.6 * soft * fill
         }
         // A rolling foot can leave only its toe or heel. Fade the displaced lip and
         // albedo mask too, so the missing contact never leaves a complete stamped outline.
@@ -284,5 +297,28 @@ struct PrintField: Sendable {
             inside = max(inside, e.inside)
         }
         return (cut + raised * (1 - inside), inside)
+    }
+
+    /// The print whose floor is the surface at p (the lowest cut there, as in `evaluate`), with
+    /// how far inside its pressed floor p lies, at full resolution. Nil where no print presses.
+    @inline(__always)
+    func dominant(_ p: SIMD2<Float>) -> (index: Int, inside: Float)? {
+        let fx = (p.x - origin.x) / cell, fz = (p.y - origin.y) / cell
+        guard fx >= 0, fz >= 0 else { return nil }
+        let ix = Int(fx), iz = Int(fz)
+        guard ix < nx, iz < nz else { return nil }
+        let b = iz * nx + ix
+        let s0 = Int(starts[b]), s1 = Int(starts[b + 1])
+        var best: Float = -0.001, index = -1, inside: Float = 0
+        for k in s0..<s1 {
+            let i = Int(items[k])
+            let pr = prints[i]
+            let d = p - pr.centre
+            let r = pr.influence
+            if d.x * d.x + d.y * d.y > r * r { continue }
+            let e = pr.evaluate(p, footprint: LunarTerrain.finestFootprint)
+            if e.cut < best { best = e.cut; index = i; inside = e.inside }
+        }
+        return index < 0 ? nil : (index, inside)
     }
 }

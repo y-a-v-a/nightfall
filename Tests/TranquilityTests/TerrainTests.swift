@@ -318,6 +318,84 @@ final class TerrainTests: XCTestCase {
         XCTAssertEqual(mesh.geometry.indices.count, tree.quads * tree.quads * 6)
     }
 
+    /// Prints the mesh cannot carry ribs for show their sole in the tread atlas: most of those near
+    /// the site legible (fresh, worn), the rest smeared or churned rather than plain smooth pills.
+    func testTreadDecalsNearTheSite() {
+        let near = layout.prints.filter { simd_length($0.centre) < 40 && !$0.pristine }
+        var counts: [TreadTextures.Style: Int] = [:]
+        for p in near { counts[p.style, default: 0] += 1 }
+        let legible = (counts[.crisp] ?? 0) + (counts[.worn] ?? 0) + (counts[.modern] ?? 0)
+        let share = Float(legible) / Float(near.count)
+        print("Tread decal styles near the site: \(counts.sorted { $0.key.rawValue < $1.key.rawValue }.map { "\($0.key): \($0.value)" }), legible \(share)")
+        XCTAssertGreaterThan(share, 0.35, "a good share of the prints show ribs")
+        XCTAssertLessThan(share, 0.9, "the trampled core is churned and smeared too")
+        XCTAssertGreaterThan(counts[.crisp] ?? 0, 150)
+        XCTAssertGreaterThan(counts[.smeared] ?? 0, 100)
+        XCTAssertGreaterThan(counts[.churned] ?? 0, 100)
+        // Every style has a cell; prints of one style spread over its columns.
+        for p in near.prefix(400) {
+            let c = TreadTextures.cell(for: p)
+            XCTAssertEqual(TreadTextures.style(column: c.column, row: c.row), p.style)
+        }
+        XCTAssertGreaterThan(Set(near.prefix(400).map { TreadTextures.cell(for: $0).column }).count, 3)
+    }
+
+    /// The decal triangles are the terrain's own: the same triangles, moved into the tread part, each
+    /// wholly on one print's floor with uvs inside that print's atlas cell.
+    func testTreadDecalTriangles() throws {
+        let decals = TreadDecals(field: terrain.printField, treadFoci: layout.treadFoci)
+        let tree = TerrainQuadtree(rootLevel: 12, quads: 32, baseCell: TerrainDetail.baseCell) { _, _ in 0.025 }
+        var plain = TerrainMeshGenerator(terrain: terrain, tree: tree, cellAt: { _ in 0.025 })
+        var decalled = plain
+        decalled.decals = decals
+        plain.decals = nil
+        var treadTriangles = 0
+        // Tiles in the trampled core (MESA, bulk sample).
+        for centre in [SIMD2<Float>(-2.9, -1.9), SIMD2(-4.3, -3.6)] {
+            let tile = try XCTUnwrap(tree.leaf(atLattice: Int(floor(centre.x / tree.baseCell)) + tree.half,
+                                               Int(floor(centre.y / tree.baseCell)) + tree.half))
+            let a = plain.build(tile, skirts: false), b = decalled.build(tile, skirts: false)
+            XCTAssertTrue(a.tread.indices.isEmpty)
+            XCTAssertEqual(a.geometry.indices.count, b.geometry.indices.count + b.tread.indices.count, "no triangle added or lost")
+            treadTriangles += b.tread.indices.count / 3
+            for t in stride(from: 0, to: b.tread.indices.count, by: 3) {
+                let vs = (0..<3).map { b.tread.vertices[Int(b.tread.indices[t + $0])] }
+                let owners = vs.map { decals.owner(SIMD2($0.position.x, $0.position.z)) }
+                XCTAssertTrue(owners[0] >= 0 && owners.allSatisfy { $0 == owners[0] })
+                let cell = TreadTextures.cell(for: terrain.printField.prints[Int(owners[0])])
+                for v in vs {
+                    XCTAssertEqual(Int(v.uv0.x * Float(TreadTextures.columns)), cell.column)
+                    XCTAssertEqual(Int(v.uv0.y * Float(TreadTextures.rows)), cell.row)
+                }
+            }
+        }
+        XCTAssertGreaterThan(treadTriangles, 500, "the print floors of the trampled core")
+    }
+
+    /// The atlas: plain soil at every cell's border (no rib bleeds into a neighbour's mip), relief
+    /// that falls from fresh to churned soles.
+    func testTreadAtlas() {
+        func relief(_ style: TreadTextures.Style) -> Float {
+            var lo = Float.greatestFiniteMagnitude, hi = -lo
+            for i in 0..<60 {
+                let h = TreadTextures.texel(u: -0.06 + Float(i) * 0.002, t: 0.01, style: style, seed: 3).height
+                lo = min(lo, h); hi = max(hi, h)
+            }
+            return hi - lo
+        }
+        XCTAssertGreaterThan(relief(.crisp), 0.0022)
+        XCTAssertGreaterThan(relief(.modern), 0.0015)
+        XCTAssertGreaterThan(relief(.crisp), relief(.smeared))
+        XCTAssertGreaterThan(relief(.smeared), relief(.churned) * 0.8)
+        for style in TreadTextures.Style.allCases {
+            for k in 0..<40 {
+                let u = -0.2 + Float(k) * 0.01
+                XCTAssertLessThan(abs(TreadTextures.texel(u: u, t: 0.099, style: style, seed: 3).height), 0.0005)
+                XCTAssertLessThan(abs(TreadTextures.texel(u: 0.199, t: -0.1 + Float(k) * 0.005, style: style, seed: 3).height), 0.0005)
+            }
+        }
+    }
+
     /// Walking steps of 0.39 ± 0.08 m alternate feet; the lope's strides are about a metre.
     func testPrintContactVariationAndPartialTread() {
         let ps = layout.prints.filter { !$0.pristine && $0.sole == .apollo }

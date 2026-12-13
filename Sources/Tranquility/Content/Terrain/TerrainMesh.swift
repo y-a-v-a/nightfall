@@ -130,6 +130,9 @@ struct TerrainMeshGenerator {
     var drop: (Float) -> Float = { _ in 0 }
     /// Highest level that uses the near (clod-scale) material.
     var nearMaxLevel = 3
+    /// The print floors that take the tread atlas (render mesh only), on near tiles of at least
+    /// `TreadDecals.minLevel`: finer tiles carry their ribs as geometry.
+    var decals: TreadDecals?
 
     /// Albedo is stored in vertex colours divided by this (so 8-bit steps are < 1 %).
     static let albedoScale: Float = 0.16
@@ -140,6 +143,8 @@ struct TerrainMeshGenerator {
         var near: Bool
         /// Surface vertices (no skirt) in grid order, (quads + 1)², for tests.
         var surfaceCount: Int
+        /// Print-floor triangles taken out of `geometry`, in the tread material.
+        var tread = MeshGeometry()
     }
 
     static func footprint(cell: Float) -> Float { 2 * cell }
@@ -229,6 +234,31 @@ struct TerrainMeshGenerator {
             g.vertices.append(Vertex(position: p, normal: nn, tangent: SIMD4(tangent, -1),
                                      uv0: SIMD2(p.x, p.z) * uvScale, color: ColorMath.packRGBA8(SIMD4(col, 1))))
         }
+        // The print floors: which print's floor each vertex lies in.
+        var owner: [Int32] = []
+        var tread = MeshGeometry()
+        var remap: [Int32] = []
+        if near, t.level >= TreadDecals.minLevel, let decals {
+            owner = [Int32](repeating: -1, count: n * n)
+            for i in 0..<(n * n) { owner[i] = decals.owner(SIMD2(pos[i].x, pos[i].z)) }
+            remap = [Int32](repeating: -1, count: n * n)
+        }
+        func emit(_ a: UInt32, _ b: UInt32, _ c: UInt32) {
+            if !owner.isEmpty {
+                let k = owner[Int(a)]
+                if k >= 0 && owner[Int(b)] == k && owner[Int(c)] == k, let decals {
+                    for v in [a, b, c] {
+                        if remap[Int(v)] < 0 {
+                            remap[Int(v)] = Int32(tread.vertices.count)
+                            tread.vertices.append(decals.vertex(g.vertices[Int(v)], print: Int(k)))
+                        }
+                        tread.indices.append(UInt32(remap[Int(v)]))
+                    }
+                    return
+                }
+            }
+            g.indices += [a, b, c]
+        }
         for b in 0..<q {
             for a in 0..<q {
                 let i0 = UInt32(b * n + a), i1 = i0 + 1, i2 = i0 + UInt32(n), i3 = i2 + 1
@@ -236,9 +266,9 @@ struct TerrainMeshGenerator {
                 let d03 = simd_distance_squared(pos[Int(i0)], pos[Int(i3)])
                 let d12 = simd_distance_squared(pos[Int(i1)], pos[Int(i2)])
                 if d03 <= d12 {
-                    g.indices += [i0, i2, i3, i0, i3, i1]
+                    emit(i0, i2, i3); emit(i0, i3, i1)
                 } else {
-                    g.indices += [i0, i2, i1, i1, i2, i3]
+                    emit(i0, i2, i1); emit(i1, i2, i3)
                 }
             }
         }
@@ -266,12 +296,12 @@ struct TerrainMeshGenerator {
                 }
             }
         }
-        return TileGeometry(tile: t, geometry: g, near: near, surfaceCount: n * n)
+        return TileGeometry(tile: t, geometry: g, near: near, surfaceCount: n * n, tread: tread)
     }
 
     /// Builds every leaf in parallel and groups them into meshes of up to ~16 tiles
     /// (the renderer culls large meshes in chunks).
-    func buildMeshes(skirts: Bool = true) -> [(name: String, near: MeshGeometry, mid: MeshGeometry)] {
+    func buildMeshes(skirts: Bool = true) -> [(name: String, near: MeshGeometry, mid: MeshGeometry, tread: MeshGeometry)] {
         let leaves = tree.leaves
         var tiles = [TileGeometry?](repeating: nil, count: leaves.count)
         tiles.withUnsafeMutableBufferPointer { buf in
@@ -280,15 +310,16 @@ struct TerrainMeshGenerator {
                 base[k] = build(leaves[k], skirts: skirts)
             }
         }
-        var groups: [TerrainTile: (MeshGeometry, MeshGeometry)] = [:]
+        var groups: [TerrainTile: (MeshGeometry, MeshGeometry, MeshGeometry)] = [:]
         var order: [TerrainTile] = []
         for t in tiles.compactMap({ $0 }) {
             let gl = min(tree.rootLevel, max(t.tile.level + 3, 9))
             let shift = gl - t.tile.level
             let key = TerrainTile(level: gl, i: t.tile.i >> shift, j: t.tile.j >> shift)
-            if groups[key] == nil { groups[key] = (MeshGeometry(), MeshGeometry()); order.append(key) }
+            if groups[key] == nil { groups[key] = (MeshGeometry(), MeshGeometry(), MeshGeometry()); order.append(key) }
             if t.near { groups[key]!.0.append(t.geometry) } else { groups[key]!.1.append(t.geometry) }
+            if !t.tread.indices.isEmpty { groups[key]!.2.append(t.tread) }
         }
-        return order.map { k in ("terrain.L\(k.level).\(k.i).\(k.j)", groups[k]!.0, groups[k]!.1) }
+        return order.map { k in ("terrain.L\(k.level).\(k.i).\(k.j)", groups[k]!.0, groups[k]!.1, groups[k]!.2) }
     }
 }
