@@ -295,13 +295,13 @@ enum ItemTextures {
 
     // MARK: Chromel-R
 
-    /// One chromel texture repeat covers `chromelUVScale` m of cloth: 48 basket-weave cells of
-    /// two yarns over two under, so a yarn is ~1 mm wide (a flat bundle of fine wires). The weave
+    /// One chromel texture repeat covers `chromelUVScale` m of cloth: 64 basket-weave cells of
+    /// two yarns over two under, so a yarn is ~0.8 mm wide (a flat bundle of fine wires). The weave
     /// is in the relief and the gloss more than the albedo: at a metre it is a fine texture that
     /// catches the low sun on every fold, not a printed pattern (the 3.6 mm yarns of before read as
     /// a coarse basket weave over a toy shoe).
     static let chromelUVScale: Float = 0.1
-    static let chromelCells: Float = 48
+    static let chromelCells: Float = 64
 
     /// Height of the basket weave in [0, 1] at chromel uv (one repeat per unit).
     static func chromelWeave(_ u: Float, _ v: Float) -> Float {
@@ -351,10 +351,10 @@ enum ItemTextures {
 
     static func chromelNormal() -> TextureAsset {
         TextureGen.normalMap(name: "items.chromel.normal", width: 1024, texelSize: chromelUVScale / 1024, strength: 1) { u, v in
-            // The yarns' relief (~0.13 mm over a 1 mm yarn: each yarn a rounded bundle that catches the
+            // The yarns' relief (~0.08 mm over a 0.8 mm yarn: each yarn a rounded bundle that catches the
             // sun along its crown), and the faint lumpiness of the cloth.
             let lumps = Noise.tileableFBM(u * 12, v * 12, period: 12, octaves: 3, seed: 523)
-            return chromelWeave(u, v) * 0.00013 + lumps * 0.0002
+            return chromelWeave(u, v) * 0.00008 + lumps * 0.0002
         }
     }
 

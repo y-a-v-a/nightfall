@@ -833,6 +833,90 @@ final class SurfaceItemsTests: XCTestCase {
         XCTAssertGreaterThan(c.z, c.y, "the soles are blue: \(c)")
     }
 
+    /// The Chromel-R weave covers the same patch of cloth per texel all over the upper: its uvs follow
+    /// the cloth's arc length, so no triangle stretches the weave much more one way than the other (a
+    /// projection streaked it across the toe cap like wrinkled foil).
+    func testOvershoeWeaveIsEvenlyMapped() throws {
+        let m = ItemMaterials(scene: Scene())
+        var rng = ContentRNG(seed: 5)
+        let shoe = JettisonBuilder.overshoe(m, rng: &rng).batch
+        let upper = try XCTUnwrap(shoe.parts[m.chromel])
+        var stretch: [Float] = [], density: [Float] = []
+        for t in stride(from: 0, to: upper.indices.count - 2, by: 3) {
+            let v = (0..<3).map { upper.vertices[Int(upper.indices[t + $0])] }
+            let e1 = v[1].position - v[0].position, e2 = v[2].position - v[0].position
+            let area = simd_length(simd_cross(e1, e2)) / 2
+            guard area > 2e-6 else { continue }   // the closed heel and toe tips
+            let d1 = v[1].uv0 - v[0].uv0, d2 = v[2].uv0 - v[0].uv0
+            let uvArea = abs(d1.x * d2.y - d1.y * d2.x) / 2
+            guard uvArea > 0 else { stretch.append(.infinity); continue }
+            // Singular values of the map surface → uv, from its first fundamental form.
+            let b1 = simd_normalize(e1), b2 = simd_normalize(e2 - b1 * simd_dot(e2, b1))
+            let a = simd_float2x2(SIMD2(simd_dot(e1, b1), simd_dot(e1, b2)), SIMD2(simd_dot(e2, b1), simd_dot(e2, b2)))
+            let u = simd_float2x2(d1, d2)
+            let j = u * a.inverse
+            let g = j.transpose * j
+            let tr = g[0][0] + g[1][1], det = g[0][0] * g[1][1] - g[0][1] * g[1][0]
+            let disc = sqrt(max(0, tr * tr / 4 - det))
+            let s1 = sqrt(tr / 2 + disc), s2 = sqrt(max(1e-12, tr / 2 - disc))
+            stretch.append(s1 / s2)
+            density.append(sqrt(uvArea / area))
+        }
+        stretch.sort(); density.sort()
+        XCTAssertGreaterThan(stretch.count, 10_000)
+        XCTAssertLessThan(stretch[stretch.count * 9 / 10], 1.6, "the weave is stretched one way")
+        XCTAssertLessThan(density[density.count * 95 / 100] / density[density.count * 5 / 100], 2.2, "the weave's scale varies over the upper")
+        XCTAssertEqual(density[density.count / 2] * ItemTextures.chromelUVScale, 1, accuracy: 0.25, "the weave is not at its scale")
+    }
+
+    /// The loose strap lies on the soil, not through it, and is webbing with a thickness and rounded
+    /// edges (smooth normals round it), not a flat paper ribbon.
+    func testLooseStrapsLieOnTheSoil() throws {
+        let webbing = try material("items.webbing")
+        let chromel = try material("items.chromel")
+        var straps = 0
+        for name in ["overshoe.2a", "overshoe.2b", "overshoe.1a", "overshoe.1b"] {
+            let shoe = try piece(name).batch
+            guard let g = shoe.parts[webbing], let upper = shoe.parts[chromel] else { continue }
+            // The loose part, off the shoe (its own straps and heel tab are pressed into the soil with it).
+            var lo = SIMD2<Float>(repeating: .infinity), hi = SIMD2<Float>(repeating: -.infinity)
+            for v in upper.vertices { lo = simd_min(lo, SIMD2(v.position.x, v.position.z)); hi = simd_max(hi, SIMD2(v.position.x, v.position.z)) }
+            lo -= 0.01; hi += 0.01
+            let loose = g.vertices.filter { v in
+                let p = SIMD2(v.position.x, v.position.z)
+                return p.x < lo.x || p.y < lo.y || p.x > hi.x || p.y > hi.y
+            }
+            guard !loose.isEmpty else { continue }
+            straps += 1
+            let below = loose.map { $0.position.y - terrain.height(x: $0.position.x, z: $0.position.z) }.min()!
+            XCTAssertGreaterThan(below, -0.0012, "\(name)'s strap goes into the ground by \(-below) m")
+        }
+        XCTAssertGreaterThanOrEqual(straps, 1, "no loose strap")
+        XCTAssertGreaterThanOrEqual(JettisonBuilder.Strap.thickness, 0.003)
+        let band = JettisonBuilder.band([SIMD3(0, 0, 0), SIMD3(0, 0, 0.05), SIMD3(0, 0, 0.1)], normals: [SIMD3(0, 1, 0)], width: 0.025,
+                                        thickness: 0.0032)
+        // Round its edges the normals turn through every direction in the section, not four.
+        let dirs = Set(band.vertices.map { Int((atan2($0.normal.y, $0.normal.x) + .pi) / (.pi / 8)) })
+        XCTAssertGreaterThanOrEqual(dirs.count, 10, "the band has hard edges")
+    }
+
+    /// The overshoe's tread: blue-grey silicone, not a toy's blue; soil packed unevenly in the grooves,
+    /// most of the way up in places and nearly empty in others, a film of it on the worn ribs.
+    func testOvershoeTreadIsPackedWithSoil() throws {
+        let m = ItemMaterials(scene: Scene())
+        var rng = ContentRNG(seed: 5)
+        let shoe = JettisonBuilder.overshoe(m, rng: &rng).batch
+        let cake = try XCTUnwrap(shoe.parts[m.dust]).vertices.map(\.position.y)
+        let mean = cake.reduce(0, +) / Float(cake.count)
+        let sd = sqrt(cake.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Float(cake.count))
+        // The grooves run from the sole's base (8 mm) to the ribs' crowns (0).
+        XCTAssertLessThan(mean, 0.0045, "the grooves are mostly empty")
+        XCTAssertGreaterThan(sd, 0.0012, "the soil is packed evenly")
+        let rubber = try XCTUnwrap(shoe.parts[m.rubber]).vertices.map { ItemWeather.unpack($0.color) }
+        let c = rubber.reduce(SIMD4<Float>.zero, +) / Float(rubber.count)
+        XCTAssertLessThan(c.z, 1.35 * c.x, "the soles are a saturated blue: \(c)")
+    }
+
     /// The blown-off foil scraps are crumpled film, not faceted mirrors: smooth shared normals and
     /// a rough enough sheen (faceted, mirror-smooth scraps drew clusters of glitter on the ground).
     func testFoilScrapsAreSmoothAndSatin() throws {
