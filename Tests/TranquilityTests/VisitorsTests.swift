@@ -241,13 +241,58 @@ final class VisitorsTests: XCTestCase {
         }
     }
 
+    // MARK: Cloth
+
+    /// The suit is cloth, not a moulding: the backpack is a woven cover (fabric over most of its
+    /// surface, a hard cap on top), the torso and the brief are folded, the fabric carries creases in
+    /// its normal map and the hard parts a scuffed paint; dust is graded up the legs.
+    func testSuitReadsAsClothNotPlastic() throws {
+        let scene = Scene()
+        let m = VisitorMaterials(scene: scene, config: config(.day), lampNits: 1, panelNits: 1)
+        let (sk, _) = VisitorsBuilder.companionSkeleton()
+        let figure = SuitFigure.build(sk, detail: .full, m: m)
+        let fabric = try XCTUnwrap(figure.batch.parts[m.fabric]), hard = try XCTUnwrap(figure.batch.parts[m.hard])
+        // The backpack's box, in the figure frame.
+        let inv = sk.chest.inverse
+        func inPack(_ p: SIMD3<Float>) -> Bool {
+            let q = inv.transformPoint(p)
+            return abs(q.x) < 0.24 && q.y > -0.58 && q.y < 0.03 && q.z > -0.43 && q.z < -0.14
+        }
+        let packCloth = fabric.vertices.filter { inPack($0.position) }.count
+        let packHard = hard.vertices.filter { inPack($0.position) }.count
+        XCTAssertGreaterThan(packCloth, 3 * packHard, "the backpack is a hard box: \(packCloth) cloth, \(packHard) hard vertices")
+        // Folds over the torso cloth: neighbouring vertices of the brief/torso region deviate from a smooth box.
+        let normals = fabric.vertices.filter { v in
+            let q = inv.transformPoint(v.position)
+            return abs(q.x) < 0.2 && q.y > -0.3 && q.y < 0.0 && q.z > 0.12
+        }.map(\.normal)
+        XCTAssertGreaterThan(normals.count, 100)
+        let mean = simd_normalize(normals.reduce(.zero, +))
+        let spread = normals.map { 1 - simd_dot($0, mean) }.reduce(0, +) / Float(normals.count)
+        XCTAssertGreaterThan(spread, 0.01, "the chest's cloth is as smooth as a moulding")
+        // Creases in the fabric's relief, scuffs in the paint.
+        var lo = Float.infinity, hi = -Float.infinity
+        for i in 0..<64 { let h = VisitorMaterials.weaveHeight(Float(i) / 64, 0.37); lo = min(lo, h); hi = max(hi, h) }
+        XCTAssertGreaterThan(hi - lo, 0.0008, "no creases in the cloth's relief")
+        XCTAssertNotNil(scene.materials[m.hard.index].normalTexture, "the hard parts are clean plastic")
+        // Dust graded up the legs: the shins dustier than the thighs, the thighs than the chest.
+        let shin = SuitFigure.dustAmount(SIMD3(0, 0.4, 0), sk, seed: 3), thigh = SuitFigure.dustAmount(SIMD3(0, 0.8, 0), sk, seed: 3)
+        let chest = SuitFigure.dustAmount(SIMD3(0, 1.4, 0), sk, seed: 3)
+        XCTAssertGreaterThan(shin, thigh)
+        XCTAssertGreaterThan(thigh, chest)
+        XCTAssertGreaterThan(shin, 0.6)
+    }
+
     // MARK: Budgets, validity, determinism
 
     func testBudgets() {
         for time in SiteTime.allCases {
             let scene = visitorsScene(time)
             let tris = scene.meshes.reduce(0) { $0 + $1.triangleCount }
-            XCTAssertLessThan(tris, 300_000, "\(time): \(tris) triangles")
+            // 325 k (was 300 k): the backpack's cloth cover, the torso's and brief's folds and the
+            // padded shoulder caps are geometry (they shape the silhouette and shade themselves,
+            // which a normal map cannot), about 8 k triangles a figure.
+            XCTAssertLessThan(tris, 325_000, "\(time): \(tris) triangles")
             let draws = scene.instances.reduce(0) { $0 + scene.meshes[$1.mesh.index].submeshes.count }
             // 21: the photographer is a second full figure now (one draw per material, as the
             // companion), not a one-draw shadow caster.

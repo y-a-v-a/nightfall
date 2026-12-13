@@ -414,6 +414,32 @@ final class SurfaceItemsTests: XCTestCase {
         }
     }
 
+    /// The overshoes lie as an empty shoe comes to rest: on its sole or on its side, low on the soil,
+    /// none stood on end on its tall heel shaft (sole up, one balanced on the shaft and cast a long
+    /// straight-ended shadow). The strap and tongue lie on the upper's cloth.
+    func testOvershoesRestLowAndTheirStrapsLieOnTheUpper() throws {
+        for name in ["overshoe.1a", "overshoe.1b", "overshoe.2a", "overshoe.2b"] {
+            XCTAssertNotEqual(ItemLayout.overshoePose(name), 2, "\(name) is sole up")
+            // Upright an overshoe stands ~16 cm at its heel shaft; on end it stood over 20 cm.
+            let c = IG.clearance(try piece(name).batch, terrain)
+            XCTAssertLessThan(c.max, 0.19, "\(name) stands \(c.max) m tall")
+        }
+        // The buckled strap and the tongue lie on the cloth, following its folds across their width
+        // (they were rigid boards whose edges stood off the slumped upper).
+        let m = ItemMaterials(scene: Scene())
+        var rng = ContentRNG(seed: 5)
+        let shoe = JettisonBuilder.overshoe(m, rng: &rng).batch
+        let cloth = try XCTUnwrap(shoe.parts[m.chromel]).vertices.map(\.position)
+        for (name, id) in [("strap", m.webbing), ("tongue", m.fabric)] {
+            let part = try XCTUnwrap(shoe.parts[id]).vertices.map(\.position)
+            var gaps = part.map { p in cloth.reduce(Float.infinity) { min($0, simd_distance($1, p)) } }
+            gaps.sort()
+            // The strap's 5 mm lift and 3 mm thickness, the tongue's 3 mm, and the 2–3 mm cloth cells.
+            let p90 = gaps[gaps.count * 9 / 10]
+            XCTAssertLessThan(p90, name == "strap" ? 0.01 : 0.007, "the \(name) stands off the upper: 90 % within \(p90) m")
+        }
+    }
+
     /// What was thrown down has settled into the soil, 0.5–2 cm (a little more where a soft bag slumps
     /// into a hollow), so nothing floats on it.
     func testJettisonedThingsAreBeddedInTheSoil() throws {
@@ -484,6 +510,59 @@ final class SurfaceItemsTests: XCTestCase {
             // Now 11–14°; the old sharp creases gave 47–57°.
             XCTAssertLessThan(p95, 25, "\(name): 5 % of its folds turn by more than \(p95)°")
         }
+    }
+
+    /// The fallen cloth's folds are irregular, of mixed scale and direction: the hem ripples are
+    /// spaced unevenly and slant their own ways, a few long drape folds cross the cloth at an angle,
+    /// and many small crumples lie every way. (Evenly spaced identical sine ridges read as a
+    /// corrugated sheet.)
+    func testFlagFoldsAreIrregular() {
+        var rng = ContentRNG(seed: 11)
+        let folds = FlagBuilder.folds(W: 1.52, H: 0.91, rng: &rng)
+        let hem = folds.filter(\.fromStart).sorted { $0.centre.x < $1.centre.x }
+        XCTAssertGreaterThanOrEqual(hem.count, 5)
+        let gaps = zip(hem.dropFirst(), hem).map { $0.centre.x - $1.centre.x }.filter { $0 > 0.02 }
+        let mean = gaps.reduce(0, +) / Float(gaps.count)
+        let sd = sqrt(gaps.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Float(gaps.count))
+        XCTAssertGreaterThan(sd / mean, 0.2, "the hem's folds are evenly spaced")
+        XCTAssertGreaterThan(Set(hem.map { Int(atan2($0.dir.y, $0.dir.x) * 20) }).count, 4, "the hem's folds all run one way")
+        XCTAssertGreaterThan(Set(hem.map { Int($0.half * 30) }).count, 3, "the hem's folds are all one length")
+        let long = folds.filter { !$0.fromStart && $0.half > 0.25 }
+        XCTAssertGreaterThanOrEqual(long.count, 3, "no long drape folds")
+        // Not along the stripes nor straight down the cloth.
+        XCTAssertTrue(long.contains { abs($0.dir.x) > 0.25 && abs($0.dir.y) > 0.25 }, "no fold slants across the cloth")
+        let small = folds.filter { !$0.fromStart && $0.half < 0.12 }
+        XCTAssertGreaterThan(small.count, 30, "no crumples")
+        var quadrants = Set<Int>()
+        for f in small { quadrants.insert(Int((atan2(f.dir.y, f.dir.x) + .pi) / (.pi / 4)) % 4) }
+        XCTAssertEqual(quadrants.count, 4, "the crumples all lie one way")
+    }
+
+    /// The folded-back corner is the thin cloth lying on the cloth it covers, not a raised slab, and
+    /// soil drifted over the hems is drawn as the ground: the cloth reaches the soil's tone before
+    /// the soil closes over it.
+    func testFlagCornerLiesOnTheClothAndTheSoilJoinsTheGround() throws {
+        let flag = try piece("flag")
+        let cloth = try XCTUnwrap(flag.batch.parts[try material("items.flag")])
+        let soil = try XCTUnwrap(flag.batch.parts[try material("items.dust")], "no soil over the hems")
+        XCTAssertGreaterThan(soil.indices.count / 3, 50)
+        // Cloth: where it has come down to the drawn ground under the drifted soil it is dusted to the
+        // soil's tone; it keeps its colour where it lies clear.
+        var near: [Float] = [], clear: [Float] = []
+        var highest: Float = 0
+        for v in cloth.vertices {
+            let ground = max(terrain.height(x: v.position.x, z: v.position.z), terrain.height(x: v.position.x, z: v.position.z, footprint: 0.05))
+            let c = ItemWeather.unpack(v.color)
+            let k = (c.x + c.y + c.z) / 3
+            let h = v.position.y - ground
+            if h < 0.001 { near.append(k) } else if h > 0.008 { clear.append(k) }
+            highest = max(highest, h)
+        }
+        XCTAssertGreaterThan(near.count, 20)
+        let nearMean = near.reduce(0, +) / Float(near.count), clearMean = clear.reduce(0, +) / Float(clear.count)
+        XCTAssertLessThan(nearMean, 0.6 * clearMean, "cloth meeting the soil keeps its colour: \(nearMean) vs \(clearMean)")
+        // Thin nylon: nothing of the cloth stands as high as a slab would (folds up to ~3 cm, the bar 2 cm).
+        XCTAssertLessThan(highest, 0.045)
     }
 
     /// The flag's wrinkles are isotropic in the cloth: no streaks along the stripes.

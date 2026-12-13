@@ -202,7 +202,7 @@ struct ItemMaterials {
             rubber: R(base: SIMD3(repeating: 0.92), dust: d, strength: 0.35),
             // The metal cloth walked in the soil: dust ground into the weave (in the vertex colour) and a
             // film over it, lying as soil on its upward faces, so the shoe belongs to the ground.
-            chromel: R(base: SIMD3(repeating: ItemTextures.chromelMean), dust: d, strength: 0.8, film: true, refine: false),
+            chromel: R(base: SIMD3(repeating: ItemTextures.chromelMean), dust: d, strength: 0.55, film: true, refine: false),
             black: R(base: SIMD3(0.1, 0.097, 0.094), dust: d, clean: 0.35, strength: 0.8),
             aluminium: R(base: SIMD3(repeating: 0.8 * 0.92), dust: dullMetal, clean: 0.7, strength: 0.85, film: true, refine: false),
             brightMetal: R(base: SIMD3(0.88, 0.88, 0.89), dust: dullMetal, strength: 0.4),
@@ -340,17 +340,21 @@ enum ItemTextures {
             // weave, which is matte and not metal: so the cloth reads as dusty metal fabric, a grey
             // that keeps its tone facing the black sky, with a sheen off the crowns towards the sun
             // (all metal, it mirrored the black sky and went dark as plastic).
+            // The crowns are bare wire, polished by flexing: metal and fairly smooth, so a fold turned to
+            // the sun shines like brushed steel; the soil ground in between them stays matte. (At 0.3 to
+            // 0.75 metal and roughness 0.5 to 0.6 the cloth at a metre read as plain grey canvas.)
             let tarnish = Noise.tileableFBM(u * 6, v * 6, period: 6, octaves: 3, seed: 522)
-            let metal = min(1, max(0, 0.3 + 0.45 * w - 0.5 * (tarnish - 0.5)))
-            return SIMD3(1 - 0.25 * (1 - w), 0.6 - 0.12 * w + 0.16 * (tarnish - 0.5), metal)
+            let metal = min(1, max(0, 0.45 + 0.55 * w - 0.4 * (tarnish - 0.5)))
+            return SIMD3(1 - 0.25 * (1 - w), 0.5 - 0.2 * w + 0.14 * (tarnish - 0.5), metal)
         }
     }
 
     static func chromelNormal() -> TextureAsset {
         TextureGen.normalMap(name: "items.chromel.normal", width: 1024, texelSize: chromelUVScale / 1024, strength: 1) { u, v in
-            // The yarns' relief (~0.06 mm over a 1 mm yarn), and the faint lumpiness of the cloth.
+            // The yarns' relief (~0.13 mm over a 1 mm yarn: each yarn a rounded bundle that catches the
+            // sun along its crown), and the faint lumpiness of the cloth.
             let lumps = Noise.tileableFBM(u * 12, v * 12, period: 12, octaves: 3, seed: 523)
-            return chromelWeave(u, v) * 0.00006 + lumps * 0.0002
+            return chromelWeave(u, v) * 0.00013 + lumps * 0.0002
         }
     }
 

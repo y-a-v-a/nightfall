@@ -174,8 +174,11 @@ enum IG {
 
     /// A flat strap (webbing) swept along a 3D path: `width` across, `thickness` through,
     /// lying flat relative to `up` where it can. Smooth normals; uvs in metres.
-    /// `roll` (radians per path point, optional) turns the strap about its length.
-    static func strap(_ path: [SIMD3<Float>], width: Float, thickness: Float, up: SIMD3<Float> = SIMD3(0, 1, 0), roll: [Float]? = nil) -> MeshGeometry {
+    /// `roll` (radians per path point, optional) turns the strap about its length. `normals` (per path
+    /// point, optional) give the face's own normal at each point instead of `up`: a strap lying on a
+    /// curved surface, or hanging, whose path runs along `up` (with `up` alone its width flips there).
+    static func strap(_ path: [SIMD3<Float>], width: Float, thickness: Float, up: SIMD3<Float> = SIMD3(0, 1, 0), roll: [Float]? = nil,
+                      normals: [SIMD3<Float>]? = nil) -> MeshGeometry {
         var g = MeshGeometry()
         guard path.count >= 2 else { return g }
         var length: Float = 0
@@ -184,7 +187,7 @@ enum IG {
             let a = path[max(0, i - 1)], b = path[min(path.count - 1, i + 1)]
             let t = simd_normalize(b - a)
             if i > 0 { length += simd_distance(path[i], path[i - 1]) }
-            var side = simd_cross(up, t)
+            var side = simd_cross(normals.map { $0[min(i, $0.count - 1)] } ?? up, t)
             side = simd_length_squared(side) > 1e-6 ? simd_normalize(side) : lastSide
             if simd_dot(side, lastSide) < 0 && i > 0 { side = -side }
             lastSide = side

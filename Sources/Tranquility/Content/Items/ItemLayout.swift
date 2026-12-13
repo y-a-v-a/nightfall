@@ -106,8 +106,8 @@ enum ItemLayout {
         Placed(name: "plss.2", position: SIMD2(-6.6, 2.1), heading: 115, radius: 0.75),
         Placed(name: "overshoe.1a", position: SIMD2(-6.1, -0.55), heading: 30, radius: 0.22),
         Placed(name: "overshoe.1b", position: SIMD2(-6.55, -0.2), heading: 75, radius: 0.22),
-        Placed(name: "overshoe.2a", position: SIMD2(-8.75, 3.1), heading: 150, radius: 0.22),
-        Placed(name: "overshoe.2b", position: SIMD2(-9.2, 3.6), heading: 205, radius: 0.22),
+        Placed(name: "overshoe.2a", position: SIMD2(-8.75, 3.1), heading: 285, radius: 0.22),
+        Placed(name: "overshoe.2b", position: SIMD2(-9.2, 3.6), heading: 115, radius: 0.22),
         Placed(name: "lioh.1", position: SIMD2(-7.1, 0.1), heading: 20, radius: 0.3),
         Placed(name: "lioh.2", position: SIMD2(-5.2, 2.55), heading: 95, radius: 0.3),
         Placed(name: "lioh.container", position: SIMD2(-7.9, 2.0), heading: 60, radius: 0.32),
@@ -132,9 +132,18 @@ enum ItemLayout {
 
     static func item(_ name: String) -> Placed { ladderItems.first { $0.name == name }! }
 
-    /// How each overshoe lies: 0 upright, 1 on its side, 2 sole up.
+    /// How each overshoe lies: 0 upright, 1 on its side, 2 sole up. (The second pair, in the
+    /// `overshoes` close-up: one on its sole, its empty upper slumped; one on its side with its tread
+    /// turned up towards the sun and the camera. Sole up, the empty shoe stood on its tall heel shaft,
+    /// balanced on end, and cast a long straight-ended shadow.)
     static func overshoePose(_ name: String) -> Int {
-        name.hasSuffix("1a") ? 0 : name.hasSuffix("2a") ? 2 : 1
+        name.hasSuffix("a") ? 0 : 1
+    }
+
+    /// Roll (degrees about the shoe's length) of an overshoe on its side, when it is not left to
+    /// chance: past 90° the sole turns up off the vertical.
+    static func overshoeRoll(_ name: String) -> Float? {
+        name == "overshoe.2b" ? 104 : nil
     }
 
     /// The patch of soil an overshoe pressed as it settled, for the ground's own dent and lip round
