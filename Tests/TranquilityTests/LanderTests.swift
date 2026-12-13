@@ -262,6 +262,43 @@ final class LanderTests: XCTestCase {
         XCTAssertLessThan(sd / mu, 0.02)
     }
 
+    /// Each film panel has its own crinkle scale (and turn): the map's texels per metre differ from
+    /// panel to panel by up to e^±0.4, so the stage does not read as one repeated texture.
+    func testFilmPanelsVaryTheirCrinkleScale() throws {
+        let s = LanderKit.filmStyle(.amber, .foil)
+        XCTAssertEqual(s.uvScaleJitter, LanderKit.filmScaleJitter)
+        XCTAssertGreaterThan(s.uvScaleJitter, 0.2)
+        XCTAssertEqual(LanderKit.filmStyle(.black, .foil).uvScaleJitter, Blanket.Style.foil.uvScaleJitter, "the quilts keep their stitch grid")
+        // Six panels in a row on one face: uv length per metre along the face, panel by panel.
+        var scales: [Float] = []
+        for k in 0..<6 {
+            var (_, kt) = kit(seed: UInt64(30 + k))
+            let f = FaceFrame(LanderLayout.Face.north.rawValue)
+            LanderBody.panel(&kt, f, .amber, u: 0...0.6, y: 1.6...2.2, style: .foil)
+            let g = try XCTUnwrap(kt.batch.parts[kt.m.amber])
+            var best: Float = 0
+            for t in stride(from: 0, to: g.indices.count, by: 3) {
+                let a = g.vertices[Int(g.indices[t])], b = g.vertices[Int(g.indices[t + 1])]
+                let dp = simd_distance(a.position, b.position)
+                guard dp > 0.005 else { continue }
+                best = max(best, simd_distance(a.uv0, b.uv0) / dp)
+            }
+            scales.append(best)
+        }
+        print("film uv per metre by panel: \(scales)")
+        XCTAssertGreaterThan(scales.max()! / scales.min()!, 1.15, "every panel crinkled at one scale")
+    }
+
+    /// The footpads' rims and the probes are dull, dusty aluminium, not chrome: the rim a clean
+    /// bright ring round each pad, a probe lying in the sun a white rod.
+    func testRimsAndProbesDull() throws {
+        let (scene, _) = kit()
+        let rim = try XCTUnwrap(scene.materials.first { $0.name == "lander.pad.rim" })
+        XCTAssertLessThan(rim.metallic, 0.7, "not polished metal")
+        XCTAssertGreaterThan(rim.roughness, 0.5, "scuffed by the soil")
+        XCTAssertLessThan(rim.baseColor.max(), 0.55)
+    }
+
     /// Settled dust only on the top deck: on the pads and ledges a per-facet split of film and soil
     /// read as camouflage.
     func testDustOnlyOnTheDeck() throws {
@@ -298,7 +335,9 @@ final class LanderTests: XCTestCase {
         let r0 = meanRoughness(0), r3 = meanRoughness(3), r6 = meanRoughness(6)
         print("foil roughness mip 0/3/6: \(r0) \(r3) \(r6)")
         XCTAssertGreaterThan(r0, 0.15, "a gloss, not a mirror of the sky and the ground")
-        XCTAssertLessThan(r0, 0.3, "glossy film where the crumple is resolved: crisp glints")
+        // (0.36: the film's own lobe is 0.24-0.32, so a shaded panel does not flip between
+        // mirroring the black sky and the bright ground at every degree of its billows.)
+        XCTAssertLessThan(r0, 0.36, "glossy film where the crumple is resolved: crisp glints")
         XCTAssertGreaterThan(r3, r0)
         XCTAssertGreaterThan(r6, r3)
         XCTAssertLessThan(r6, 0.6, "a sheen far off, not flat paint")
@@ -596,17 +635,27 @@ final class LanderTests: XCTestCase {
             XCTAssertLessThan(g.tie, 0.003)
             XCTAssertLessThan(albedo(tie.x + 0.006, tie.y + 0.006), 0.06, "no button at \(tie)")
         }
-        var film: [Float] = [], onLine = 0, light = 0
+        // The stitching as sewn: wandering off the ruled lattice by up to ~8 mm (a ruled grid read
+        // as CG), the thread showing plainly in places and hardly at all in others.
+        var film: [Float] = [], line: [Float] = [], wander: Float = 0
         for y in 0..<256 {
             for x in 0..<256 {
                 let s = (Float(x) + 0.5) / 256, t = (Float(y) + 0.5) / 256
-                let g = LanderTextures.quiltGeometry(s, t)
+                let g = LanderTextures.quiltSewnGeometry(s, t)
                 if g.stitch > 0.012 && g.tie > 0.05 { film.append(albedo(s, t)) }
-                if g.stitch < 0.0005 && g.tie > 0.02 { onLine += 1; if albedo(s, t) > 0.045 { light += 1 } }
+                if g.stitch < 0.0005 && g.tie > 0.02 {
+                    line.append(albedo(s, t))
+                    wander = max(wander, LanderTextures.quiltGeometry(s, t).stitch)
+                }
             }
         }
-        XCTAssertLessThan(film.reduce(0, +) / Float(film.count), 0.035, "black film")
-        XCTAssertGreaterThan(Float(light) / Float(max(onLine, 1)), 0.3, "thread along the stitch lines")
+        let filmMean = film.reduce(0, +) / Float(film.count)
+        XCTAssertLessThan(filmMean, 0.035, "black film")
+        line.sort()
+        print("quilt film \(filmMean), thread 25th/75th percentile \(line[line.count / 4]) / \(line[line.count * 3 / 4]), wander \(wander)")
+        XCTAssertGreaterThan(line[line.count * 3 / 4], 1.05 * filmMean, "thread along the stitch lines")
+        XCTAssertLessThan(line[line.count * 3 / 4], 0.045, "a faint line, not a pale lattice")
+        XCTAssertGreaterThan(wander, 0.004, "sewn by hand, not ruled")
 
         // A quilted sheet's uvs follow the lattice: the tile repeats every two pitches. (One
         // sheet: the body's panels are cut into strips at their seams.)

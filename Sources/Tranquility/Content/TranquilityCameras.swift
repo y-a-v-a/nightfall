@@ -25,25 +25,24 @@ enum TranquilityCameras {
     static var all: [String: Camera] {
         var cams: [String: Camera] = [:]
         cams["hero"] = aimed(x: 9, z: 12, bearing: 323, pitch: -3)
-        // The Earth through a 300 mm lens (its 1.9° fill half the frame's height), exposed for its
-        // sunlit clouds with the brightest tops just short of white (f/8 at 1/320 s; at f/11 the last
-        // third of the day side sank into the black and the terminator read as a fade). Off centre,
-        // left of the middle with black sky round it, so the lit part reads as a phase, a gibbous
-        // shape on the sky, rather than a disc cut off along the bottom (at 400 mm and centred the
-        // terminator ran nearly straight across the middle of the frame).
-        cams["earth"] = aimed(x: 6, z: -1, bearing: 272.96 + 1.2, pitch: 59.09 - 0.12, focal: 300, aperture: 8, shutter: 1.0 / 320,
+        // The Earth through a 600 mm lens, framed on its sunlit part: the gibbous phase fills two
+        // thirds of the frame's height, the night side, which the renderer draws black, runs off the
+        // bottom. f/8 at 1/250 s: the brightest cloud tops just short of white. (At 300 mm and off
+        // centre, four fifths of the frame were black sky and the clouds were a few pixels across.)
+        cams["earth"] = aimed(x: 6, z: -1, bearing: 272.96, pitch: 59.09 + 0.33, focal: 600, aperture: 8, shutter: 1.0 / 250,
                               focus: 1000)
         // The Earth above the descent stage (after AS11-40-5924, which has the ascent stage under it; that
-        // left in 1969). The Earth stands 59° up, so only a very wide lens holds it, the stage and the
-        // horizon in one frame: a 14 mm lens 4 m out from the aft face, the one the morning sun falls on,
-        // low and looking west and up. The horizon runs along the bottom either side of the stage, the
-        // stage in full sun fills the lower half (the aft leg's gold strut climbing to the deck, the
-        // quads' black blankets either side), and the Earth, small, stands in the black sky above it.
-        // f/16 at 1/60 s, the same exposure as f/8 at 1/250 s (right for the sunlit foil and the
-        // Earth's clouds). (Before: a 45 mm lens from 2.7 m, the Earth a fourteenth of the frame's
-        // height over close-up foil and blanket bundles, no horizon: not an earthrise.)
-        cams["earthrise"] = aimed(x: 5.8, z: -0.4, height: 0.4, bearing: 271, pitch: 32, focal: 14, aperture: 16,
-                                  shutter: 1.0 / 60, focus: 5.0)
+        // left in 1969). The Earth stands 59° up: a lens wide enough to hold it, the stage and the
+        // horizon (14 mm) draws it as a dot. Instead a 70 mm lens from low, 2.4 m out from the aft face
+        // (the one the morning sun falls on), looking west along the Earth's azimuth and steeply up:
+        // the deck's top edge, a blanket bundle on its corner, the sunlit amber foil of the aft face
+        // and the aft leg's gold strut cross the lower half, and the Earth, a gibbous disc some 165
+        // pixels across in the gallery's 2560, stands in the black sky over them, in its true place.
+        // A longer lens would need the camera tens of metres back, the stage's edge then sitting far
+        // below the Earth, out of frame (and out of focus). f/22 at 1/30 s, the exposure of f/8 at
+        // 1/250 s: both sharp, the stage 3.6 m off, the Earth at infinity, focused at 5 m.
+        cams["earthrise"] = aimed(x: 4.6, z: 0, height: 0.15, bearing: 272.96, pitch: 55, focal: 70, aperture: 22,
+                                  shutter: 1.0 / 30, focus: 5.0)
         cams["overview"] = aimed(x: 45, z: 45, height: 30, bearing: 315, pitch: -25)
         cams.merge(regraded) { current, _ in current }
         cams.merge(ItemCameras.all) { current, _ in current }

@@ -34,8 +34,9 @@ enum LanderTextures {
     /// was laid on: sheets taped down in rectangular panels, each pressed into LARGE soft wrinkles,
     /// 12-55 cm long and 2-9 cm across, roughly parallel (running along v, the panels' height, within
     /// ~15°, the direction wandering slowly over the repeat), a few sharp crease lines running
-    /// across them in any direction, and a faint crinkle. Gentle: wrinkles tilt the film by 2-6°,
-    /// creases by up to ~6°, the crinkle by ~1°.
+    /// across them in any direction, and a faint crinkle. Gentle: wrinkles tilt the film by 1-3°,
+    /// creases by up to ~6°, the crinkle by ~1°. (At 2-6° the wrinkles drew long dark and light
+    /// stripes on the shaded faces.)
     ///
     /// (History: hand-crinkled facets of 1-12 cm tilted 6-14° (a Voronoi tiling, blob-like cells)
     /// showed in shade as camouflage: each facet mirrored the black sky or the bright ground, and
@@ -55,7 +56,7 @@ enum LanderTextures {
             let a: Float = rng.chance(0.85) ? .pi / 2 + drift + 0.2 * rng.gauss() : rng.range(0, .pi)
             let len = 0.12 * pow(0.55 / 0.12, pow(rng.unit(), 1.4)) * L
             let width = min(max(len * rng.range(0.07, 0.12), 0.01), 0.045)
-            let slope = rng.range(0.035, 0.09)
+            let slope = rng.range(0.02, 0.05)
             let sign: Float = rng.chance(0.65) ? 1 : -1
             let t = SIMD2(cos(a), sin(a))
             folds.append(FoilFold(c: c, t: t, n: SIMD2(-t.y, t.x), halfLength: len / 2, width: width,
@@ -95,21 +96,27 @@ enum LanderTextures {
     }
 
     /// The crumple of the film over one repeat (wrapping): `coarse`, long straight creases (5-35 cm,
-    /// their flanks 0.8-4 cm wide, tilted 3-7°) crossing every which way, so the film between them
+    /// their flanks 0.8-4 cm wide, tilted 0.7-1.7°) crossing every which way, so the film between them
     /// breaks into flat polygonal facets 1-5 cm across; `fine`, the crinkle of thin film handled
-    /// and pressed down, facets of a few millimetres tilted 2-4°. Summed tents (`CrinkleField`)
+    /// and pressed down, facets of 1-5 mm tilted 4-7°. Summed tents (`CrinkleField`)
     /// have planar sides and sharp crests: each facet throws its own crisp glint of the sun, as
     /// metallised Kapton does, where soft Gaussian wrinkles alone (the old map) shaded like paper
     /// or cloth. (Short tents, as many as long ones, dented the film like hammered copper.)
     /// (History: facets of 1-12 cm at 6-14° made camouflage blotches in shade; facets this
-    /// small break the tone at the crinkle's scale, a few pixels in the hero views.)
+    /// small break the tone at the crinkle's scale, a few pixels in the hero views. With the
+    /// coarse facets at 2-5° and the fine at 2-4°, the shaded faces lit only by the ground still
+    /// broke into orange and brown blotches 5-20 cm across, each coarse facet mirroring the bright
+    /// ground or the black sky: rust or camouflage (a shaded vertical face seen from eye height
+    /// mirrors the horizon, so a degree of tilt flips a facet between the two; at 1-3° the
+    /// close-ups still did). Now the tilt is in the millimetre crinkle,
+    /// which glints close up and averages, a few metres off, into the even sheen of a metal film.)
     static let foilCrumple: (coarse: CrinkleField, fine: CrinkleField) = {
         var rng = ContentRNG(seed: 0xC2A4)
         let L = foilRepeat
         let coarse = CrinkleField(size: SIMD2(L, L), density: 900, width: 0.006...0.035, length: 0.035...0.2,
-                                  slope: 0.035...0.085, rng: &rng, period: SIMD2(L, L), sizeSkew: 1.3)
-        let fine = CrinkleField(size: SIMD2(L, L), density: 9000, width: 0.0015...0.006, length: 0.004...0.02,
-                                slope: 0.035...0.07, rng: &rng, period: SIMD2(L, L))
+                                  slope: 0.012...0.03, rng: &rng, period: SIMD2(L, L), sizeSkew: 1.3)
+        let fine = CrinkleField(size: SIMD2(L, L), density: 16000, width: 0.0012...0.005, length: 0.004...0.016,
+                                slope: 0.07...0.13, rng: &rng, period: SIMD2(L, L))
         return (coarse, fine)
     }()
 
@@ -207,12 +214,17 @@ enum LanderTextures {
     /// their long highlights). (Broad patches of gloss made broad patches of crisp and blurred
     /// reflection: blotches.)
     ///
-    /// Now 0.17-0.25 over the crumple (`foilCrumple`): thin metallised film is glossy, and its
+    /// Then 0.17-0.25 over the crumple (`foilCrumple`): thin metallised film is glossy, and its
     /// crisp facets need a sharp lobe to glint; the blotches above came from tilts 10-30 cm across,
     /// which the crumple breaks into facets of a few centimetres.
+    ///
+    /// Now 0.24-0.32: a shaded vertical panel seen from eye height mirrors the horizon, and with a
+    /// lobe of ~2° every degree of tilt in the sheet's billows flipped it between the black sky and
+    /// the bright ground (orange and brown blotches in the plaque close-up); the steeper millimetre
+    /// crinkle (`foilCrumple.fine`) still glints in the sun through this lobe.
     static func foilGloss(_ u: Float, _ v: Float) -> Float {
         let n = Noise.tileableFBM(u * 16, v * 16, period: 16, octaves: 3, seed: 11)
-        return min(max(0.21 + 0.04 * (n - 0.5) * 2, 0.17), 0.25)
+        return min(max(0.28 + 0.04 * (n - 0.5) * 2, 0.24), 0.32)
     }
 
     /// Toksvig-filtered roughness: GGX α² of a texel grows by the spread of the unit normals it
@@ -355,7 +367,7 @@ enum LanderTextures {
 
     /// Log-albedo per RMS of `cavity` down the film's creases (`fine`, over ~3 mm, above half an
     /// RMS) and in the valleys between its facets (`broad`, over ~1.5 cm).
-    static let foilCreaseShade = (fine: Float(0.22), broad: Float(0.1))
+    static let foilCreaseShade = (fine: Float(0.22), broad: Float(0.05))
 
     // MARK: Footpad cover: crumpled gold film, dusted with the soil thrown up at landing
 
@@ -676,6 +688,15 @@ enum LanderTextures {
     /// apart (`Pillows`, `Blanket.Style.black`); a sheet's own differ by a few per cent.
     static let quiltLattice = (pitch: Float(0.3), step: Float(0.21))
 
+    /// `quiltGeometry` where the stitching actually runs: it was sewn by hand over a lofted
+    /// blanket, so its lines wander by up to ~8 mm and the diamonds come out uneven (tileable, so
+    /// the tile still repeats). (Ruled straight, the lattice read as a CG diamond grid.)
+    static func quiltSewnGeometry(_ s: Float, _ t: Float) -> (stitch: Float, along: Float, tie: Float, angle: Float, tieID: Int) {
+        let ws = s + 0.012 * (Noise.tileableFBM(s * 4, t * 4, period: 4, octaves: 3, seed: 93) - 0.5) * 2
+        let wt = t + 0.016 * (Noise.tileableFBM(s * 4 + 7, t * 4, period: 4, octaves: 3, seed: 94) - 0.5) * 2
+        return quiltGeometry(ws - ws.rounded(.down), wt - wt.rounded(.down))
+    }
+
     /// What the quilt texture shows at tile point (s, t) ∈ [0, 1)², the tile two pitches by two
     /// rows (lattice a = 2s, b = 2t; standoffs at whole b, and whole a for even b, half for odd):
     /// the distance (m) to the nearest stitch line and how far along it, and the distance to the
@@ -731,15 +752,18 @@ enum LanderTextures {
                         let t = (Float(y) + 0.5) / Float(n)
                         for x in 0..<n {
                             let s = (Float(x) + 0.5) / Float(n)
-                            let g = quiltGeometry(s, t)
+                            let g = quiltSewnGeometry(s, t)
                             let pk = puckers[g.tieID]
+                            // How plainly the thread shows: pulled into the film in places, dusted over
+                            // in others, here and there a stretch of stitches missing.
+                            let show = CrinkleField.smooth((Noise.tileableFBM(s * 10, t * 10, period: 10, octaves: 2, seed: 95) - 0.3) / 0.35)
                             // Height (m): crinkle, the groove and its thread, the pucker, the button.
                             var height = 0.5 * crinkle.height(SIMD2(s, t)) * P
                             let groove = exp(-(g.stitch / 0.004) * (g.stitch / 0.004))
                             height -= 0.0007 * groove
                             let dashPhase = (g.along / 0.0065).truncatingRemainder(dividingBy: 1)
                             let dash = CrinkleField.smooth((0.62 - abs(dashPhase - 0.4) * 1.6) / 0.12)
-                            let thread = CrinkleField.smooth((0.0008 - g.stitch) / texel + 0.5) * dash
+                            let thread = CrinkleField.smooth((0.0008 - g.stitch) / texel + 0.5) * dash * (0.1 + 0.9 * show)
                             height += 0.00035 * thread * (1 - g.stitch / 0.0009)
                             let rr = g.tie
                             height -= 0.0004 * exp(-(rr / 0.012) * (rr / 0.012)) * pk.depth
@@ -747,8 +771,8 @@ enum LanderTextures {
 
                             // Albedo (linear): film, a little darker down the groove; grey thread.
                             let tone = 1 + 0.08 * (Noise.tileableFBM(s * 6, t * 6, period: 6, octaves: 3, seed: 91) - 0.5) * 2
-                            var c = film * tone * (1 - 0.25 * groove)
-                            c = c * (1 - thread) + SIMD3(0.065, 0.065, 0.06) * thread
+                            var c = film * tone * (1 - 0.18 * groove * (0.5 + 0.5 * show))
+                            c = c * (1 - thread) + SIMD3(0.038, 0.037, 0.035) * thread
                             let i = (y * n + x) * 4
                             for k in 0..<3 { ap[i + k] = UInt8(ColorMath.linearToSrgb(min(max(c[k], 0), 1)) * 255 + 0.5) }
                             // ORM: occlusion, roughness, metallic.

@@ -2,6 +2,7 @@ import DemoKit
 import Foundation
 import Metal
 import Nightfall
+import simd
 @testable import Tranquility
 import XCTest
 
@@ -112,9 +113,112 @@ final class EarthTextureTests: XCTestCase {
         XCTAssertGreaterThan(oceanWeight, 100)
         XCTAssertGreaterThan(landWeight, 100)
         XCTAssertGreaterThan(oceanBlue / oceanWeight, landBlue / landWeight + 15)
-        XCTAssertGreaterThan(cloudy / oceanArea, 0.45)
+        // (0.25, was 0.45: this counts cloud of optical depth above ~2.5 only; the weather now
+        // spends more of its cloud on thin veils of trade cumulus and cirrus, under the threshold,
+        // and on thick systems and towers, and leaves the subtropical highs clear.)
+        XCTAssertGreaterThan(cloudy / oceanArea, 0.25)
         XCTAssertLessThan(cloudy / oceanArea, 0.70)
         print("Cloud-covered nonpolar ocean fraction: \(cloudy / oceanArea)")
+    }
+
+    /// The traced coastlines of the near side: the islands and peninsulas the five-degree atlas
+    /// could not draw, and the seas between them.
+    func testNearSideCoastlines() {
+        let land: [(Float, Float)] = [(-42, 146.5), (19.6, -155.5), (36, 138), (43.5, 142.5), (-7.5, 110.5), (0, 114), (-2.5, 120),
+                                      (16, 121), (-39, 176), (26, -111.75), (-53.5, -70), (-17.8, 178)]
+        let sea: [(Float, Float)] = [(-40, 145.5), (38, 133), (36, 124), (35, -122.5), (28, -111.7), (-32, 170), (-10, 135),
+                                     (12, 97), (-8, 152), (63, -90)]
+        for (lat, lon) in land { XCTAssertTrue(EarthTexture.isLand(latitude: lat, longitude: lon), "land at \(lat), \(lon)") }
+        for (lat, lon) in sea { XCTAssertFalse(EarthTexture.isLand(latitude: lat, longitude: lon), "sea at \(lat), \(lon)") }
+        // The coast is sharp: half a degree out from it the distance has changed sign.
+        XCTAssertGreaterThan(EarthGeography.distance(latitude: -25, longitude: 135), 300)
+        XCTAssertLessThan(EarthGeography.distance(latitude: -25, longitude: 112.6), -40)
+    }
+
+    /// The weather is cloud of many kinds, not one white paint: thin veils and thick decks, low and
+    /// high tops, clear subtropical highs, and a dense ITCZ band.
+    func testCloudOpticalDepthAndHeightVary() {
+        let key = EarthTexture.foldedSeed(1969)
+        var taus: [Float] = [], tops: [Float] = []
+        var itcz: Float = 0, itczN: Float = 0, highs: Float = 0, highsN: Float = 0
+        for y in 0..<90 {
+            let lat = 89 - Float(y) * 2
+            for x in 0..<180 {
+                let lon = Float(x) * 2 - 179
+                let p = EarthTexture.sphere(latitude: lat, longitude: lon)
+                let c = EarthTexture.cloud(latitude: lat, point: p, inland: -500, seed: key)
+                taus.append(c.tau)
+                if c.tau > 2 { tops.append(c.top) }
+                if lon > 140 || lon < -120 {
+                    if abs(lat - 7) < 3 { itcz += c.tau; itczN += 1 }
+                    if abs(lat - 25) < 3 && lon > -170 && lon < -130 { highs += c.tau; highsN += 1 }
+                }
+            }
+        }
+        taus.sort(); tops.sort()
+        let thin = Float(taus.filter { $0 > 0.3 && $0 < 3 }.count) / Float(taus.count)
+        let thick = Float(taus.filter { $0 > 15 }.count) / Float(taus.count)
+        print("cloud: thin \(thin), thick \(thick), tops 10th/90th \(tops[tops.count / 10]) / \(tops[tops.count * 9 / 10])")
+        XCTAssertGreaterThan(thin, 0.1, "thin veils")
+        XCTAssertGreaterThan(thick, 0.04, "thick systems and towers")
+        XCTAssertLessThan(tops[tops.count / 10], 3, "low cloud")
+        XCTAssertGreaterThan(tops[tops.count * 9 / 10], 6, "high tops")
+        XCTAssertGreaterThan(itcz / itczN, 2.5 * highs / highsN, "the ITCZ is cloudier than the subtropical high")
+    }
+
+    /// The disc as Tranquility Base sees it (`EarthLighting`): the map × max(μ0, 0) is what the
+    /// renderer draws. The terminator is a short dim band into black, not a long grey fade; the
+    /// air brightens the clear sea towards the lit limb, blue; the sea glints round the specular point.
+    func testLitEarthTerminatorLimbAndGlint() {
+        let width = 384, height = width / 2
+        let config = TranquilityConfig()
+        let view = SkyBuilder.earthView(config: config)
+        let values = EarthLighting.radiance(width: width, seed: config.seed, view: view)
+        XCTAssertEqual(values.count, width * height * 4)
+        let sun = simd_normalize(view.sun), C = simd_normalize(view.toward)
+        let half = simd_normalize(sun - C)
+        let key = EarthTexture.foldedSeed(config.seed)
+        var band = SIMD3<Float>(repeating: 0), mid = SIMD3<Float>(repeating: 0), centre = SIMD3<Float>(repeating: 0)
+        var limb = SIMD3<Float>(repeating: 0), limbN: Float = 0, centreN: Float = 0
+        var glint: [Float] = [], away: [Float] = []
+        for j in 0..<height {
+            for i in 0..<width {
+                let g = EarthLighting.View.texel(i, j, width: width)
+                let N = view.normal(latitude: g.lat, longitude: g.lon)
+                let mu0 = simd_dot(N, sun), muV = simd_dot(N, -C)
+                let k = (j * width + i) * 4
+                let v = SIMD3(Float(values[k]), Float(values[k + 1]), Float(values[k + 2]))
+                XCTAssertTrue(v.x.isFinite && v.min() >= 0, "texel \(i), \(j): \(v)")
+                guard muV > 0, mu0 > 0 else { continue }
+                let drawn = v * mu0
+                if mu0 < 0.03 { band += drawn }
+                if mu0 > 0.4 && mu0 < 0.6 { mid += drawn }
+                // Clear sea near the specular point and at the same sun height well away from it.
+                let p = EarthTexture.sphere(latitude: g.lat, longitude: g.lon)
+                let s = EarthTexture.sample(latitude: g.lat, longitude: g.lon, point: p, seed: key)
+                guard s.surface.water > 0.99, s.cloud.tau < 0.3 else { continue }
+                // Clear sea: towards the limb (the air's path long) and at the middle of the disc.
+                if mu0 > 0.3 && muV > 0.15 && muV < 0.35 { limb += drawn; limbN += 1 }
+                if mu0 > 0.3 && muV > 0.85 { centre += drawn; centreN += 1 }
+                guard mu0 > 0.5 else { continue }
+                let off = acos(min(simd_dot(N, half), 1)) * 180 / .pi
+                if off < 6 { glint.append(drawn.y) } else if off > 25 { away.append(drawn.y) }
+            }
+        }
+        print("lit Earth: band \(band), mid \(mid), limb \(limb), centre \(centre); glint \(glint.count), away \(away.count)")
+        // The twilight band: dim (the old Lambert fade spread over the last third of the disc).
+        XCTAssertLessThan((band.x + band.y + band.z) / max(mid.x + mid.y + mid.z, 1e-6), 0.1)
+        // Towards the lit limb the air's own light brightens the clear sea, and it is blue.
+        XCTAssertGreaterThan(limbN, 3)
+        XCTAssertGreaterThan(centreN, 3)
+        limb /= max(limbN, 1); centre /= max(centreN, 1)
+        XCTAssertGreaterThan(limb.z, 1.4 * centre.z, "the air brightens towards the limb")
+        XCTAssertGreaterThan(limb.z, 2 * limb.x, "a blue limb, not a white one")
+        // The glint.
+        XCTAssertGreaterThan(glint.count, 3)
+        XCTAssertGreaterThan(away.count, 3)
+        let meanGlint = glint.reduce(0, +) / Float(max(glint.count, 1)), meanAway = away.reduce(0, +) / Float(max(away.count, 1))
+        XCTAssertGreaterThan(meanGlint, 2 * meanAway, "the sea glints round the specular point")
     }
 
     /// Opt-in dump, shared with the content texture helpers.
