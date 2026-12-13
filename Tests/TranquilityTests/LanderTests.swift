@@ -386,8 +386,8 @@ final class LanderTests: XCTestCase {
         XCTAssertGreaterThan(LanderTextures.foilFolds.filter(\.sharp).count, 3, "a few long sharp creases")
     }
 
-    /// The black film round the secondary struts is thin and crinkled (the foil's maps under a
-    /// semi-gloss), not the blankets' matte lobe: in the plaque view's shade those struts read as
+    /// The black film round the secondary struts is thin and wrinkled (the wrapped films' maps
+    /// under a semi-gloss), not the blankets' matte lobe: in the plaque view's shade those struts read as
     /// flat black shapes.
     func testBlackStrutWrapCrinkled() throws {
         let (scene, fresh) = kit()
@@ -398,7 +398,77 @@ final class LanderTests: XCTestCase {
         let m = try XCTUnwrap(scene.materials.first { $0.name == "lander.wrap.black" })
         XCTAssertNotNil(m.normalTexture)
         XCTAssertLessThan(m.baseColor.max(), 0.05, "black")
-        XCTAssertLessThan(m.roughness * LanderTextures.foilGloss(0.5, 0.5), 0.45, "a sheen on the crinkles")
+        XCTAssertLessThan(m.roughness * LanderTextures.wrapFilmGloss, 0.45, "a sheen on the wrinkles")
+    }
+
+    /// Gold and silver film round a strut is pulled taut in long glossy wrinkles along the tube
+    /// (`LanderTextures.wrapFilmMaps`), not the panels' crumple with its dark creases (cork, on a
+    /// strut): its normal map tilts round the tube (across the wrinkles) more than along it.
+    func testStrutFilmWrappedInLongWrinkles() throws {
+        let (scene, fresh) = kit()
+        var k = fresh
+        k.wrap(.gold, from: SIMD3(0, 1, 0), to: SIMD3(1, 1, 0), radius: 0.07)
+        k.wrap(.silver, from: SIMD3(0, 2, 0), to: SIMD3(1, 2, 0), radius: 0.07)
+        XCTAssertNotNil(k.batch.parts[k.m.goldWrap])
+        XCTAssertNotNil(k.batch.parts[k.m.silverWrap])
+        XCTAssertNil(k.batch.parts[k.m.gold], "not the panels' crumpled foil")
+        let m = try XCTUnwrap(scene.materials.first { $0.name == "lander.wrap.gold" })
+        XCTAssertNotNil(m.normalTexture)
+        XCTAssertNil(m.baseColorTexture, "no dark crumple creases")
+        let maps = LanderTextures.wrapFilmMaps(size: 256)
+        guard case .pixels(let px) = maps.normal.source else { throw XCTSkip("normal map not in memory") }
+        var su: Float = 0, sv: Float = 0
+        for i in stride(from: 0, to: px.count, by: 4) {
+            let x = Float(px[i]) / 255 * 2 - 1, y = Float(px[i + 1]) / 255 * 2 - 1
+            su += x * x; sv += y * y
+        }
+        let n = Float(px.count / 4)
+        let tiltU = sqrt(su / n), tiltV = sqrt(sv / n)
+        print("strut film: RMS tilt round the tube \(tiltU), along it \(tiltV)")
+        XCTAssertGreaterThan(tiltU, 1.5 * tiltV, "wrinkles along the tube")
+        XCTAssertGreaterThan(tiltU, 0.03, "wrinkled")
+        XCTAssertLessThan(tiltU, 0.15, "taut, not crumpled")
+    }
+
+    /// The porch's handrails are dull and darker than the ladder's bright aluminium: against the
+    /// sun they showed as white neon tubes.
+    func testHandrailsDull() throws {
+        let (scene, _) = kit()
+        let rail = try XCTUnwrap(scene.materials.first { $0.name == "lander.rail" })
+        let alu = try XCTUnwrap(scene.materials.first { $0.name == "lander.aluminium" })
+        XCTAssertLessThan(rail.baseColor.x, 0.6 * alu.baseColor.x)
+        guard case .pixels(let px) = LanderTextures.railORM(size: 32).source else { throw XCTSkip("ORM not in memory") }
+        let r = stride(from: 1, to: px.count, by: 4).map { Float(px[$0]) / 255 }
+        XCTAssertGreaterThan(r.reduce(0, +) / Float(r.count) * rail.roughness, 0.45, "rough")
+    }
+
+    /// The outrigger's black blanket is one rounded, sagging sleeve, not four flat skins meeting at
+    /// hard edges (a box of flat black triangles from under it at earthrise): its normals turn
+    /// through every direction round the truss.
+    func testOutriggerShroudIsASleeve() throws {
+        let (_, fresh) = kit()
+        var k = fresh
+        let a = SIMD3<Float>(2, 3, 0), b = SIMD3<Float>(3.5, 2.6, 0)
+        let t = SIMD3<Float>(0, 0, 1)
+        LanderBody.shroud(&k, face: (a + SIMD3(0, 0.25, 0) - t * 0.3, a + SIMD3(0, 0.25, 0) + t * 0.3,
+                                      a - SIMD3(0, 0.25, 0) - t * 0.3, a - SIMD3(0, 0.25, 0) + t * 0.3),
+                          tip: (b + SIMD3(0, 0.09, 0) - t * 0.09, b + SIMD3(0, 0.09, 0) + t * 0.09,
+                                b - SIMD3(0, 0.09, 0) - t * 0.09, b - SIMD3(0, 0.09, 0) + t * 0.09))
+        let g = try XCTUnwrap(k.batch.parts[k.m.black])
+        // Normals round the middle of the sleeve, binned by angle about its axis.
+        let axis = simd_normalize(b - a)
+        var bins = [Int](repeating: 0, count: 16)
+        for v in g.vertices {
+            let s = simd_dot(v.position - a, axis) / simd_distance(a, b)
+            guard s > 0.3, s < 0.7 else { continue }
+            let n = v.normal - axis * simd_dot(v.normal, axis)
+            guard simd_length(n) > 0.3 else { continue }
+            let up = SIMD3<Float>(0, 1, 0) - axis * axis.y
+            let ang = atan2(simd_dot(n, t), simd_dot(n, simd_normalize(up)))
+            bins[min(15, Int((ang + .pi) / (2 * .pi) * 16))] += 1
+        }
+        print("shroud normal bins: \(bins)")
+        XCTAssertEqual(bins.filter { $0 == 0 }.count, 0, "normals in every direction round the sleeve: no flat sides")
     }
 
     /// The foil's colour darkens down its creases (a fold reflects less light out), a little.

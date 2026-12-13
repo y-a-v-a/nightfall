@@ -438,14 +438,84 @@ enum LanderBody {
         let e: Float = 0.09
         let tipU0 = top + SIMD3(0, e, 0) - t * e - r * 0.02, tipU1 = top + SIMD3(0, e, 0) + t * e - r * 0.02
         let tipL0 = top - SIMD3(0, e, 0) - t * e, tipL1 = top - SIMD3(0, e, 0) + t * e
-        let inside = (faceU0 + faceL1 + top) / 3
-        var s = Blanket.Style.black
-        s.cell = 0.03
-        kit.skin(.black, faceU0, faceU1, tipU0, tipU1, inside: inside, style: s)
-        kit.skin(.black, faceL0, faceL1, tipL0, tipL1, inside: inside, style: s)
-        kit.skin(.black, faceU0, faceL0, tipU0, tipL0, inside: inside, style: s)
-        kit.skin(.black, faceU1, faceL1, tipU1, tipL1, inside: inside, style: s)
+        shroud(&kit, face: (faceU0, faceU1, faceL0, faceL1), tip: (tipU0, tipU1, tipL0, tipL1))
         kit.bundle(.black, centre: top + r * 0.02 + SIMD3(0, 0.02, 0), radii: SIMD3(0.12, 0.12, 0.13), axis: simd_normalize(r + SIMD3(0, 0.3, 0)),
                    cell: 0.006)
+    }
+
+    /// One black blanket wrapped round the outrigger's truss from the stage's face out to the strut
+    /// fitting: a sleeve of rounded section (wide at the face, narrow at the tip), sagging between
+    /// its two taped ends, its top slumped in, its sides bellied out, soft quilting pressed into it
+    /// at its standoffs and a few broad folds. (Four flat skins, one per side of the truss, met at
+    /// hard edges: from close under it, at earthrise, a box of flat black triangles.)
+    static func shroud(_ kit: inout LanderKit, face: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>, SIMD3<Float>),
+                       tip: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)) {
+        let faceC = (face.0 + face.1 + face.2 + face.3) * 0.25, tipC = (tip.0 + tip.1 + tip.2 + tip.3) * 0.25
+        let length = simd_distance(faceC, tipC)
+        let axis = (tipC - faceC) / length
+        // Half extents of the section across (a) and up (b), at the face and at the tip.
+        let a0 = (face.1 - face.0 + face.3 - face.2) * 0.25, b0 = (face.0 - face.2 + face.1 - face.3) * 0.25
+        let a1 = (tip.1 - tip.0 + tip.3 - tip.2) * 0.25 * 1.15, b1 = (tip.0 - tip.2 + tip.1 - tip.3) * 0.25 * 1.15
+        let up = SIMD3<Float>(0, 1, 0)
+        func section(_ v: Float) -> (c: SIMD3<Float>, a: SIMD3<Float>, b: SIMD3<Float>) {
+            let t = min(max(v, 0), 1)
+            let bell = sin(.pi * t)
+            // Sagging under its own weight between the face and the fitting; fuller in the middle.
+            let c = faceC + (tipC - faceC) * t - up * (0.035 * bell)
+            let s = 1 + 0.08 * bell
+            return (c, (a0 + (a1 - a0) * t) * s, (b0 + (b1 - b0) * t) * s)
+        }
+        // Mean perimeter (a superellipse of exponent ~3 is close to its rectangle's).
+        let extents: Float = simd_length(a0) + simd_length(b0) + simd_length(a1) + simd_length(b1)
+        let perimeter: Float = 0.5 * 4 * 0.92 * extents
+        func point(_ uf: Float, _ v: Float) -> SIMD3<Float> {
+            let (c, a, b) = section(v)
+            let th = uf * 2 * .pi
+            let e: Float = 2 / 3.2
+            let cx = cos(th), sy = sin(th)
+            let x: Float = (cx < 0 ? -1 : 1) * pow(abs(cx), e)
+            let y: Float = (sy < 0 ? -1 : 1) * pow(abs(sy), e)
+            var p = c + a * x + b * y
+            // The top slumps in between the face and the tip, the sides belly out a little.
+            let bell = sin(.pi * min(max(v, 0), 1))
+            let slump: Float = 0.025 * bell * max(y, 0) * (1 - 0.5 * x * x)
+            let belly: Float = 0.012 * bell * x * abs(x)
+            p -= up * slump
+            p += simd_normalize(a) * belly
+            return p
+        }
+        let base: Blanket.Base = { u, v in
+            let uf = u / perimeter, vf = v / length
+            let p = point(uf, vf)
+            let e: Float = 1e-3
+            let du = point(uf + e, vf) - point(uf - e, vf), dv = point(uf, vf + e) - point(uf, vf - e)
+            var n = simd_normalize(simd_cross(du, dv))
+            let (c, _, _) = section(vf)
+            let outward = p - c - axis * simd_dot(p - c, axis)
+            if simd_dot(n, outward) < 0 { n = -n }
+            return (p, n)
+        }
+        // Quilting: shallow dimples at the standoffs (~12 cm apart, in staggered rows) with the
+        // fabric swelling between them; faded out towards the taped ends.
+        let pitch: Float = 0.12
+        let quilt: (Float, Float) -> Float = { u, v in
+            let row = (v / pitch).rounded(.down)
+            let su = u / pitch + (Int(row) % 2 == 0 ? 0 : 0.5)
+            let du = su - su.rounded(), dv = v / pitch - row - 0.5
+            let r2 = (du * du + dv * dv) / 0.09
+            let ends: Float = min(v / 0.05, (length - v) / 0.05, 1)
+            let dimple: Float = 0.006 - 0.012 * exp(-r2)
+            return dimple * max(ends, 0)
+        }
+        var s = Blanket.Style.black
+        s.cell = 0.016
+        s.standoff = 0
+        s.billow = 0.006
+        s.lumps = 0.008
+        s.density = 10
+        s.slope = 0.04...0.09
+        s.pin = 0.04
+        kit.sheet(.black, size: SIMD2(perimeter, length), style: s, pinned: [.v0, .v1], wrapU: true, base: base,
+                  extra: quilt)
     }
 }

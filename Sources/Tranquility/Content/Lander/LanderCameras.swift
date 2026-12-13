@@ -25,8 +25,12 @@ enum LanderCameras {
         var c: [String: Camera] = [:]
         // The ladder leg and the plaque from the west-south-west (the +Z pad is at (−4.14, 0.98)).
         c["lander.ladder"] = around(x: -3.2, z: 0.75, bearing: 248, distance: 5.5, height: 1.5, targetHeight: 1.8)
+        // f/16 at 1/4 s on a tripod (the exposure of f/4 at 1/60 s): at f/4 the stage's foil 2-3 m
+        // behind the plaque was blurred over ~35 pixels of the gallery's 1440, its crinkle's small
+        // sharp reflections smeared into soft brown blotches; at f/16 the blur is ~9 pixels and
+        // the facets of 1-4 cm (25-60 pixels there) keep their edges.
         c["lander.plaque"] = TranquilityCameras.aimed(x: -4.35, z: 1.05, height: 1.52, bearing: 76.7, pitch: -5, focal: 60,
-                                                      aperture: 4, shutter: 1.0 / 60, focus: 0.95)
+                                                      aperture: 16, shutter: 1.0 / 4, focus: 0.95)
         // Footpad close-ups: the north (+Y) pad down-sun with its probe; the ladder pad.
         c["lander.pad"] = around(x: -0.98, z: -4.14, bearing: 60, distance: 2.2, height: 1.1, targetHeight: 0.1, focal: 35)
         c["lander.pad.ladder"] = around(x: -4.14, z: 0.98, bearing: 215, distance: 2.0, height: 1.0, targetHeight: 0.15)

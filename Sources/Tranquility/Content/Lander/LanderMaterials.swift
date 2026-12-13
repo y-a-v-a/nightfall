@@ -16,7 +16,10 @@ struct LanderMaterials {
     let black: MaterialID       // black Kapton / painted Inconel blankets, secondary struts
     let quilt: MaterialID       // the quilted black blankets: stitched diamonds, tie-down buttons
     let blackWrap: MaterialID   // black film wrapped round struts and rods: crinkled, semi-gloss
+    let goldWrap: MaterialID    // gold-yellow Kapton wrapped tight round the struts: long wrinkles, glossy
+    let silverWrap: MaterialID  // aluminised film wrapped round the ladder strut and the truss
     let aluminium: MaterialID   // ladder, porch, MESA frame, tubes
+    let rail: MaterialID        // the porch's handrails: anodised, dusty
     let darkMetal: MaterialID   // fittings, bolts, mechanisms
     let bell: MaterialID        // descent engine nozzle extension
     let labels: MaterialID      // plaque, placard, flag decal (atlas)
@@ -84,6 +87,19 @@ struct LanderMaterials {
         gold = foil("lander.foil.gold", SIMD3(0.80, 0.58, 0.20))
         silver = foil("lander.foil.silver", SIMD3(0.86, 0.86, 0.88))
 
+        // The same films wrapped tight round the struts (`LanderTextures.wrapFilmMaps`): long
+        // glossy wrinkles along the tube, no dark crumple creases (cork, on a strut).
+        let wrapMaps = LanderTextures.wrapFilmMaps()
+        let wrapNormal = scene.add(wrapMaps.normal), wrapORM = scene.add(wrapMaps.orm)
+        func wrapFilm(_ name: String, _ color: SIMD3<Float>) -> MaterialID {
+            var m = Material(name: name, baseColor: color, metallic: 0.92, roughness: 1)
+            m.normalTexture = wrapNormal
+            m.ormTexture = wrapORM
+            return scene.add(m)
+        }
+        goldWrap = wrapFilm("lander.wrap.gold", SIMD3(0.80, 0.58, 0.20))
+        silverWrap = wrapFilm("lander.wrap.silver", SIMD3(0.86, 0.86, 0.88))
+
         // Black film (black Kapton, Z306-type paint on Inconel): solar absorptance ~0.94. A
         // sun-facing panel under the 14° sun catches ~3-4× the ground's irradiance, so the film
         // must reflect only a few per cent in all to look black beside the soil, as it does in
@@ -118,13 +134,14 @@ struct LanderMaterials {
         black = scene.add(m)
 
         // Black film wrapped tight round the secondary struts and rods: the same film as the
-        // blankets but thin and crumpled, so it takes the foil's crinkle (`LanderTextures.foilMaps`)
-        // and a semi-gloss (~0.34, the foil's 0.28 scaled): each facet a dull sheen of the sky light
-        // or the ground, where the blankets' matte lobe made the struts flat black shapes in shade.
-        m = Material(name: "lander.wrap.black", baseColor: SIMD3(0.034, 0.028, 0.022), metallic: 0.8, roughness: 1.2)
-        m.baseColorTexture = foilAlbedo
-        m.normalTexture = foilNormal
-        m.ormTexture = foilORM
+        // blankets but thin and pulled taut, so it takes the wrapped films' long wrinkles
+        // (`LanderTextures.wrapFilmMaps`) under a semi-gloss (~0.3): each wrinkle a dull streak
+        // of the sky light or the ground along the strut, where the blankets' matte lobe made the
+        // struts flat black shapes in shade. (With the panels' crumple and its dark creases they
+        // read in the plaque close-up as fur or velvet.)
+        m = Material(name: "lander.wrap.black", baseColor: SIMD3(0.034, 0.028, 0.022), metallic: 0.8, roughness: 2)
+        m.normalTexture = wrapNormal
+        m.ormTexture = wrapORM
         m.normalScale = 0.8
         blackWrap = scene.add(m)
 
@@ -145,6 +162,13 @@ struct LanderMaterials {
         m.normalTexture = aluNormal
         m.ormTexture = scene.add(LanderTextures.aluminiumORM())
         aluminium = scene.add(m)
+
+        // The porch's handrails (`LanderTextures.railORM`): anodised and dusty, a dull grey with
+        // short highlights, not chrome lit along its whole length against the sun.
+        m = Material(name: "lander.rail", baseColor: SIMD3(0.32, 0.32, 0.31), metallic: 0.7, roughness: 1)
+        m.normalTexture = aluNormal
+        m.ormTexture = scene.add(LanderTextures.railORM())
+        rail = scene.add(m)
 
         m = Material(name: "lander.darkmetal", baseColor: SIMD3(0.20, 0.20, 0.21), metallic: 1, roughness: 0.48)
         m.normalTexture = aluNormal

@@ -78,7 +78,10 @@ enum TranquilityCameras {
     static func all(for time: SiteTime) -> [String: Camera] {
         guard time == .night else { return all }
         var night = all.mapValues { camera in
-            guard camera.shutter < 0.1 else { return camera }   // already a night camera
+            // Already a night camera? (By its exposure, not its shutter: the plaque close-up is a
+            // daylight frame at 1/4 s, stopped down to f/16.)
+            let ev100 = log2(camera.aperture * camera.aperture / camera.shutter) - log2(camera.iso / 100)
+            guard ev100 > 6 else { return camera }
             var c = camera
             c.aperture = 2
             c.shutter = 0.5

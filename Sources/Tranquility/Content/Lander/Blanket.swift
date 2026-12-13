@@ -285,7 +285,7 @@ struct BlanketBundle {
     let size: SIMD2<Float>
     /// Where the tape belt runs (fraction of v) and the tape strip over it (fraction of u).
     let belt: Float, strip: Float
-    let tapeWidth: Float = 0.03
+    let tapeWidth: Float = 0.018
     private let exponent: Float
     private let lean: SIMD3<Float>
     private let planes: [(n: SIMD3<Float>, d: Float)]
@@ -303,7 +303,7 @@ struct BlanketBundle {
         let x = x0 * cos(spin) + y0 * sin(spin), y = simd_cross(z, x)
         axes = (x, y, z)
         radii = r * SIMD3(rng.range(0.9, 1.1), rng.range(0.85, 1.05), rng.range(0.85, 1.0))
-        exponent = rng.range(5.0, 6.5)
+        exponent = rng.range(4.5, 5.5)
         let la = rng.range(0, 2 * .pi)
         lean = SIMD3(cos(la), sin(la), rng.range(-0.3, 0.3)) * rng.range(0.02, 0.05)
         var ps: [(n: SIMD3<Float>, d: Float)] = []
@@ -322,11 +322,25 @@ struct BlanketBundle {
             m = simd_normalize(m)
             fs.append((m, e, rng.range(0.5, 1.2), rng.range(0.1, 0.2), (rng.chance(0.6) ? 1 : -1) * rng.range(0.003, 0.006)))
         }
+        // Creases: narrower folds pressed in where the blanket was bunched up and tied, most of
+        // them radiating from the neck. (With the broad folds alone the bundle was a smooth
+        // stuffed pillow.)
+        for _ in 0..<(5 + rng.int(4)) {
+            let e = simd_normalize(SIMD3(rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 0.2)))
+            var m = simd_cross(e, SIMD3(0, 0, 1))
+            if simd_length_squared(m) < 1e-4 { m = Shapes.basis(e).0 }
+            m = simd_normalize(m)
+            let tilt = rng.range(-0.5, 0.5)
+            m = simd_normalize(m + simd_cross(e, m) * tilt)
+            fs.append((m, e, rng.range(0.35, 0.8), rng.range(0.05, 0.09), (rng.chance(0.8) ? -1 : 1) * rng.range(0.004, 0.008)))
+        }
         folds = fs
-        belt = rng.range(0.4, 0.55)
+        // Tied low round its neck with a narrow tape, not belted round the middle: a belt across the
+        // girth halved it into two buns (a burger, earthrise).
+        belt = rng.range(0.3, 0.38)
         strip = rng.unit()
         self.seed = UInt32(truncatingIfNeeded: rng.next())
-        cinch = rng.range(0.008, 0.014)
+        cinch = rng.range(0.016, 0.026)
         gathers = 11 + rng.int(6)
         let rm = max(radii.x, radii.y)
         size = SIMD2(2 * .pi * rm, .pi * radii.z)
@@ -371,8 +385,9 @@ struct BlanketBundle {
         let th = atan2(d.y, d.x)
         let gather = pow(abs(sin(th * Float(gathers) * 0.5 + 0.8 * Noise.fbm(th * 1.7, 0.3, octaves: 2, seed: seed &+ 3))), 0.6)
         r -= cinch * exp(-near * near)
-        r += 0.003 * gather * exp(-abs(frac - belt) / 0.07) * min(1, abs(near))
-        r += 0.001 * Noise.fbm(d.x * 3 + d.z, d.y * 3 - d.z * 2, octaves: 3, seed: seed)
+        r += 0.006 * gather * exp(-abs(frac - belt) / 0.09) * min(1, abs(near))
+        // Lumpy where the blanket bunches over what is under it (1 mm left it a stuffed cushion).
+        r += 0.003 * Noise.fbm(d.x * 4 + d.z, d.y * 4 - d.z * 2, octaves: 3, seed: seed)
         return r
     }
 

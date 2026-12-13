@@ -234,8 +234,14 @@ struct LanderKit {
             s.density *= 0.5
         }
         let g = Blanket.wrap(from: a, to: b, radius: radius, style: s, tint: t, rng: &rng, bulge: bulge)
-        // Black film round a tube is thin and crinkled (`LanderMaterials.blackWrap`), not blanket.
-        add(g, c == .black ? m.blackWrap : material(c))
+        // Black film round a tube is thin and crinkled (`LanderMaterials.blackWrap`), not blanket;
+        // gold and silver film round one is pulled taut in long wrinkles (`goldWrap`, `silverWrap`).
+        switch c {
+        case .black: add(g, m.blackWrap)
+        case .gold: add(g, m.goldWrap)
+        case .silver: add(g, m.silverWrap)
+        default: add(g, material(c))
+        }
     }
 
     /// A band of tape round a wrapped tube of `radius` from `a` to `b`: smooth, standing `lift`
