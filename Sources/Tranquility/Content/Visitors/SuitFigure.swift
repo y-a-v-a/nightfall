@@ -96,9 +96,9 @@ enum SuitFigure {
         // Streaks running up the shins from the boots (kicked-up soil sticks in vertical smears).
         let streak = Noise.fbm(p.x * 40 + p.z * 40, p.y * 4, octaves: 3, seed: seed &+ 11)
         // Boots and shins soil-grey to mid-calf, then streaky tongues of dust fading out by the knee.
-        var a = 1.05 * (1 - SuitShapes.smoothstep(0.3, 0.52 + 0.14 * streak, y + 0.08 * patch))
-        a += 0.7 * (1 - SuitShapes.smoothstep(0.45, 0.78 + 0.12 * streak, y + 0.15 * patch)) * (0.45 + 0.9 * max(0, streak + 0.1))
-        a += 0.35 * (1 - SuitShapes.smoothstep(0.65, 1.1, y + 0.2 * patch)) * (0.4 + 0.7 * patch)
+        var a = 1.1 * (1 - SuitShapes.smoothstep(0.34, 0.58 + 0.14 * streak, y + 0.08 * patch))
+        a += 0.85 * (1 - SuitShapes.smoothstep(0.5, 0.85 + 0.12 * streak, y + 0.15 * patch)) * (0.45 + 0.9 * max(0, streak + 0.1))
+        a += 0.45 * (1 - SuitShapes.smoothstep(0.7, 1.15, y + 0.2 * patch)) * (0.4 + 0.7 * patch)
         a += 0.15 * max(0, patch) * (1 - SuitShapes.smoothstep(0.9, 1.4, y))
         for leg in [sk.left, sk.right] {
             let fwd = leg.foot.transformDirection(SIMD3(0, 0, 1))
@@ -231,17 +231,22 @@ enum SuitFigure {
                 r += 0.008 * exp(-pow((sv - sKnee) / 0.045, 2)) * max(0, sin(a))
                 // Thigh bearing under the fabric: a soft ridge.
                 r += 0.004 * exp(-pow((sv - 0.2) / 0.008, 2))
-                // Cloth bunching above the boot.
-                r += SuitShapes.bellows(s: sv, a: a, centre: total - 0.075, count: 3, pitch: 0.03, depth: 0.0055,
-                                        inside: .pi / 2, bendGain: 0.3)
+                // Cloth bunching above the boot: the trouser leg slack over the ankle, in uneven rolls.
+                r += SuitShapes.bellows(s: sv, a: a + 0.6 * Noise.perlin(sv * 20, 0.3, seed: legSeed &+ 9), centre: total - 0.08,
+                                        count: 4, pitch: 0.028, depth: 0.0085, inside: .pi / 2, bendGain: 0.45)
                 // Creases: long round the leg, short along it (fabric folds across a tube).
                 let c = cos(a), sn = sin(a)
                 let crease = Noise.fbm(c * 1.4 + sv * 3, sv * 34 + sn * 1.4, octaves: 3, seed: legSeed)
                 let sag = Noise.fbm(c * 0.7, sv * 9 + sn * 0.7, octaves: 2, seed: legSeed &+ 3)
-                // Diagonal pull folds on the thigh from the crotch to the outside of the knee.
+                // Diagonal pull folds on the thigh from the crotch to the outside of the knee, strongest
+                // at the crotch where the cloth is gathered into the brief.
                 let diag = sin((sv * 26 + a * 1.6) + 2.0 * Noise.perlin(c * 1.1, sv * 6 + sn * 1.1, seed: legSeed &+ 7))
-                r += 0.0018 * diag * (1 - SuitShapes.smoothstep(0.25, sKnee - 0.04, sv)) * SuitShapes.smoothstep(0.08, 0.16, sv)
-                r += 0.0042 * crease + 0.005 * sag
+                r += (0.0035 + 0.003 * (1 - SuitShapes.smoothstep(0.1, 0.3, sv))) * diag
+                    * (1 - SuitShapes.smoothstep(0.25, sKnee - 0.04, sv)) * SuitShapes.smoothstep(0.06, 0.13, sv)
+                // Slack folds hanging on the shin below the knee, slanting round the leg.
+                let shin = sin(sv * 30 - a * 2.2 + 2.5 * Noise.perlin(c * 1.3, sv * 5 + sn * 1.3, seed: legSeed &+ 13))
+                r += 0.003 * shin * SuitShapes.smoothstep(sKnee + 0.08, sKnee + 0.16, sv) * (1 - SuitShapes.smoothstep(total - 0.2, total - 0.12, sv))
+                r += 0.0065 * crease + 0.006 * sag
                 return r
             }
             let geo = SuitShapes.sweep(rings, sides: 32, radius: legRadius)
@@ -280,10 +285,21 @@ enum SuitFigure {
         }
 
         // Lower torso (brief): a soft rounded block over the hips, narrowing at the crotch.
+        // Its cloth gathers under the waist bearing in rolls round the body, and pulls in diagonal folds
+        // down to the crotch and over the seat.
+        let briefSeed = seed &+ 61
         let brief = SuitShapes.deformed(Soft.box(SIMD3(-0.195, -0.14, -0.145), SIMD3(0.195, 0.155, 0.142), radius: 0.11,
-                                                 bulge: SIMD3(0.01, 0, 0.018), arc: 5, middle: 3)) { p in
+                                                 bulge: SIMD3(0.01, 0, 0.018), arc: 5, middle: 7)) { p in
             let k = 1 - 0.13 * SuitShapes.smoothstep(0.02, -0.14, p.y)
-            return SIMD3(p.x * k, p.y, p.z * (1 - 0.05 * SuitShapes.smoothstep(0.02, -0.14, p.y)))
+            var q = SIMD3(p.x * k, p.y, p.z * (1 - 0.05 * SuitShapes.smoothstep(0.02, -0.14, p.y)))
+            let out = simd_normalize(SIMD3(q.x, 0, q.z * 1.3) + SIMD3(0, 0.0001, 0))
+            let n1 = Noise.perlin(p.x * 9, p.z * 9 + p.y * 4, seed: briefSeed)
+            let waist = sin(p.y * 160 + 3 * n1) * SuitShapes.smoothstep(0.05, 0.13, p.y)
+            let crotch = sin(abs(p.x) * 75 + p.y * 60 + 2.5 * Noise.perlin(p.x * 7 + 3, p.y * 7, seed: briefSeed &+ 1))
+                * SuitShapes.smoothstep(0.02, -0.1, p.y)
+            let lumps = Noise.fbm(p.x * 12, p.y * 12 + p.z * 12, octaves: 2, seed: briefSeed &+ 2)
+            q += out * (0.0032 * waist + 0.0036 * crotch + 0.004 * lumps)
+            return q
         }
         fabric.append(brief, transform: pelvis)
 
@@ -297,12 +313,22 @@ enum SuitFigure {
                                  segments: 56, sides: 6, scale: SIMD2(1.12, 0.86), reference: waistRef), m.dark)
 
         // Hard upper torso under the fabric: wider at the shoulders, the chest rounded forward.
+        // The outer garment over it is drawn into folds round the shoulder bearings (arcs about each
+        // armhole, where the sleeve's cloth is taken up) and creased across the front of the waist.
+        let hutSeed = seed &+ 67
         let hut = SuitShapes.deformed(Soft.box(SIMD3(-0.215, -0.335, -0.15), SIMD3(0.215, 0.075, 0.155), radius: 0.085,
-                                               bulge: SIMD3(0.006, 0, 0.022), arc: 5, middle: 3)) { p in
+                                               bulge: SIMD3(0.006, 0, 0.022), arc: 5, middle: 7)) { p in
             let k = 0.83 + 0.17 * SuitShapes.smoothstep(-0.335, -0.06, p.y)
             // Shoulders slope down from the neck.
             let slope = -0.035 * SuitShapes.smoothstep(0.06, 0.2, abs(p.x)) * SuitShapes.smoothstep(-0.05, 0.075, p.y)
-            return SIMD3(p.x * k, p.y + slope, p.z)
+            var q = SIMD3(p.x * k, p.y + slope, p.z)
+            let out = simd_normalize(q - SIMD3(0, -0.13, 0))
+            let cap = SIMD3<Float>(p.x > 0 ? 0.2 : -0.2, -0.045, -0.005)
+            let d = simd_distance(p, cap)
+            let arcs = sin(d * 135 + 2.5 * Noise.perlin(p.y * 9, p.z * 9 + p.x * 3, seed: hutSeed)) * exp(-pow((d - 0.12) / 0.045, 2))
+            let low = sin(p.y * 120 + 2 * Noise.perlin(p.x * 8, p.z * 8, seed: hutSeed &+ 1)) * SuitShapes.smoothstep(-0.2, -0.3, p.y)
+            q += out * (0.0028 * arcs + 0.0022 * low + 0.0025 * Noise.fbm(p.x * 11, p.y * 11 + p.z * 11, octaves: 2, seed: hutSeed &+ 2))
+            return q
         }
         fabric.append(hut, transform: chest)
         // Chest unit: controls in a hard housing on the front of the torso.
@@ -318,23 +344,58 @@ enum SuitFigure {
         hard.add(Shapes.cylinder(from: SIMD3(0.0, -0.165, 0.19), to: SIMD3(0.0, -0.15, 0.19), radius: 0.012, segments: 14),
                  m.metal, transform: chest)
 
-        // Backpack (life support): a hard clamshell, its two halves split by a dark seam,
-        // a quilted cloth cover over the back, a cap on top, rails and vents on the sides.
+        // Backpack (life support): the hard clamshell inside a fitted cover of the suit's own woven
+        // cloth, a little slack over it: its faces bellied and lumpy, creased where the cloth is pulled
+        // round the corners, grimy where it is handled; a zip round the sides where the cover opens,
+        // piped each side; cloth flaps over the side access panels and across the bottom of the back;
+        // a quilted panel over the back, a hard cap on top, rails and vents. (A bare moulded shell read
+        // as a plastic box.)
         let packLo = SIMD3<Float>(-0.222, -0.565, -0.398), packHi = SIMD3<Float>(0.222, 0.05, -0.152)
-        let shell = SuitShapes.deformed(Soft.box(packLo, packHi, radius: 0.05, bulge: SIMD3(0.003, 0.004, 0.006), arc: 4,
-                                                 middle: 3)) { p in
+        let packSeed = seed &+ 71
+        var packRNG = ContentRNG(seed: UInt64(packSeed))
+        var packCover = SuitShapes.deformed(Soft.box(packLo, packHi, radius: 0.05, bulge: SIMD3(0.006, 0.006, 0.009), arc: 4,
+                                                     middle: 12)) { p in
             let t = SuitShapes.smoothstep(packLo.y, packHi.y, p.y)
-            return SIMD3(p.x * (0.95 + 0.06 * t - 0.05 * t * t * t), p.y, p.z)
+            // The cloth sags: the lower part bellies out a little more than the top.
+            return SIMD3(p.x * (0.95 + 0.06 * t - 0.05 * t * t * t) * (1 + 0.025 * (1 - t)), p.y, p.z)
         }
-        hard.add(shell, m.hard, transform: chest)
-        // The clamshell seam: a loop round the sides.
+        IG.lumpy(&packCover, seed: packSeed, amount: 0.0022, scale: 12)
+        IG.wrinkle(&packCover, rng: &packRNG, count: 16, amount: 0.004, width: 0.022, centre: (packLo + packHi) / 2,
+                   extent: (packHi - packLo) / 2)
+        fabric.append(SuitShapes.painted(packCover) { p in
+            let n = Noise.fbm(p.x * 12 + 2, p.y * 10 + p.z * 9, octaves: 4, seed: packSeed &+ 1)
+            let grime = 0.45 * (1 - SuitShapes.smoothstep(packLo.y, packLo.y + 0.2, p.y + 0.05 * n))
+                + 0.3 * max(0, n - 0.05) + 0.25 * SuitShapes.smoothstep(0.17, 0.215, abs(p.x)) * max(0, n + 0.25)
+            return SIMD3(repeating: 0.95) * dusty(min(grime, 0.55))
+        }, transform: chest)
+        // The zip round the sides: dark teeth between two piped edges of the cover.
         var seamLoop: [SIMD3<Float>] = []
         for (x, y) in [(Float(-1), Float(-1)), (1, -1), (1, 1), (-1, 1)] {
             let ty = y > 0 ? Float(1) : 0
-            let k: Float = 0.95 + 0.06 * ty - 0.05 * ty
-            seamLoop.append(SIMD3(x * (packHi.x * k + 0.002), y > 0 ? packHi.y + 0.002 : packLo.y - 0.002, -0.268))
+            let k: Float = (0.95 + 0.06 * ty - 0.05 * ty) * (1 + 0.025 * (1 - ty))
+            seamLoop.append(SIMD3(x * (packHi.x * k + 0.006), y > 0 ? packHi.y + 0.006 : packLo.y - 0.006, -0.268))
         }
-        hard.add(Soft.loop(seamLoop, radius: 0.0045, bend: 0.05, sides: 6), m.dark, transform: chest)
+        hard.add(Soft.loop(seamLoop, radius: 0.0026, bend: 0.054, sides: 6), m.dark, transform: chest)
+        for dz in [Float(-0.0065), 0.0065] {
+            fabric.append(SuitShapes.painted(Soft.loop(seamLoop.map { $0 + SIMD3(0, 0, dz) }, radius: 0.0034, bend: 0.054, sides: 6)) { _ in
+                SIMD3(repeating: 0.86)
+            }, transform: chest)
+        }
+        // The flap across the bottom of the back, closed with two press studs, its lower edge lifting.
+        do {
+            var flap = SuitShapes.deformed(Soft.box(SIMD3(-0.17, -0.555, -0.006), SIMD3(0.17, -0.47, 0.0), radius: 0.003, arc: 2, middle: 14)) { p in
+                let lift = 0.006 * pow(SuitShapes.smoothstep(-0.49, -0.555, p.y), 2) * (0.6 + 0.4 * sin(p.x * 20))
+                return SIMD3(p.x, p.y, p.z - lift)
+            }
+            IG.lumpy(&flap, seed: packSeed &+ 3, amount: 0.0012, scale: 30)
+            let at = chest * simd_float4x4(translation: SIMD3(0, 0, -0.414))
+            fabric.append(SuitShapes.painted(flap) { p in SIMD3(repeating: 0.88) * dusty(0.3 * SuitShapes.smoothstep(-0.48, -0.55, p.y)) },
+                          transform: at)
+            for x in [Float(-0.12), 0.12] {
+                hard.add(Shapes.cylinder(from: SIMD3(x, -0.53, -0.0065), to: SIMD3(x, -0.53, -0.0095), radius: 0.0055, segments: 12), m.metal,
+                         transform: at)
+            }
+        }
         // Quilted cover on the back face.
         let cover = SuitShapes.deformed(Soft.box(SIMD3(-0.19, -0.52, -0.414), SIMD3(0.19, 0.0, -0.39), radius: 0.012,
                                                  bulge: SIMD3(0, 0, 0.004), arc: 2, middle: 6)) { p in
@@ -398,14 +459,22 @@ enum SuitFigure {
 
         // Backpack detail: access panels with fasteners on the sides, a vent grille under the cover, an
         // antenna stub and a status window on the cap, a caution placard on the cover.
+        // The side access panels: an opening in the cover, its piped edge lying on the cloth and held
+        // by press studs. (A separate flap stood off the side as a board.)
+        func packSide(_ y: Float) -> Float {
+            let t = SuitShapes.smoothstep(packLo.y, packHi.y, y)
+            return packHi.x * (0.95 + 0.06 * t - 0.05 * t * t * t) * (1 + 0.025 * (1 - t)) + 0.0035
+        }
         for sd in [Float(1), -1] {
-            let x = sd * (packHi.x * 0.97 + 0.002)
             var loopPts: [SIMD3<Float>] = []
-            for (y, z) in [(Float(-0.48), Float(-0.36)), (-0.48, -0.2), (-0.12, -0.2), (-0.12, -0.36)] { loopPts.append(SIMD3(x, y, z)) }
-            hard.add(SuitShapes.painted(Soft.loop(loopPts, radius: 0.0028, bend: 0.015, sides: 5)) { _ in SIMD3(repeating: 0.8) }, m.hard,
-                     transform: chest)
-            for (y, z) in [(Float(-0.47), Float(-0.35)), (-0.47, -0.21), (-0.13, -0.21), (-0.13, -0.35)] {
-                hard.add(Shapes.cylinder(from: SIMD3(x - sd * 0.002, y, z), to: SIMD3(x + sd * 0.004, y, z), radius: 0.0045, segments: 8),
+            for (y, z) in [(Float(-0.48), Float(-0.36)), (-0.48, -0.2), (-0.12, -0.2), (-0.12, -0.36)] {
+                loopPts.append(SIMD3(sd * packSide(y), y, z))
+            }
+            fabric.append(SuitShapes.painted(Soft.loop(loopPts, radius: 0.0026, bend: 0.012, sides: 5)) { _ in SIMD3(repeating: 0.8) },
+                          transform: chest)
+            for (y, z) in [(Float(-0.465), Float(-0.345)), (-0.465, -0.215), (-0.135, -0.215), (-0.135, -0.345)] {
+                let x = sd * packSide(y)
+                hard.add(Shapes.cylinder(from: SIMD3(x - sd * 0.002, y, z), to: SIMD3(x + sd * 0.0035, y, z), radius: 0.0045, segments: 8),
                          m.metal, transform: chest)
             }
         }
@@ -426,8 +495,9 @@ enum SuitFigure {
         // Umbilicals: a corrugated, fabric-covered hose from each side of the pack, forward under the
         // arm to the chest unit, with anodised connectors (blue on the left, red on the right).
         for sd in [Float(1), -1] {
-            let path: [SIMD3<Float>] = [SIMD3(sd * 0.2, -0.43, -0.2), SIMD3(sd * 0.232, -0.43, -0.12), SIMD3(sd * 0.236, -0.37, 0.0),
-                                        SIMD3(sd * 0.2, -0.3, 0.13), SIMD3(sd * 0.135, -0.255, 0.195), SIMD3(sd * 0.112, -0.245, 0.195)]
+            // Slack: it hangs in a loop below the straight run between its two ends.
+            let path: [SIMD3<Float>] = [SIMD3(sd * 0.2, -0.43, -0.2), SIMD3(sd * 0.236, -0.445, -0.12), SIMD3(sd * 0.248, -0.425, 0.0),
+                                        SIMD3(sd * 0.214, -0.345, 0.13), SIMD3(sd * 0.135, -0.262, 0.196), SIMD3(sd * 0.112, -0.245, 0.195)]
             let world = path.map { chest.transformPoint($0) }
             let rings = SuitShapes.spine(world, hinge: chest.transformDirection(SIMD3(0, 1, 0)), bend: 0.05, step: 0.004)
             let hose = SuitShapes.sweep(rings, sides: 10) { sv, _ in 0.0115 + 0.0013 * max(0, sin(sv * 2 * .pi / 0.009)) }
@@ -454,6 +524,14 @@ enum SuitFigure {
                      m.dark, transform: chest)
             hard.add(Soft.box(SIMD3(sd * 0.106 - 0.016, -0.12, 0.204), SIMD3(sd * 0.106 + 0.016, -0.105, 0.209), radius: 0.003, arc: 1),
                      m.metal, transform: chest)
+            // The adjuster's spare end: pulled through the buckle and left hanging, curling off the chest.
+            let tail: [SIMD3<Float>] = [SIMD3(sd * 0.106, -0.1, 0.212), SIMD3(sd * 0.104, -0.16, 0.214), SIMD3(sd * 0.11, -0.205, 0.222),
+                                        SIMD3(sd * 0.122, -0.235, 0.236)]
+            let tailRings = SuitShapes.spine(tail.map { chest.transformPoint($0) }, hinge: chest.transformDirection(SIMD3(1, 0, 0)), bend: 0.03,
+                                             step: 0.006)
+            fabric.append(SuitShapes.painted(SuitShapes.sweep(tailRings, sides: 10) { _, a in
+                1 / sqrt(pow(cos(a) / 0.0165, 2) + pow(sin(a) / 0.0022, 2))
+            }) { _ in SIMD3(repeating: 0.66) })
         }
 
         // Arms.
@@ -479,7 +557,13 @@ enum SuitFigure {
                 let c = cos(a), sn = sin(a)
                 let crease = Noise.fbm(c * 1.3 + sv * 3, sv * 38 + sn * 1.3, octaves: 3, seed: armSeed)
                 let sag = Noise.fbm(c * 0.7, sv * 10 + sn * 0.7, octaves: 2, seed: armSeed &+ 3)
-                r += 0.0034 * crease + 0.0035 * sag
+                r += 0.0055 * crease + 0.0045 * sag
+                // Pull folds running from the armpit down round the upper arm, and the slack of the
+                // sleeve falling in folds on the forearm.
+                let pull = sin(sv * 34 + a * 2 + 2 * Noise.perlin(c, sv * 7 + sn, seed: armSeed &+ 5))
+                r += 0.003 * pull * SuitShapes.smoothstep(0.03, 0.08, sv) * (1 - SuitShapes.smoothstep(0.16, 0.22, sv))
+                let slack = sin(sv * 36 - a * 1.7 + 2 * Noise.perlin(c * 1.2, sv * 6 + sn * 1.2, seed: armSeed &+ 9))
+                r += 0.0026 * slack * SuitShapes.smoothstep(sElbow + 0.08, sElbow + 0.13, sv) * (1 - SuitShapes.smoothstep(total - 0.1, total - 0.06, sv))
                 // Cloth bunched at the wrist.
                 r += SuitShapes.bellows(s: sv, a: a, centre: total - 0.035, count: 2, pitch: 0.022, depth: 0.004,
                                         inside: .pi / 2, bendGain: 0.2)
@@ -515,8 +599,10 @@ enum SuitFigure {
             // Shoulder: the bearing is under a padded cap of the outer garment.
             let capCentre = chest.transformPoint(SIMD3(s * 0.2, -0.045, -0.005))
             let capFrame = simd_float4x4(translation: capCentre) * simd_float4x4(simd_quatf(chest.upperLeft3x3))
-            let cap = SuitShapes.deformed(MeshBuilder.sphere(radius: 1, segments: 28, rings: 16)) { p in
-                SIMD3(p.x * 0.085, p.y * 0.078, p.z * 0.098) * (1 + 0.03 * Noise.perlin(p.x * 3 + 7, p.y * 3 + p.z * 3))
+            // Padded, and folded where the sleeve's cloth bunches over the bearing as the arm hangs.
+            let cap = SuitShapes.deformed(MeshBuilder.sphere(radius: 1, segments: 32, rings: 18)) { p in
+                let folds = sin((p.y * 0.85 + p.z * 0.5) * 13 + 2.2 * Noise.perlin(p.x * 2 + 1, p.z * 2.5, seed: armSeed &+ 11))
+                return SIMD3(p.x * 0.085, p.y * 0.078, p.z * 0.098) * (1 + 0.03 * Noise.perlin(p.x * 3 + 7, p.y * 3 + p.z * 3) + 0.022 * folds)
             }
             fabric.append(cap, transform: capFrame)
             // Wrist disconnect: an anodised ring with a dark locking collar.
@@ -548,8 +634,9 @@ enum SuitFigure {
         let fab = SuitShapes.painted(fabric) { p in dusty(dustAmount(p, sk, seed: dustSeed)) }
         // Keep stripe colours: multiply them back in.
         out.batch.add(fabricUV(mergeColors(fab, fabric)), m.fabric)
+        // Gloves: soil on the palms and fingers from everything they picked up, the backs a little cleaner.
         let glo = SuitShapes.painted(gloves) { p in
-            dusty(0.42 + 0.3 * Noise.fbm(p.x * 40, p.y * 40 + p.z * 40, octaves: 2, seed: dustSeed &+ 9))
+            dusty(0.55 + 0.35 * Noise.fbm(p.x * 40, p.y * 40 + p.z * 40, octaves: 2, seed: dustSeed &+ 9))
         }
         out.batch.add(fabricUV(mergeColors(glo, gloves)), m.fabric)
         let pat = SuitShapes.painted(patches) { p in dusty(0.5 * dustAmount(p, sk, seed: dustSeed)) }
