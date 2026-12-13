@@ -211,7 +211,7 @@ enum RockMeshes {
     /// rounded-angular edges instead.
     static func merged(_ s: Shape, subdivisions: Int) -> Shape {
         var m = s
-        if subdivisions <= 2 && s.angular { m.angular = false; m.blend = 14 }
+        if subdivisions <= 2 && s.angular { m.angular = false; m.blend = subdivisions == 2 ? 22 : 14 }
         return m
     }
 
