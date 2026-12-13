@@ -197,7 +197,11 @@ enum EarthTerrain {
             let crust = SIMD3<Float>(0.62, 0.60, 0.56) * (0.85 + 0.25 * mottle)
             c = mix(c, salt ? crust : SIMD3(0.02, 0.035, 0.05), pan)
         }
-        return simd_max(c * (0.82 + 0.36 * hills) * (1 + 0.18 * mottle), .zero)
+        // And the grain of the land at the texel (~10 km): soils, scarps, burn scars and
+        // vegetation patches. (Without it Australia's interior changed by 3 % from one texel to
+        // the next: smooth paint between the hills.)
+        let grain = EarthTexture.gfbm(p * 420, seed: seed &+ 1213, octaves: 3)
+        return simd_max(c * (0.82 + 0.36 * hills) * (1 + 0.18 * mottle) * (1 + 0.16 * grain), .zero)
     }
 
     @inline(__always) static func smooth(_ a: Float, _ b: Float, _ x: Float) -> Float { EarthTexture.smooth(a, b, x) }

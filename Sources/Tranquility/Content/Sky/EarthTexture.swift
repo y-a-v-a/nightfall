@@ -406,16 +406,16 @@ enum EarthTexture {
         // The systems: thick, streaked, brighter cores; their edges fractal, frayed into wisps where
         // the medium noise's finer octaves dip under the threshold.
         let sysEdge = systems + 0.26 * medium + 0.06 * detail + 0.08 * fibres
-        let sysCover = smooth(0.3, 0.46, sysEdge)
+        let sysCover = smooth(0.26, 0.42, sysEdge)
         add(sysCover * (4 + 30 * smooth(0.35, 0.95, sysEdge + 0.25 * masses)) * (0.8 + 0.3 * fibres + 0.2 * detail),
             top: 6 + 3 * systems + 2 * head)
         add(core * 40 * smooth(-0.2, 0.4, detail + 0.3 * medium + 0.5), top: 15)
         // Convective clusters: towers of cumulonimbus, bright and rounded, under a spread of anvil
         // cirrus; the towers rise out of their anvils in soft knots, the anvils fray downwind.
         let convective = max(itcz, spcz * 0.9, monsoon * 0.85, mexico * 0.7)
-        let cluster = convective * smooth(-0.05, 0.3, clusters + 0.15 * medium)
+        let cluster = convective * smooth(-0.25, 0.2, clusters + 0.15 * medium)
         let tower = smooth(0.05, 0.55, knots + 0.35 * clusters)
-        add(cluster * (6 + 2 * fibres + 26 * tower * (0.75 + 0.4 * detail)), top: 11 + 4 * tower)
+        add(cluster * (8 + 2 * fibres + 26 * tower * (0.75 + 0.4 * detail)), top: 11 + 4 * tower)
         // Stratocumulus decks: a smooth grey-white sheet mottled by its cells (far under a pixel),
         // brighter where thicker, breaking at its edge into ragged lobes and streets of cloud.
         let deckD = deck * (0.75 + 0.45 * medium + 0.25 * masses) + 0.25 * subtropics * smooth(0.1, 0.5, masses) * (1 - inland)
@@ -430,7 +430,7 @@ enum EarthTexture {
         add(cirrus * 1.8 * (0.6 + 0.6 * detail), top: 10)
         // Trade cumulus: from the Moon each cloud is far under a pixel, so a field of them is a thin
         // veil in broad, soft patches, with clear sea between them.
-        add((1 - subtropics * 0.3) * (1 - inland * 0.5) * smooth(0, 0.4, masses) * 2.8 * smooth(-0.1, 0.45, medium + 0.3 * masses),
+        add((1 - subtropics * 0.5) * (1 - inland * 0.5) * smooth(0, 0.4, masses) * 2.8 * smooth(-0.1, 0.45, medium + 0.3 * masses),
             top: 2)
         // Polar seas: low cloud.
         add(polar * (2 + 6 * smooth(-0.2, 0.4, masses + 0.3 * medium)), top: 2)

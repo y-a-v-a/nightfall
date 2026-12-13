@@ -184,7 +184,7 @@ final class EarthTextureTests: XCTestCase {
         // Mean drawn luminance by the sun's height (μ0).
         let lumBins: [ClosedRange<Float>] = [0...0.02, 0.02...0.06, 0.06...0.12, 0.12...0.25, 0.25...0.5, 0.7...1]
         var lumSum = [Float](repeating: 0, count: lumBins.count), lumN = [Float](repeating: 0, count: lumBins.count)
-        var glint: [Float] = [], away: [Float] = []
+        var glint: [Float] = [], ring: [Float] = [], away: [Float] = []
         for j in 0..<height {
             for i in 0..<width {
                 let g = EarthLighting.View.texel(i, j, width: width)
@@ -208,7 +208,7 @@ final class EarthTextureTests: XCTestCase {
                 if mu0 > 0.3 && muV > 0.85 { centre += drawn; centreN += 1 }
                 guard mu0 > 0.5 else { continue }
                 let off = acos(min(simd_dot(N, half), 1)) * 180 / .pi
-                if off < 6 { glint.append(drawn.y) } else if off > 25 { away.append(drawn.y) }
+                if off < 6 { glint.append(drawn.y) } else if off > 8 && off < 15 { ring.append(drawn.y) } else if off > 25 { away.append(drawn.y) }
             }
         }
         print("lit Earth: band \(band), mid \(mid), limb \(limb), centre \(centre); glint \(glint.count), away \(away.count)")
@@ -231,8 +231,16 @@ final class EarthTextureTests: XCTestCase {
         // The glint.
         XCTAssertGreaterThan(glint.count, 3)
         XCTAssertGreaterThan(away.count, 3)
-        let meanGlint = glint.reduce(0, +) / Float(max(glint.count, 1)), meanAway = away.reduce(0, +) / Float(max(away.count, 1))
-        XCTAssertGreaterThan(meanGlint, 2 * meanAway, "the sea glints round the specular point")
+        // A compact glint: bright clear sea within 6° of the specular point (in the waves' normals;
+        // the specular point itself lies under a cluster, so its brightest clear patch, not the
+        // mean: the core is ~2° and most of the 6° is the dark sea round it), the sea 8-15° off no
+        // brighter than far from it (with the broad lobe it was a haze over all of it).
+        let maxGlint = glint.max() ?? 0, meanAway = away.reduce(0, +) / Float(max(away.count, 1))
+        let meanRing = ring.reduce(0, +) / Float(max(ring.count, 1))
+        print("glint: brightest \(maxGlint), 8-15° off \(meanRing), away \(meanAway)")
+        XCTAssertGreaterThan(maxGlint, 3 * meanAway, "the sea glints round the specular point")
+        XCTAssertGreaterThan(ring.count, 3)
+        XCTAssertLessThan(meanRing, 1.5 * meanAway, "a compact glint, not a broad haze")
     }
 
     /// The terminator is narrow: the day side follows the cosine down to the last few degrees (no
@@ -310,31 +318,52 @@ final class EarthTextureTests: XCTestCase {
         XCTAssertEqual(EarthTerrain.belt(latitude: -27, longitude: 133).cover, 0, "the desert is not a range")
     }
 
-    /// The clouds are made of smooth gradient noise: no lattice plateaus or creases at the
-    /// texel scale. The second difference of the optical depth along a line, 10 km steps, stays
-    /// small against its first difference (|noise| creases and value-noise steps make spikes).
+    /// The clouds are made of smooth gradient noise, not cells: no cracks. Along a line through
+    /// the Pacific's weather, 10 km steps, the cloud's albedo (what the disc shows) seldom dips
+    /// in a sharp V a step wide between brighter neighbours, as it did along every crease of the
+    /// billowy |noise| that drew the masses as cracked tiles.
     func testCloudsAreSmoothNotCellular() {
         let key = EarthTexture.foldedSeed(19_690_720)
-        var d1: Float = 0, d2: [Float] = []
-        var prev: Float?, prevD: Float?
-        for i in 0..<4000 {
-            let lat = -20 + Float(i) * 0.09 * 0.3, lon = -170 + Float(i) * 0.09
+        var a: [Float] = []
+        for i in 0..<6000 {
+            // Along the southern storm track's fronts and on up through the tropics.
+            let lat = -50 + Float(i) * 0.09 * 0.25, lon = -175 + Float(i) * 0.09
             let p = EarthTexture.sphere(latitude: lat, longitude: lon)
-            let t = EarthTexture.cloud(latitude: lat, point: p, inland: -500, seed: key).tau
-            if let q = prev {
-                let d = t - q
-                d1 += abs(d)
-                if let e = prevD { d2.append(abs(d - e)) }
-                prevD = d
-            }
-            prev = t
+            a.append(EarthTexture.cloudAlbedo(EarthTexture.cloud(latitude: lat, point: p, inland: -500, seed: key).tau))
         }
-        d1 /= 3999
-        d2.sort()
-        let p999 = d2[d2.count * 999 / 1000]
-        print("cloud τ: mean |Δ| \(d1), 99.9th percentile |Δ²| \(p999)")
-        XCTAssertGreaterThan(d1, 0.05, "no texture at all")
-        XCTAssertLessThan(p999, 12 * d1, "creases: the cloud breaks into cells")
+        func cracks(_ a: [Float]) -> (cloudy: Int, cracks: Int) {
+            var cloudy = 0, cracks = 0
+            for i in 2..<(a.count - 2) {
+                guard min(a[i - 2], a[i + 2]) > 0.2 else { continue }
+                cloudy += 1
+                if a[i] < a[i - 1] - 0.06 && a[i] < a[i + 1] - 0.06 { cracks += 1 }
+            }
+            return (cloudy, cracks)
+        }
+        var d1: Float = 0
+        for i in 1..<a.count { d1 += abs(a[i] - a[i - 1]) }
+        d1 /= Float(a.count - 1)
+        let (cloudy, n) = cracks(a)
+        let rate = Float(n) / Float(max(cloudy, 1))
+        // The control: the billowy |noise| the masses were made of (cells of ~50-100 km), as thick cloud.
+        var control: [Float] = []
+        for i in 0..<6000 {
+            let lat = -50 + Float(i) * 0.09 * 0.25, lon = -175 + Float(i) * 0.09
+            var q = EarthTexture.sphere(latitude: lat, longitude: lon) * 80, sum: Float = 0, amp: Float = 1, total: Float = 0
+            for o in 0..<4 {
+                let v = EarthTexture.noise(q, seed: key &+ UInt32(o) &* 7919)
+                sum += (sqrt(v * v + 0.0225) - 0.15) * amp
+                total += amp; amp *= 0.5; q = q * 2.03 + SIMD3(3.1, 1.7, 2.3)
+            }
+            control.append(EarthTexture.cloudAlbedo(4 + 30 * min(sum / total * 2.2, 1)))
+        }
+        let c = cracks(control)
+        let controlRate = Float(c.cracks) / Float(max(c.cloudy, 1))
+        print("cloud albedo: mean |Δ| \(d1), \(cloudy) cloudy steps, \(n) one-step cracks (\(rate)); billowy control \(controlRate)")
+        XCTAssertGreaterThan(controlRate, 3 * rate + 0.002, "the measure sees the old cells' creases")
+        XCTAssertGreaterThan(d1, 0.002, "no texture at all")
+        XCTAssertGreaterThan(cloudy, 300, "the line crosses cloud")
+        XCTAssertLessThan(rate, 0.01, "cracks: the cloud breaks into cells")
     }
 
     /// Opt-in dump, shared with the content texture helpers.
