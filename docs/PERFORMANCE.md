@@ -484,19 +484,19 @@ every output pixel costs about 0.7–1 ms, however little it does per pixel.
 
 ## Tranquility Base
 
-The second app (`Tranquility`, 16.6 M triangles, one sun, no fog, no water) on
+The second app (`Tranquility`, 16.5 M triangles, one sun, no fog, no water) on
 the same M2, `high` preset, 2560×1440, dynamic resolution on
 (`.build/release/Tranquility --bench --warmup 60 --frames 120 --bench-motion both`):
 
 | Camera | Still, ms | Moving, ms | Render scale (still / moving) |
 |---|---|---|---|
-| `hero` | 20.1 | 22.7 | 0.52 / 0.44 |
-| `lander.ladder` | 25.3 | 23.4 | 0.57 / 0.42 |
-| `easep` | 25.0 | 24.9 | 0.67 / 0.64 |
-| `ground.bootprint` | 20.6 | 9.0 | 0.67 / 0.67 |
-| `overview` | 26.5 | 23.6 | 0.67 / 0.44 |
+| `hero` | 20.0 | 21.9 | 0.52 / 0.42 |
+| `lander.ladder` | 27.3 | 23.2 | 0.62 / 0.42 |
+| `easep` | 24.9 | 24.4 | 0.67 / 0.62 |
+| `ground.bootprint` | 20.2 | 9.3 | 0.67 / 0.67 |
+| `overview` | 26.4 | 25.1 | 0.67 / 0.49 |
 
-The average is 22.1 ms. The worst single frames while moving are 34 to 41 ms,
+The average is 22.3 ms. The worst single frames while moving are 33 to 42 ms,
 before dynamic resolution has settled. Almost all of the time is the
 ray-traced bounce light: at full resolution `DiffuseGI` takes about 120 ms of
 a 132 ms frame on `hero`, and drawing the ground takes 3 ms.
@@ -515,10 +515,10 @@ ground.bootprint overview" Scripts/stability.sh <dir>`, 8-bit levels, whole fram
 For comparison, `shulman` in the Stahl scene is 0.039 still and 0.376 panning.
 
 `--video walk.mov --preset high --fps 30 --set autoExposure=1` renders the
-63 s walk round the site (1890 frames at 1920×1080) in 41 s. That is the real-time preset: it upscales from 0.4 to
+63 s walk round the site (1890 frames at 1920×1080) in 39 s. That is the real-time preset: it upscales from 0.4 to
 0.67 of the frame, and fine parts of the lander smear while the camera moves.
 Without `--preset high` the film is rendered with the film preset at full
-resolution, in 382 s (0.20 s a frame).
+resolution, in 381 s (0.20 s a frame).
 
 The engine changes made for the Moon (airless sky, the planet, regolith with
 its opposition peaks, `Shadows.rayHitBias`, the exposure-relative firefly
