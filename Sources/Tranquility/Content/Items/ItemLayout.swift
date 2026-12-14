@@ -85,7 +85,7 @@ enum ItemLayout {
     /// The cable itself is laid on the finished ground in 3D (`TVCable`), which solves its own
     /// amplitude for the 100 ft along that surface; it lands within a few centimetres of this
     /// (a test keeps the two together), so the scratches stay under the loops.
-    static let cableGuideAmplitude: Float = 0.77
+    static let cableGuideAmplitude: Float = 0.70
     /// The route's centre (no loops), sparse: for the scratch band the cable dragged (≈0.5 m wide).
     static let cableGuide: [SIMD2<Float>] = cableShape(amplitude: cableGuideAmplitude).guide
 
