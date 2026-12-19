@@ -3,14 +3,18 @@ import MetalKit
 import Nightfall
 import simd
 
-// Interactive mode: an AppKit window with an MTKView and a fly camera.
+// Interactive mode: an AppKit window with an MTKView. In a scene with a walk
+// map (SceneProvider.makeWalkWorld) the camera starts on foot; G switches
+// between walking and the free fly camera.
 //
-//   W A S D      move          Q / E    down / up       Shift   move faster
+//   W A S D      move          Shift    run (fly: move faster)
+//   Space        jump          Q / E    down / up (fly camera only)
+//   G            walk / fly    Tab      hold the pointer for mouse look (Tab or Esc lets go)
 //   drag mouse   look          V        next debug view (Shift+V: previous)
 //   P            save a PNG screenshot in the current directory
 //   T            print GPU timings (Shift+T: per-pass timing on/off)
 //   1-4          quality preset     R   reset camera     F   flythrough on/off
-//   Esc          quit
+//   Esc          quit (first lets go of a held pointer)
 //
 // The title shows frames per second, GPU and CPU time per frame and the render
 // scale. --flythrough, --log-timing, --quit-after and --drawable: see Options.swift.
@@ -59,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.center()
             window.makeKeyAndOrderFront(nil)
             window.makeFirstResponder(view)
+            window.acceptsMouseMovedEvents = true
             controller.window = window
             self.window = window
             self.controller = controller
@@ -108,6 +113,9 @@ final class ViewController: NSObject, MTKViewDelegate {
     var screenshotRequested = false
     let post: [(flag: String, value: String)]
     var flythrough: Flythrough?
+    /// The scene's walk map, and the walker while the camera is on foot (nil: fly camera).
+    let walkWorld: WalkWorld?
+    var walker: Walker?
     let logTiming: Bool
     var logTime: CFTimeInterval = 0
     var log = WindowTimingLog()
@@ -121,7 +129,8 @@ final class ViewController: NSObject, MTKViewDelegate {
         cameraName = options.camera ?? shell.provider.defaultCamera
         post = options.post
         var settings = shell.renderSettings(camera: cameraName, preset: options.preset ?? .high, context: context)
-        var cam = shell.camera(named: cameraName)
+        walkWorld = shell.provider.makeWalkWorld()
+        var cam = shell.standing(shell.camera(named: cameraName), in: walkWorld)
         applyPostOptions(post, settings: &settings, camera: &cam)
         renderer = try Renderer(context: context, settings: settings, diagnostics: DevSwitches.diagnostics)
         renderer.debugView = options.view
@@ -130,15 +139,56 @@ final class ViewController: NSObject, MTKViewDelegate {
         super.init()
         (yaw, pitch) = camera.yawPitch
         if options.flythrough { flythrough = try shell.flythrough(start: camera) }
+        if !options.fly && !options.flythrough { startWalking(fromStart: options.camera == nil && options.stand == nil) }
+    }
+
+    // MARK: Walking
+
+    /// Puts the camera on foot: under the eye if a person could stand there,
+    /// otherwise (or with `fromStart`) at the walk map's start. Returns false
+    /// in a scene with no walk map.
+    @discardableResult
+    func startWalking(fromStart: Bool = false) -> Bool {
+        guard let world = walkWorld else { return false }
+        if !fromStart, let w = Walker(underEye: camera.position, in: world) {
+            walker = w
+            return true
+        }
+        guard let w = Walker(at: world.start, in: world) else {
+            print("The walk map's start point is not a place to stand; staying with the fly camera.")
+            return false
+        }
+        walker = w
+        yaw = world.startYaw
+        pitch = 0
+        camera.position = w.eye(in: world)
+        camera.setYawPitch(yaw: yaw, pitch: pitch)
+        renderer.resetHistory()
+        return true
+    }
+
+    func toggleWalking() {
+        if walker != nil {
+            walker = nil
+            print("fly camera")
+        } else if startWalking() {
+            print("on foot")
+        } else {
+            print("This scene has no walk map.")
+        }
     }
 
     /// The named camera the fly camera started from; its look (white balance, ...) stays applied.
     let cameraName: String
 
     func resetCamera() {
-        camera = shell.camera(named: cameraName)
+        camera = shell.standing(shell.camera(named: cameraName), in: walkWorld)
         (yaw, pitch) = camera.yawPitch
         renderer.resetHistory()
+        if walker != nil {
+            walker = nil
+            startWalking(fromStart: shell.options.camera == nil && shell.options.stand == nil)
+        }
     }
 
     func setQuality(_ quality: RenderSettings.Quality) {
@@ -163,16 +213,29 @@ final class ViewController: NSObject, MTKViewDelegate {
             summary.add(interval: interval * 1000, cpu: cpu)
         }
 
-        // Fly camera.
-        var move = SIMD3<Float>(0, 0, 0)
-        if pressed.contains("w") { move += camera.forward }
-        if pressed.contains("s") { move -= camera.forward }
-        if pressed.contains("d") { move += camera.right }
-        if pressed.contains("a") { move -= camera.right }
-        if pressed.contains("e") { move += SIMD3(0, 1, 0) }
-        if pressed.contains("q") { move -= SIMD3(0, 1, 0) }
-        if simd_length_squared(move) > 0 {
-            camera.position += simd_normalize(move) * (fast ? 25 : 4) * dt
+        if flythrough == nil, let world = walkWorld, var w = walker {
+            // On foot: the keys push along the view direction in the plan.
+            let forward = SIMD2<Float>(-sin(yaw), -cos(yaw)), right = SIMD2<Float>(cos(yaw), -sin(yaw))
+            var wish = SIMD2<Float>(0, 0)
+            if pressed.contains("w") { wish += forward }
+            if pressed.contains("s") { wish -= forward }
+            if pressed.contains("d") { wish += right }
+            if pressed.contains("a") { wish -= right }
+            w.step(in: world, dt: dt, wish: wish, run: fast, jump: pressed.contains(" "))
+            walker = w
+            camera.position = w.eye(in: world)
+        } else {
+            // Fly camera.
+            var move = SIMD3<Float>(0, 0, 0)
+            if pressed.contains("w") { move += camera.forward }
+            if pressed.contains("s") { move -= camera.forward }
+            if pressed.contains("d") { move += camera.right }
+            if pressed.contains("a") { move -= camera.right }
+            if pressed.contains("e") { move += SIMD3(0, 1, 0) }
+            if pressed.contains("q") { move -= SIMD3(0, 1, 0) }
+            if simd_length_squared(move) > 0 {
+                camera.position += simd_normalize(move) * (fast ? 25 : 4) * dt
+            }
         }
         camera.setYawPitch(yaw: yaw, pitch: pitch)
         if let path = flythrough {
@@ -198,10 +261,11 @@ final class ViewController: NSObject, MTKViewDelegate {
         if now - titleTime > 0.5 {
             let fps = Double(frameCount) / (now - titleTime)
             let size = view.drawableSize
-            window?.title = String(format: "%@ — %@ — %.0f fps — GPU %.1f ms — CPU %.1f ms — scale %.2f of %dx%d — %@",
+            window?.title = String(format: "%@ — %@ — %.0f fps — GPU %.1f ms — CPU %.1f ms — scale %.2f of %dx%d — %@ — %@",
                                    shell.provider.name, renderer.debugView.name, fps, renderer.timings.frameMilliseconds,
                                    renderer.timings.cpuMilliseconds, renderer.currentRenderScale,
-                                   Int(size.width), Int(size.height), renderer.settings.quality.rawValue)
+                                   Int(size.width), Int(size.height), renderer.settings.quality.rawValue,
+                                   flythrough != nil ? "flythrough" : walker != nil ? "on foot" : "fly camera")
             titleTime = now
             frameCount = 0
         }
@@ -245,7 +309,12 @@ final class ViewController: NSObject, MTKViewDelegate {
                 return
             }
             flythrough = flythrough == nil ? try? shell.flythrough(start: camera) : nil
-            if flythrough == nil { renderer.resetHistory() }
+            if flythrough == nil {
+                renderer.resetHistory()
+                // The path ends in mid-air: carry on from there with the fly camera.
+                walker = nil
+            }
+        case "g": toggleWalking()
         case "r": resetCamera()
         case "1": setQuality(.low)
         case "2": setQuality(.medium)
@@ -261,6 +330,12 @@ final class ViewController: NSObject, MTKViewDelegate {
         yaw -= Float(dx) * 0.004
         pitch = simd_clamp(pitch - Float(dy) * 0.004, -1.5, 1.5)
     }
+
+    /// Drops the keys that are held, for when the window stops getting key-up events.
+    func releaseKeys() {
+        pressed.removeAll()
+        fast = false
+    }
 }
 
 final class FlyView: MTKView {
@@ -268,10 +343,37 @@ final class FlyView: MTKView {
 
     override var acceptsFirstResponder: Bool { true }
 
+    /// The pointer is hidden and held in place, and moving the mouse turns the view.
+    private(set) var pointerHeld = false
+
+    func holdPointer(_ hold: Bool) {
+        guard hold != pointerHeld else { return }
+        pointerHeld = hold
+        CGAssociateMouseAndMouseCursorPosition(hold ? 0 : 1)
+        if hold { NSCursor.hide() } else { NSCursor.unhide() }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        // Another app in front: give the pointer back and forget the held keys.
+        NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+            self?.holdPointer(false)
+            self?.controller?.releaseKeys()
+        }
+    }
+
     override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 {   // Esc
+            if pointerHeld { holdPointer(false) } else { NSApp.terminate(nil) }
+            return
+        }
+        if event.keyCode == 48 {   // Tab
+            if !event.isARepeat { holdPointer(!pointerHeld) }
+            return
+        }
         guard let chars = event.charactersIgnoringModifiers?.lowercased() else { return }
-        if event.keyCode == 53 { NSApp.terminate(nil); return }   // Esc
-        if event.isARepeat && !["w", "a", "s", "d", "q", "e"].contains(chars) { return }
+        if event.isARepeat && !["w", "a", "s", "d", "q", "e", " "].contains(chars) { return }
         controller?.keyDown(chars, shift: event.modifierFlags.contains(.shift))
     }
 
@@ -286,6 +388,10 @@ final class FlyView: MTKView {
 
     override func mouseDragged(with event: NSEvent) {
         controller?.mouseDragged(dx: event.deltaX, dy: event.deltaY)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        if pointerHeld { controller?.mouseDragged(dx: event.deltaX, dy: event.deltaY) }
     }
 }
 

@@ -132,30 +132,48 @@ enum HouseStructure {
         }
     }
 
-    static func walls(_ b: inout MeshBatch, _ m: HouseMaterials) {
+    /// The door in the core's south wall to the service porch (X range), and its head height.
+    static let coreDoor: (x0: Float, x1: Float) = (4.35, 5.25)
+    static let doorHead: Float = 2.13
+    /// Width of the doorway left at the south end of the partition between the bedrooms.
+    static let partitionDoor: Float = 0.9
+
+    /// The solid gypsum walls as boxes (min, max) in the reference frame, in build order.
+    /// Also the walk map's walls (`HouseWalk`).
+    static var wallBoxes: [(SIMD3<Float>, SIMD3<Float>)] {
         let t = L.wallThickness * 0.5
         let top = L.deckTop - 0.01
-        // Street wall (north side of the bedroom wing and core), X −12.192 → 6.096 at Z = 0.
-        b.add(HG.box(-12.192, 0, -t + 0.03, 6.096 + t, top, t), m.gypsum)
-        // Outside: Robertson steel decking with vertical ribs, facing the street (−Z).
+        return [
+            // Street wall (north side of the bedroom wing and core), X −12.192 → 6.096 at Z = 0.
+            (SIMD3(-12.192, 0, -t + 0.03), SIMD3(6.096 + t, top, t)),
+            // Children's room west wall (towards the carport), Z 0 → 6.096 at X = −12.192.
+            (SIMD3(-12.192 - t, 0, 0), SIMD3(-12.192 + t, top, 6.096 - 0.06)),
+            // NE core: solid east wall (Z 0 → 5.0 at X = 6.096).
+            (SIMD3(6.096 - t, 0, 0), SIMD3(6.096 + t, top, L.coreSouth + t)),
+            // Core south wall to the kitchen, with a door to the service porch.
+            (SIMD3(0, 0, L.coreSouth - t), SIMD3(coreDoor.x0, top, L.coreSouth + t)),
+            (SIMD3(coreDoor.x1, 0, L.coreSouth - t), SIMD3(6.096 - t, top, L.coreSouth + t)),
+            (SIMD3(coreDoor.x0, doorHead, L.coreSouth - t), SIMD3(coreDoor.x1, top, L.coreSouth + t)),
+            // Core west wall (bath side of the master bedroom), full height for privacy, Z 0 → 5.0.
+            (SIMD3(-t, 0, 0), SIMD3(t, top, L.coreSouth - t)),
+            // Partition between the children's room and the master bedroom: door height, glass above (2.5).
+            (SIMD3(-6.096 - t * 0.7, 0, t), SIMD3(-6.096 + t * 0.7, doorHead, 6.096 - partitionDoor)),
+        ]
+    }
+
+    static func walls(_ b: inout MeshBatch, _ m: HouseMaterials) {
+        let t = L.wallThickness * 0.5
+        for (lo, hi) in wallBoxes {
+            b.add(HG.box(lo.x, lo.y, lo.z, hi.x, hi.y, hi.z), m.gypsum)
+        }
+        // Outside of the street wall: Robertson steel decking with vertical ribs, facing the street (−Z).
         b.add(HG.ribbedSheet(origin: SIMD3(-12.192 - t, 0, -t + 0.03), across: SIMD3(1, 0, 0), along: SIMD3(0, 1, 0), out: SIMD3(0, 0, -1),
                              width: 6.096 + 12.192 + 2 * t, length: L.ceiling, depth: 0.05), m.steel)
-        // Children's room west wall (towards the carport), Z 0 → 6.096 at X = −12.192.
-        b.add(HG.box(-12.192 - t, 0, 0, -12.192 + t, top, 6.096 - 0.06), m.gypsum)
+        // The same cladding outside the children's room west wall and the core's east wall.
         b.add(HG.ribbedSheet(origin: SIMD3(-12.192 - t, 0, 6.096 - 0.06), across: SIMD3(0, 0, -1), along: SIMD3(0, 1, 0), out: SIMD3(-1, 0, 0),
                              width: 6.096 - 0.06 + t, length: L.glassHead, depth: 0.05), m.steel)
-        // NE core: solid east wall (Z 0 → 5.0 at X = 6.096) clad outside, and its south wall to the kitchen.
-        b.add(HG.box(6.096 - t, 0, 0, 6.096 + t, top, L.coreSouth + t), m.gypsum)
         b.add(HG.ribbedSheet(origin: SIMD3(6.096 + t, 0, -t + 0.03), across: SIMD3(0, 0, 1), along: SIMD3(0, 1, 0), out: SIMD3(1, 0, 0),
                              width: L.coreSouth + 2 * t - 0.03, length: L.glassHead, depth: 0.05), m.steel)
-        // Core south wall with a door to the service porch (X 4.35 → 5.25).
-        b.add(HG.box(0, 0, L.coreSouth - t, 4.35, top, L.coreSouth + t), m.gypsum)
-        b.add(HG.box(5.25, 0, L.coreSouth - t, 6.096 - t, top, L.coreSouth + t), m.gypsum)
-        b.add(HG.box(4.35, 2.13, L.coreSouth - t, 5.25, top, L.coreSouth + t), m.gypsum)
-        // Core west wall (bath side of the master bedroom), full height for privacy, Z 0 → 5.0.
-        b.add(HG.box(-t, 0, 0, t, top, L.coreSouth - t), m.gypsum)
-        // Partition between the children's room and the master bedroom: door height, glass above (2.5).
-        b.add(HG.box(-6.096 - t * 0.7, 0, t, -6.096 + t * 0.7, 2.13, 6.096 - 0.9), m.gypsum)
         b.add(HG.box(-6.096 - t * 0.7, 2.10, t, -6.096 + t * 0.7, 2.16, 6.096 - 0.05), m.trim)   // head of the door-height partition
         // Wall plinth / skirting strips (dark) along the street wall inside.
         b.add(HG.box(-12.192 + t, 0, t, 6.096 - t, 0.08, t + 0.012), m.trim)

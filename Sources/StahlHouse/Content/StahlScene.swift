@@ -69,6 +69,9 @@ struct StahlScene: SceneProvider {
         return scene
     }
 
+    /// On foot: the terraces, the pool's edge, the living room and the bedrooms (`HouseWalk`).
+    func makeWalkWorld() -> WalkWorld? { HouseWalk.makeWorld() }
+
     func update(scene: Scene, time: Double) {
         // `--set freeze=1`: everything held at time 0, stars steady.
         let t = contentAnimationFrozen ? 0 : time

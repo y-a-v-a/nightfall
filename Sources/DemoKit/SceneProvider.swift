@@ -49,6 +49,12 @@ package protocol SceneProvider {
     /// The cameras `--bench` times when `--cameras` is not given (names in
     /// `cameras`). Default: all of them, sorted by name.
     var benchmarkCameras: [String] { get }
+
+    /// The walkable map of the scene: ground, obstacles, gravity (`WalkWorld`).
+    /// Called once, after `makeScene`. With one, the window starts on foot
+    /// (G switches between walking and the free fly camera) and `--stand`
+    /// works; nil means the scene only has the fly camera. Default: nil.
+    func makeWalkWorld() -> WalkWorld?
 }
 
 extension SceneProvider {
@@ -57,6 +63,7 @@ extension SceneProvider {
     package func configure(settings: inout RenderSettings) {}
     package var flythroughStops: [Camera] { [] }
     package var benchmarkCameras: [String] { cameras.keys.sorted() }
+    package func makeWalkWorld() -> WalkWorld? { nil }
 }
 
 /// Per-shot presentation settings, the way a photographer sets white balance

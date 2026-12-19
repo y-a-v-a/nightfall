@@ -27,6 +27,18 @@ enum HouseSite {
     static let cantilever = Rect(-0.07, L.padMax.y, 6.16, 21.40)
     static let tileBand: Float = 0.30
     static let cantileverSlabBottom: Float = -0.25
+    /// Soil level in the planting pockets, below the paving.
+    static let planterSoil: Float = -0.06
+    /// The low concrete curb along the drop (south and west edges); the east one is 0.6 as high.
+    static let curbHeight: Float = 0.32
+    static let curbWidth: Float = 0.2
+    /// Diving board: centre line X, the pedestal's Z range and the board's top.
+    static let divingBoardX: Float = -10.0
+    static let divingPedestalZ: (z0: Float, z1: Float) = (17.35, 18.15)
+    static let divingBoardTop: Float = 0.42
+    /// X of the pool ladder's two rails (south side of the deep end) and their highest point.
+    static let ladderX: [Float] = [-7.55, -7.0]
+    static let ladderTop: Float = 0.80
 
     static var basinRects: [Rect] { L.waterRects.map { $0.expanded(L.lip) } }
 
@@ -83,7 +95,7 @@ enum HouseSite {
                 case .interior:
                     b.add(HG.flat(x0, z0, x1, z1, y: 0, uvScale: 1 / 3.0), m.floor)
                 case .planter:
-                    b.add(HG.flat(x0, z0, x1, z1, y: -0.06, uvScale: 1), m.soil)
+                    b.add(HG.flat(x0, z0, x1, z1, y: planterSoil, uvScale: 1), m.soil)
                 default: break
                 }
                 // Undersides.
@@ -113,7 +125,7 @@ enum HouseSite {
                         poolWall(&b, m, a, e, inward: -dir)
                     }
                     // Planter rim: the paving's edge down to the soil, facing into the planter.
-                    if c == .planter && (n.hasTop) { b.add(vface(a, e, 0, -0.06, -dir), m.rough) }
+                    if c == .planter && (n.hasTop) { b.add(vface(a, e, 0, planterSoil, -dir), m.rough) }
                     // Pad edge.
                     if (c.hasTop || c == .planter) && n == .outside {
                         let onCantilever = (a.z + e.z) * 0.5 > L.padMax.y + 0.001
@@ -195,7 +207,7 @@ enum HouseSite {
 
     /// Low concrete curb at the top of the drop: south edge west of the living room, and the west edge.
     static func curbs(_ b: inout MeshBatch, _ m: HouseMaterials) {
-        let h: Float = 0.32, w: Float = 0.2
+        let h = curbHeight, w = curbWidth
         b.add(HG.cbox(L.padMin.x, 0, L.padMax.y - w, -0.07, h, L.padMax.y, chamfer: 0.012), m.rough)
         b.add(HG.cbox(L.padMin.x, 0, 8.45, L.padMin.x + w, h, L.padMax.y - w, chamfer: 0.012), m.rough)
         // East side, beside the living wing (a garden strip edge).
@@ -233,7 +245,7 @@ enum HouseSite {
                 let x = rng.range(r.min.x + 0.2, r.max.x - 0.2), z = rng.range(r.min.y + 0.2, r.max.y - 0.2)
                 let s = rng.range(0.18, 0.42)
                 var mound = MeshBuilder.sphere(radius: 1, segments: 12, rings: 6)
-                mound = mound.transformed(by: simd_float4x4(translation: SIMD3(x, -0.06, z), scale: SIMD3(s, s * rng.range(0.5, 0.9), s)))
+                mound = mound.transformed(by: simd_float4x4(translation: SIMD3(x, planterSoil, z), scale: SIMD3(s, s * rng.range(0.5, 0.9), s)))
                 b.add(HG.tint(mound, SIMD3(1, 1, 1) * rng.range(0.7, 1.2)), m.planting)
             }
         }
@@ -242,9 +254,9 @@ enum HouseSite {
     /// Chrome ladder on the south side of the deep end and the diving board (reference 2.6).
     static func poolFittings(_ b: inout MeshBatch, _ m: HouseMaterials) {
         let wallZ = L.poolWest.max.y + L.lip
-        for x in [-7.55, -7.0] as [Float] {
+        for x in ladderX {
             let pts: [SIMD3<Float>] = [SIMD3(x, -1.25, wallZ - 0.12), SIMD3(x, -0.05, wallZ - 0.12), SIMD3(x, 0.45, wallZ - 0.16),
-                                       SIMD3(x, 0.78, wallZ - 0.02), SIMD3(x, 0.80, wallZ + 0.12), SIMD3(x, 0.55, wallZ + 0.30),
+                                       SIMD3(x, 0.78, wallZ - 0.02), SIMD3(x, ladderTop, wallZ + 0.12), SIMD3(x, 0.55, wallZ + 0.30),
                                        SIMD3(x, 0.0, wallZ + 0.34)]
             for k in 0..<(pts.count - 1) {
                 b.add(Shapes.cylinder(from: pts[k], to: pts[k + 1], radius: 0.021, segments: 12), m.chrome)
@@ -252,11 +264,11 @@ enum HouseSite {
             }
         }
         for y in [-0.42, -0.72, -1.02] as [Float] {
-            b.add(HG.cbox(-7.55, y - 0.025, wallZ - 0.20, -7.0, y, wallZ - 0.06, chamfer: 0.006), m.stainless)
+            b.add(HG.cbox(ladderX[0], y - 0.025, wallZ - 0.20, ladderX[1], y, wallZ - 0.06, chamfer: 0.006), m.stainless)
         }
         // Diving board: a laminated board on a white pedestal at the south edge, over the deep end.
-        let bx: Float = -10.0
-        b.add(HG.cbox(bx - 0.3, 0, 17.35, bx + 0.3, 0.34, 18.15, chamfer: 0.02), m.lacquer)
+        let bx = divingBoardX
+        b.add(HG.cbox(bx - 0.3, 0, divingPedestalZ.z0, bx + 0.3, 0.34, divingPedestalZ.z1, chamfer: 0.02), m.lacquer)
         var board = Shapes.chamferedBox(size: SIMD3(0.5, 0.05, 3.1), chamfer: 0.015, center: SIMD3(bx, 0.395, 16.45))
         board = Shapes.withWorldUVs(board)
         b.add(HG.tint(board, HouseMaterials.oatmeal), m.lacquer)

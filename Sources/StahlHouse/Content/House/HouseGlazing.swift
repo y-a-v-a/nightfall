@@ -46,10 +46,25 @@ enum HouseGlazing {
     static let panelBottom: Float = 0.008
     static var panelTop: Float { L.glassHead - 0.065 }
 
+    /// Sliding panels drawn open, so a walker can get from the terrace into the rooms
+    /// (`HouseWalk`): glass line and bay (indices into `lines` and its `bays`), panel (0 = the
+    /// one at the bay's start, on the outer track), and how far it is slid along the line (m,
+    /// + towards the bay's end, over its neighbour on the other track). Each leaves ~1.2 m clear
+    /// between the column and the slid panel's stile. Every other panel is drawn closed; an
+    /// empty list closes them all.
+    static let openPanels: [(line: Int, bay: Int, panel: Int, slide: Float)] = [
+        // Master bedroom to the entry walk and the pool: its west panel, by the partition.
+        (line: 0, bay: 1, panel: 0, slide: 1.2),
+        // Living room to the pool terrace: the north panel of the middle west bay, by the
+        // dining table. Shulman's frame looks south along this glass nearly edge on, so the
+        // change there is a sliver beside the column.
+        (line: 1, bay: 1, panel: 0, slide: 1.2),
+    ]
+
     static func build(frames b: inout MeshBatch, glass g: inout MeshBatch, _ m: HouseMaterials) {
-        for line in lines {
-            for (s0, s1, count) in line.bays {
-                bay(line: line, s0: s0, s1: s1, count: count, &b, &g, m)
+        for (li, line) in lines.enumerated() {
+            for (bi, (s0, s1, count)) in line.bays.enumerated() {
+                bay(line: line, s0: s0, s1: s1, count: count, panels: panels(line: li, bay: bi), &b, &g, m)
             }
         }
         // Transom glass above the door-height partition between the bedrooms.
@@ -61,9 +76,9 @@ enum HouseGlazing {
     /// Glass pane rectangles (for tests): line index, centre and size along the line.
     static func panes() -> [(SIMD3<Float>, Float, Float)] {
         var out: [(SIMD3<Float>, Float, Float)] = []
-        for line in lines {
-            for (s0, s1, count) in line.bays {
-                for p in panels(s0: s0, s1: s1, count: count) {
+        for (li, line) in lines.enumerated() {
+            for bi in line.bays.indices {
+                for p in panels(line: li, bay: bi) {
                     let y0 = panelBottom + bottomRail, y1 = panelTop - stile
                     out.append((line.world((p.0 + p.1) * 0.5, (y0 + y1) * 0.5, p.2 * line.out), p.1 - p.0 - 2 * stile, y1 - y0))
                 }
@@ -72,7 +87,7 @@ enum HouseGlazing {
         return out
     }
 
-    /// Panel extents along the line and their track offset (outer = +1, inner = −1).
+    /// Panel extents along the line and their track offset (outer = +1, inner = −1), all closed.
     static func panels(s0: Float, s1: Float, count: Int) -> [(Float, Float, Float)] {
         let a = s0 + columnClear, b = s1 - columnClear
         if count == 1 { return [(a, b, 0)] }
@@ -80,7 +95,19 @@ enum HouseGlazing {
         return [(a, mid + stile * 0.5, trackOffset), (mid - stile * 0.5, b, -trackOffset)]
     }
 
-    static func bay(line: Line, s0: Float, s1: Float, count: Int, _ b: inout MeshBatch, _ g: inout MeshBatch, _ m: HouseMaterials) {
+    /// The panels of one bay as drawn: closed, except those slid open by `openPanels`.
+    static func panels(line li: Int, bay bi: Int) -> [(Float, Float, Float)] {
+        let (s0, s1, count) = lines[li].bays[bi]
+        var out = panels(s0: s0, s1: s1, count: count)
+        for o in openPanels where o.line == li && o.bay == bi {
+            out[o.panel].0 += o.slide
+            out[o.panel].1 += o.slide
+        }
+        return out
+    }
+
+    static func bay(line: Line, s0: Float, s1: Float, count: Int, panels: [(Float, Float, Float)],
+                    _ b: inout MeshBatch, _ g: inout MeshBatch, _ m: HouseMaterials) {
         func box(_ sA: Float, _ yA: Float, _ aA: Float, _ sB: Float, _ yB: Float, _ aB: Float) -> MeshGeometry {
             let p = line.world(sA, yA, aA), q = line.world(sB, yB, aB)
             return HG.box(p.x, p.y, p.z, q.x, q.y, q.z)
@@ -90,7 +117,7 @@ enum HouseGlazing {
         b.add(box(s0 + 0.05, panelTop, -w, s1 - 0.05, L.glassHead, w), m.trim)
         b.add(box(s0 + 0.05, -0.002, -w, s1 - 0.05, 0.006, w), m.darkMetal)
 
-        for (pa, pb, off) in panels(s0: s0, s1: s1, count: count) {
+        for (pa, pb, off) in panels {
             let a = off * line.out
             let d = frameDepth * 0.5
             let y0 = panelBottom, y1 = panelTop
