@@ -87,10 +87,15 @@ inline float rt_smith_g1(float NdotX, float alpha) {
     return 2.0f * c / (c + sqrt(a2 + (1.0f - a2) * c * c));
 }
 
-// Half-precision safe luminance clamp: scales colour so luminance <= maxLum.
+// Half-precision safe luminance clamp: scales colour so luminance <= maxLum, then so no channel
+// is above NF_RADIANCE_MAX. The second step matters once maxLum follows a daylight exposure
+// (RenderPass.fireflyClamp: 78 000 nits at EV100 15) and for saturated colours, whose one bright
+// channel is far above their luminance: either would be written to rgba16Float as +inf.
 inline float3 rt_clamp_luminance(float3 c, float maxLum) {
     float l = nf_luminance(c);
-    return l > maxLum ? c * (maxLum / l) : c;
+    c = l > maxLum ? c * (maxLum / l) : c;
+    float m = max(max(c.x, c.y), c.z);
+    return m > NF_RADIANCE_MAX ? c * (NF_RADIANCE_MAX / m) : c;
 }
 
 // Finite, non-negative colour (removes NaN / Inf from numerical accidents).

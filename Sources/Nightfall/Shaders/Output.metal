@@ -55,7 +55,8 @@ struct OutputParams {
 // clipped part and the sun would not flare. The light the clamp removed is added back here, in
 // fp32, as the same glare the bloom levels make: level i as a Gaussian of sigma about 0.75 · 2^(i+1)
 // output pixels with the level's RGB weight, around the sun's position, times the share of the
-// disc that is visible (output_sun_visibility: on screen, above the horizon, not behind geometry).
+// disc that is visible (output_sun_visibility: on screen, above the horizon, not behind geometry,
+// times what the cloud layer in front of it lets through).
 #define NF_SUN_GLARE_SAMPLES 64u
 #define NF_SUN_GLARE_MAX_LEVELS 8u
 
@@ -64,12 +65,16 @@ struct SunGlareParams {
     float4 excess;       // rgb = clipped illuminance of the whole disc / output pixel solid angle (nits), w = horizon cos
     float4 weights[NF_SUN_GLARE_MAX_LEVELS];   // rgb = weight of bloom level i, w = its sigma (output pixels)
     uint levels;         // 0 = off
-    uint _pad0, _pad1, _pad2;
+    uint clouds;         // 1 = texture 1 is CloudPass's cloud layer (a = transmittance)
+    uint _pad1, _pad2;
 };
 
 // One thread: the share of the sun's disc that reaches the picture (64 points on the disc,
-// each on screen, above the horizon and in front of nothing), and its centre in output uv.
+// each on screen, above the horizon and in front of nothing, weighted by the transmittance of
+// the cloud layer there: the same factor the fog composite dims the stored disc by), and its
+// centre in output uv.
 kernel void output_sun_visibility(depth2d<float, access::read> depth [[texture(0)]],
+                                  texture2d<float, access::read> cloudLayer [[texture(1)]],
                                   constant NFFrameUniforms& frame [[buffer(NFBufferIndexFrame)]],
                                   constant SunGlareParams& g [[buffer(NFBufferIndexPass)]],
                                   device float4* result [[buffer(NFBufferIndexPass + 1)]],
@@ -80,7 +85,8 @@ kernel void output_sun_visibility(depth2d<float, access::read> depth [[texture(0
     nf_basis(s, t, b);
     float4 cc = frame.viewProjNoJitter * float4(frame.cameraPosition.xyz + s, 1.0f);
     float2 centre = cc.w > 0.0f ? nf_ndc_to_uv(cc.xy / cc.w) : float2(-10.0f);
-    uint visible = 0u;
+    float visible = 0.0f;
+    float2 csize = float2(cloudLayer.get_width(), cloudLayer.get_height());
     for (uint i = 0u; i < NF_SUN_GLARE_SAMPLES; ++i) {
         // Vogel spiral over the disc.
         float r = sqrt((float(i) + 0.5f) / float(NF_SUN_GLARE_SAMPLES));
@@ -92,9 +98,15 @@ kernel void output_sun_visibility(depth2d<float, access::read> depth [[texture(0
         float2 uv = nf_ndc_to_uv(c.xy / c.w);
         if (any(uv <= 0.0f) || any(uv >= 1.0f)) continue;      // off screen: no glare from it
         uint2 px = min(uint2(uv * frame.renderSize), uint2(frame.renderSize) - 1u);
-        if (depth.read(px) <= 0.0f) visible++;                 // sky: nothing in front
+        if (depth.read(px) > 0.0f) continue;                   // geometry in front
+        float through = 1.0f;
+        if (g.clouds != 0u) {
+            uint2 cq = min(uint2(uv * csize), uint2(csize) - 1u);
+            through = saturate(cloudLayer.read(cq).a);
+        }
+        visible += through;
     }
-    result[0] = float4(float(visible) / float(NF_SUN_GLARE_SAMPLES), centre, 0.0f);
+    result[0] = float4(visible / float(NF_SUN_GLARE_SAMPLES), centre, 0.0f);
 }
 
 // Glare (nits) the clipped sun adds at output uv.

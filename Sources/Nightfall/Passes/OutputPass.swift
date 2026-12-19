@@ -32,7 +32,8 @@ import simd
 ///   headroom, ACES (an SDR curve) stays within SDR white, and the grade LUT
 ///   is addressed with SDR white at 1, so mid-tones grade as in SDR.
 ///
-/// Inputs:  postColor, bloomPyramid mip 0, lensFlare, `exposure` buffer, and
+/// Inputs:  postColor, bloomPyramid mip 0, lensFlare, `exposure` buffer, depth and
+///          cloudLayer (the sun's glare), and
 ///          the G-buffer / lighting textures / `debug` for debug views.
 /// Outputs: final.
 public final class OutputPass: RenderPass {
@@ -95,7 +96,8 @@ public final class OutputPass: RenderPass {
         var weights: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>,
                       SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero, .zero, .zero, .zero, .zero)
         var levels: UInt32 = 0
-        var pad0: UInt32 = 0, pad1: UInt32 = 0, pad2: UInt32 = 0
+        var clouds: UInt32 = 0
+        var pad1: UInt32 = 0, pad2: UInt32 = 0
     }
     private let sunVisibilityKernel: ComputeKernel
     /// float4: visible share of the sun's disc, its centre in output uv (written by the GPU each frame).
@@ -253,10 +255,14 @@ public final class OutputPass: RenderPass {
             }
             bakedKey = key
         }
-        let sun = sunGlare(frame: frame, glareApplied: glareApplied && frame.debugView == .final)
+        var sun = sunGlare(frame: frame, glareApplied: glareApplied && frame.debugView == .final)
         if sun.levels > 0 {
+            // Clouds in front of the sun dim its glare as they dim its disc.
+            let clouds = CloudPass.isActive(frame) ? r.textureIfPresent(.cloudLayer) : nil
+            sun.clouds = clouds == nil ? 0 : 1
             try sunVisibilityKernel.dispatch(frame, width: 1, label: "sunVisibility") { enc in
                 enc.setTexture(r.texture(.depth), index: 0)
+                enc.setTexture(clouds ?? r.texture(.postColor), index: 1)
                 enc.setValue(sun, index: NFBufferIndex.pass)
                 enc.setBuffer(sunVisibility, offset: 0, index: NFBufferIndex.pass + 1)
             }

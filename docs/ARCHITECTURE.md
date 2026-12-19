@@ -508,9 +508,11 @@ inf. The light the clamp takes off the disc is put back by OutputPass in fp32
 as the same glare the bloom levels make: level i as a Gaussian of sigma 0.75 ·
 2^(i+1) output pixels with the level's RGB weight, times the share of the disc
 that is visible (64 points against the depth buffer, the screen edge and the
-horizon; `output_sun_visibility`). Ray misses never add the sun: its glint on
+horizon, each weighted by the cloud layer's transmittance there;
+`output_sun_visibility`). Ray misses never add the sun: its glint on
 every surface comes from the direct light. Ray-traced GI and reflections clamp
-each ray at max(4000 nits, 2 / exposure), so daylight bounces are not cut.
+each ray at max(4000 nits, 2 / exposure), so daylight bounces are not cut,
+and then at 60 000 nits per channel, so the value fits the 16-bit targets.
 
 **Planet.** `Environment.planet` (`Planet`: direction, angular radius, optional
 equirectangular albedo `TextureID` with pole axis and rotation, fallback
