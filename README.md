@@ -1,11 +1,16 @@
 # Nightfall
 
+**[y-a-v-a.github.io/nightfall](https://y-a-v-a.github.io/nightfall/)** shows what it renders, in pictures.
+
 Nightfall is a reusable macOS Metal renderer written in Swift. Its pass list
 follows the stages of Ben Houston's
 ["GTA 6 graphics rendering: what we know so far"](https://ben3d.ca/blog/gta-6-graphics-rendering-what-we-know-so-far):
 deferred opaque pass, clustered area lights, shadow maps, ray-traced
 diffuse GI, hybrid reflections, volumetric fog, water and a temporal resolve.
-`StahlHouse` is the demo app that uses it.
+Two demo apps use it: `StahlHouse` (the Stahl House above Los Angeles at
+night) and `Tranquility` (the Apollo 11 landing site as a visitor would find
+it today). Both are built on `DemoKit`, the shared shell (window, headless
+stills, benchmark, video).
 
 `docs/ARCHITECTURE.md` is the contract between modules. Read it before you
 change a shared file.
@@ -21,6 +26,41 @@ Top: the `film` preset from the `shulman` camera. Then the living room, Downtown
 on the hazy night, and the terrace at dusk. Bottom right is the top view again,
 as the real-time `high` preset draws it in the window. All the pictures, and
 the commands that made them, are in [`docs/gallery/`](docs/gallery/README.md).
+
+## Tranquility Base
+
+![Tranquility Base: the descent stage of Eagle in the morning sun, a visitor in the foreground](docs/gallery/tranquility/hero.png)
+
+| | |
+|---|---|
+| ![The foot of the ladder and the plaque](docs/gallery/tranquility/lander.ladder.png) | ![A bootprint in the regolith](docs/gallery/tranquility/ground.bootprint.png) |
+| ![The Earth over the descent stage](docs/gallery/tranquility/earthrise.png) | ![The site at night, under earthlight and work lights](docs/gallery/tranquility/night-hero.png) |
+
+`Tranquility` is the second app. We have landed again and stand among what
+Apollo 11 left behind: the descent stage of Eagle, the flag blown over by the
+ascent engine, the TV camera at the end of its cable, the seismometer and the
+laser reflector, the equipment thrown out of the hatch, and the crew's
+bootprints. It is built from `docs/reference/apollo-11-tranquility-base.md`,
+which collects the published positions, dimensions and photographs. Where the
+record gives no number, the reference says so and gives the estimate used.
+
+```sh
+.build/release/Tranquility                       # window, the same keys as below
+.build/release/Tranquility --headless --camera lander.ladder --out ladder.png
+TRANQ_TIME=night .build/release/Tranquility      # earthlight, stars and our work lights
+```
+
+- `TRANQ_TIME=day|night`: the morning of the moonwalk (the sun 14° up in the
+  east, the Earth 59° up in the west), or the lunar night
+- `TRANQ_SUN=degrees`: another sun elevation for the day
+- `--list` prints the cameras; `--flythrough` and `--video` walk once round the site.
+  Add `--set autoExposure=1` for the walk: the ground is about two stops
+  brighter looking down-sun than up-sun, and a meter follows that
+
+The pictures are in [`docs/gallery/tranquility/`](docs/gallery/tranquility/README.md).
+The `high` preset runs in real time here too: 21 to 27 ms per frame
+standing still in a 2560×1440 window on an M2, at a render scale of 0.42 to
+0.67 (five cameras; `--bench`, `docs/PERFORMANCE.md`).
 
 ## Status
 
@@ -121,7 +161,7 @@ try ImageExport.writePNG(image, to: URL(fileURLWithPath: "quickstart.png"))
 wrong: an invalid scene, a texture it cannot create, a failed GPU command.
 The renderer stays usable after a failed frame. Any target size works, down
 to 1×1. To draw into a window, pass a `CAMetalDrawable` to
-`render(scene:camera:to:)` instead (see `Sources/StahlHouse/WindowApp.swift`).
+`render(scene:camera:to:)` instead (see `Sources/DemoKit/WindowApp.swift`).
 
 ## Run
 
@@ -150,9 +190,11 @@ The window title shows the debug view, frame rate, GPU and CPU time per
 frame, and the render scale (dynamic resolution changes it to keep the GPU
 under 28 ms per frame). Window flags:
 
-- `--flythrough`: fly a looping path (terrace, across the pool, the glass
-  corner, the living room, out over the city) and print frame timing every
-  2 seconds; `--log-timing` prints the timing without the path
+- `--flythrough`: fly the scene's looping path (in the `stahl` scenes: the
+  terrace, across the pool, the glass corner, the living room, out over the
+  city) and print frame timing every 2 seconds; `--log-timing` prints the
+  timing without the path. `--flythrough`, `--fly-at` and `--video` fail on a
+  scene that has no path (the test scenes)
 - `--quit-after seconds`: quit by itself, printing a summary
 - `--drawable WxH`: render and show at this size whatever the window size,
   for example `--drawable 2560x1440`
@@ -194,7 +236,7 @@ Extra flags:
   sun low in the west, same cameras) or a test scene: `lighting`, `rt`,
   `atmosphere`, `post`, `forward`, `demo`
 - `--set name=value`: switch a pass group off or tune it (see
-  `Sources/StahlHouse/PostOptions.swift`). Examples: `--set bloom=0`,
+  `Sources/DemoKit/PostOptions.swift`). Examples: `--set bloom=0`,
   `--set renderScale=0.44 --set dynres=0` (a fixed render scale),
   `--set freeze=1` (stop the fire, aircraft and twinkling, so any flicker
   left comes from the renderer), `--set fogHalfRate=0` (light every fog cell
@@ -205,6 +247,10 @@ Cameras in the `stahl` scenes: `shulman` (default), `terrace`, `pool`,
 views for checking the model: `hills`, `cantilever`, `plan`.
 
 `Scripts/render-gallery.sh` renders all the pictures in `docs/gallery/`.
+
+`.build/release/Tranquility` takes the same flags. Its one scene,
+`tranquility`, is a placeholder: a grey plain, a box and a low sun, with the
+cameras `hero` and `overview`.
 
 ## Debug views
 
@@ -238,7 +284,13 @@ Sources/Nightfall/         the renderer library
   Passes/                  one Swift file per render pass
   Shaders/                 .metal and .h files, compiled at run time
   Renderer.swift           pass order, per-frame uniforms, render(scene:camera:to:)
-Sources/StahlHouse/        demo: window, headless capture, scene content
+Sources/DemoKit/           shared shell of the demo apps (window, headless, benchmark, video,
+                           stability, --set options, SceneProvider) and content helpers
+Sources/StahlHouse/        demo app: the Stahl House and Los Angeles, test scenes
+Sources/Tranquility/       demo app: the Apollo 11 landing site (placeholder)
 Tests/NightfallTests/      math, layout, culling, mesh, shader and render tests
+Tests/DemoKitTests/        flythrough path, flicker measurement
+Tests/StahlHouseTests/     terrain, house, city and whole-scene tests
+Tests/TranquilityTests/    the placeholder scene validates and renders
 docs/ARCHITECTURE.md       the contract
 ```

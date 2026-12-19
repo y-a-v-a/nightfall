@@ -144,6 +144,13 @@ inline float3 rt_far_radiance(constant NFSceneResources& scene, RTLightingContex
                               RTHybridResult r, thread bool& fromCache) {
     float3 L;
     float3 Pe = origin + dir * r.distance;
+    // Above every piece of geometry and going up, only the sky lies beyond. The cache's L1
+    // probes cannot hold a black sky over a lit ground (their radiance rings into the sky
+    // directions), which on an airless world lit every surface from above.
+    if (rt_beyond_scene_top(scene, Pe, dir)) {
+        fromCache = false;
+        return rt_sky_radiance(scene, ctx, dir) * r.radiance;
+    }
     fromCache = ctx.hasCache && rt_cache_radiance(ctx.probes, ctx.cacheVisibility, *ctx.cacheParams, Pe, -dir, -dir, dir, L);
     if (fromCache) return L * r.radiance;
     return rt_sky_radiance(scene, ctx, dir) * r.radiance;

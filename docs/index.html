@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nightfall: a Metal renderer for macOS, written in Swift</title>
+<meta name="description" content="Nightfall is a real-time renderer for macOS written in Swift and Metal: area lights, ray-traced bounce light and reflections, fog, water. Two scenes so far: the Stahl House above Los Angeles at night, and the Apollo 11 landing site.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Nightfall: a Metal renderer for macOS, written in Swift">
+<meta property="og:description" content="Area lights, ray-traced bounce light and reflections, fog, water. Two scenes so far: the Stahl House above Los Angeles at night, and the Apollo 11 landing site.">
+<meta property="og:url" content="https://y-a-v-a.github.io/nightfall/">
+<meta property="og:image" content="https://y-a-v-a.github.io/nightfall/img/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="675">
+<meta property="og:image:alt" content="The Stahl House living room at night, with Los Angeles through the glass">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b0c0e">
+<style>
+:root {
+  --bg: #0b0c0e;
+  --panel: #131518;
+  --line: #24272c;
+  --text: #dcd8d0;
+  --muted: #918d85;
+  --accent: #e9b06a;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI", Roboto, sans-serif;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 17px/1.6 var(--sans); -webkit-font-smoothing: antialiased;
+}
+img { display: block; width: 100%; height: auto; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre { font-family: var(--mono); font-size: .86em; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 28px; }
+.narrow { max-width: 720px; }
+section.wrap { padding-top: 96px; }
+h1, h2, h3 { font-weight: 500; letter-spacing: -.02em; margin: 0; }
+h2 { font-size: clamp(30px, 4.4vw, 50px); line-height: 1.1; }
+h3 { font-size: 17px; letter-spacing: 0; }
+p { margin: 16px 0 0; }
+.eyebrow {
+  font: 12px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase;
+  color: var(--accent); margin-bottom: 18px;
+}
+.lede { font-size: 20px; color: var(--text); }
+.muted { color: var(--muted); }
+
+/* hero */
+.hero { position: relative; min-height: min(92vh, 1100px); display: flex; align-items: flex-end; overflow: hidden; }
+.hero > img { position: absolute; inset: 0; height: 100%; object-fit: cover; }
+.hero::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(180deg, rgba(11,12,14,.55) 0, rgba(11,12,14,0) 22%, rgba(11,12,14,0) 45%, rgba(11,12,14,.92) 100%);
+}
+.hero .wrap { position: relative; z-index: 1; width: 100%; padding-bottom: 56px; }
+.hero h1 { font-size: clamp(56px, 11vw, 148px); line-height: .9; letter-spacing: -.045em; }
+.hero p { font-size: clamp(18px, 2.1vw, 24px); max-width: 640px; margin-top: 22px; }
+nav { position: absolute; z-index: 2; top: 0; left: 0; right: 0; }
+nav .wrap { display: flex; gap: 26px; padding-top: 22px; font: 13px/1 var(--mono); }
+nav a { color: var(--text); opacity: .85; }
+nav a:first-child { margin-right: auto; opacity: 1; }
+.cap {
+  font: 12px/1.5 var(--mono); color: var(--muted); margin-top: 10px;
+}
+
+/* facts */
+.facts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); margin-top: 48px; }
+.facts div { background: var(--bg); padding: 22px 22px 20px; }
+.facts b { display: block; font-size: 32px; font-weight: 500; letter-spacing: -.02em; line-height: 1.1; }
+.facts span { font: 12px/1.5 var(--mono); color: var(--muted); display: block; margin-top: 8px; }
+
+/* frame steps */
+.split { display: grid; grid-template-columns: 5fr 7fr; gap: 56px; align-items: start; }
+.split > * { min-width: 0; }
+.steps { list-style: none; margin: 40px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); counter-reset: s; }
+.steps li { background: var(--bg); padding: 20px 22px 22px; counter-increment: s; }
+.steps li::before { content: counter(s, decimal-leading-zero); font: 12px/1 var(--mono); color: var(--accent); display: block; margin-bottom: 10px; }
+.steps p { margin: 6px 0 0; font-size: 14.5px; line-height: 1.5; color: var(--muted); }
+.trio { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 48px; }
+
+/* scene band */
+.band { position: relative; margin-top: 96px; }
+.band img { max-height: min(88vh, 1000px); object-fit: cover; }
+
+/* gallery */
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 44px; }
+.grid figure:first-child { grid-column: span 2; grid-row: span 2; }
+figure { margin: 0; position: relative; overflow: hidden; background: var(--panel); }
+figure.shot { cursor: zoom-in; }
+figure.shot img { height: 100%; object-fit: cover; aspect-ratio: 16 / 9; transition: transform .5s ease; }
+figure.shot:hover img { transform: scale(1.025); }
+figure.shot figcaption {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 36px 14px 12px;
+  font-size: 13.5px; line-height: 1.4; color: #f1ede6;
+  background: linear-gradient(180deg, rgba(0,0,0,0), rgba(0,0,0,.78));
+  opacity: 0; transition: opacity .25s;
+}
+figure.shot:hover figcaption, figure.shot:focus-visible figcaption { opacity: 1; }
+figure.shot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* switcher + compare */
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 28px 0 14px; }
+.tabs button {
+  font: 13px/1 var(--mono); color: var(--muted); background: none;
+  border: 1px solid var(--line); padding: 10px 14px; border-radius: 99px; cursor: pointer;
+}
+.tabs button:hover { color: var(--text); }
+.tabs button[aria-pressed="true"] { color: #14100a; background: var(--accent); border-color: var(--accent); }
+.stack { position: relative; aspect-ratio: 16 / 9; background: var(--panel); }
+.stack img { position: absolute; inset: 0; height: 100%; object-fit: cover; opacity: 0; transition: opacity .45s; }
+.stack img.on { opacity: 1; }
+.compare { position: relative; aspect-ratio: 16 / 9; overflow: hidden; --x: 50%; background: var(--panel); user-select: none; }
+.compare img { position: absolute; inset: 0; height: 100%; object-fit: cover; }
+.compare img.top { clip-path: inset(0 calc(100% - var(--x)) 0 0); }
+.compare::after { content: ""; position: absolute; top: 0; bottom: 0; left: var(--x); width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; }
+.compare input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
+.compare span { position: absolute; top: 14px; font: 12px/1 var(--mono); background: rgba(0,0,0,.6); padding: 7px 9px; pointer-events: none; }
+.compare span.l { left: 14px; } .compare span.r { right: 14px; }
+
+/* results */
+.bars { margin-top: 36px; display: grid; gap: 10px; font: 13px/1 var(--mono); }
+.bar { display: grid; grid-template-columns: 84px 1fr; align-items: center; gap: 14px; }
+.bar .track { position: relative; height: 26px; }
+.bar i { position: absolute; left: 0; top: 0; height: 12px; display: block; background: #3a3e45; }
+.bar i + i { top: 14px; background: var(--accent); }
+.bar em { position: absolute; font-style: normal; font-size: 11px; line-height: 12px; padding-left: 6px; color: var(--muted); white-space: nowrap; }
+.bar i + i em { color: var(--accent); }
+.legend { display: flex; gap: 22px; font: 12px/1 var(--mono); color: var(--muted); margin-top: 18px; }
+.legend i { display: inline-block; width: 10px; height: 10px; margin-right: 7px; background: #3a3e45; }
+.legend span + span i { background: var(--accent); }
+
+pre { background: var(--panel); border: 1px solid var(--line); padding: 20px 22px; overflow-x: auto; line-height: 1.7; margin: 28px 0 0; }
+pre .c { color: var(--muted); }
+footer { margin-top: 110px; border-top: 1px solid var(--line); padding: 34px 0 60px; font: 13px/1.9 var(--mono); color: var(--muted); }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 28px; }
+footer span { margin-right: auto; }
+
+/* lightbox */
+dialog { border: 0; padding: 0; background: rgba(5,5,6,.96); color: var(--text); width: 100vw; height: 100vh; max-width: none; max-height: none; }
+dialog::backdrop { background: #000; }
+dialog .inner { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; gap: 14px; }
+dialog img { width: auto; max-width: 100%; max-height: calc(100vh - 120px); cursor: zoom-out; }
+dialog .meta { display: flex; gap: 20px; align-items: baseline; max-width: 1100px; font-size: 14px; }
+dialog .meta a { font: 12px/1 var(--mono); white-space: nowrap; }
+dialog button { position: absolute; top: 50%; background: none; border: 0; color: var(--text); font-size: 34px; padding: 18px; cursor: pointer; opacity: .6; }
+dialog button:hover { opacity: 1; }
+dialog .prev { left: 4px; } dialog .next { right: 4px; }
+dialog .close { top: 6px; right: 4px; font-size: 26px; }
+
+@media (max-width: 900px) {
+  body { font-size: 16px; }
+  section.wrap { padding-top: 68px; }
+  .split { grid-template-columns: 1fr; gap: 8px; }
+  .facts { grid-template-columns: repeat(2, 1fr); }
+  .steps { grid-template-columns: repeat(2, 1fr); }
+  .grid { grid-template-columns: repeat(2, 1fr); }
+  .trio { grid-template-columns: 1fr; }
+  figure.shot figcaption { display: none; }
+  nav a:not(:first-child):not(:last-child) { display: none; }
+}
+@media (max-width: 560px) {
+  .wrap { padding: 0 18px; }
+  .steps { grid-template-columns: 1fr; }
+  .hero { min-height: min(78vh, 700px); }
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <nav><div class="wrap">
+    <a href="#top">Nightfall</a>
+    <a href="#renderer">Renderer</a>
+    <a href="#stahl">Stahl House</a>
+    <a href="#tranquility">Tranquility Base</a>
+    <a href="#results">Results</a>
+    <a href="https://github.com/y-a-v-a/nightfall">GitHub</a>
+  </div></nav>
+  <img src="img/stahl/shulman.webp" alt="The Stahl House living room at night: a fire in the fireplace, globe lamps, and Los Angeles through the glass corner" fetchpriority="high">
+  <div class="wrap" id="top">
+    <h1>Nightfall</h1>
+    <p>A real-time renderer for macOS, written in Swift and Metal. Every picture on this page came out of it.</p>
+  </div>
+</header>
+
+<main>
+
+<section class="wrap">
+  <div class="split">
+    <div>
+      <div class="eyebrow">What it is</div>
+      <h2>A renderer built from a blog post</h2>
+    </div>
+    <div>
+      <p class="lede">Ben Houston wrote up what the GTA 6 trailers show about how that game draws a frame:
+      <a href="https://ben3d.ca/blog/gta-6-graphics-rendering-what-we-know-so-far">GTA 6 graphics rendering: what we know so far</a>.
+      Nightfall follows the stages in that article, on a Mac, as a library you can put in your own app.</p>
+      <p class="muted">There are no third-party dependencies and no downloaded assets. The houses, the city, the lander, the
+      spacesuits and every texture are made in code, from published dimensions and photographs. Two demo apps use
+      the library so far, and both are below.</p>
+    </div>
+  </div>
+  <div class="facts">
+    <div><b>24</b><span>render passes in one frame</span></div>
+    <div><b>60,000</b><span>lines of Swift and Metal shader code</span></div>
+    <div><b>441</b><span>tests, including full-scene renders</span></div>
+    <div><b>0</b><span>dependencies or asset files</span></div>
+  </div>
+</section>
+
+<section class="wrap" id="renderer">
+  <div class="eyebrow">The renderer</div>
+  <h2>What happens in a frame</h2>
+  <p class="narrow muted">Surfaces are drawn once into a G-buffer, then lit. Light that bounces and light that reflects is ray-traced.
+  Fog, water and glass are lit with the same lights and shadows as everything else, and a temporal pass turns the noisy result into a steady picture.</p>
+  <ol class="steps">
+    <li><h3>Geometry</h3><p>Culling, level of detail and a deferred G-buffer. The Moon scene is 16.5 million triangles.</p></li>
+    <li><h3>Area lights</h3><p>Rectangles, discs, tubes and spheres with real size, sorted into view clusters so hundreds can be on screen.</p></li>
+    <li><h3>Shadows</h3><p>Cascades for the sun and moon, a cached atlas for lamps, soft edges that widen with distance, tinted through coloured glass.</p></li>
+    <li><h3>Bounce light</h3><p>Ray-traced diffuse light, first against the screen and then against the scene, with a world-space cache for further bounces.</p></li>
+    <li><h3>Reflections</h3><p>Ray-traced for rough and glossy surfaces. Flat glass mirrors the room and the city behind you.</p></li>
+    <li><h3>Sky and clouds</h3><p>A physical atmosphere, moon and stars, and volumetric clouds lit from below by the city. Or no air at all.</p></li>
+    <li><h3>Fog</h3><p>Volumetric haze that every lamp shines into, near the camera and out to the horizon.</p></li>
+    <li><h3>City lights</h3><p>Millions of distant lights as points with correct brightness, dimmed by the haze between you and them.</p></li>
+    <li><h3>Water, glass, skin</h3><p>A pool that refracts its floor and reflects the house, thin glass panes, and light scattering under skin.</p></li>
+    <li><h3>Temporal resolve</h3><p>Anti-aliasing and upscaling over frames, with dynamic resolution that holds a frame-time target.</p></li>
+    <li><h3>Camera</h3><p>Exposure in real units, depth of field from focus distance and f-number, bloom, lens flare, diffraction stars.</p></li>
+    <li><h3>Film</h3><p>Filmic tone mapping. The same frame runs as five presets, from <code>low</code> to an offline <code>film</code> quality.</p></li>
+  </ol>
+  <div class="trio" data-gallery="frame"></div>
+  <p class="cap">One camera, three views: the finished frame, only the light that has bounced at least once, and the fog on a hazy night (left: light scattered towards the camera; right: how much gets through).</p>
+</section>
+
+<div class="band" id="stahl">
+  <img src="img/stahl/terrace.webp" loading="lazy" alt="The pool terrace of the Stahl House at night with the street grid of Los Angeles running to the horizon">
+</div>
+<section class="wrap" style="padding-top:56px">
+  <div class="split">
+    <div>
+      <div class="eyebrow">Scene one</div>
+      <h2>The Stahl House, above Los Angeles</h2>
+    </div>
+    <div>
+      <p class="lede">Pierre Koenig's Case Study House #22, on its hillside, at night. The picture at the top of this page is taken from where
+      Julius Shulman stood for his 1960 photograph.</p>
+      <p class="muted">The house is built from its plans, bay by bay. The city below is the real street grid, lit by a few million lights,
+      with Downtown on the horizon. A fire burns, the pool ripples, and aircraft cross the basin.</p>
+    </div>
+  </div>
+  <div class="grid" data-gallery="stahl"></div>
+
+  <div style="margin-top:84px">
+    <h2 style="font-size:30px">The same view on four nights</h2>
+    <p class="narrow muted">How the city is lit is a setting. White LED street lights are today; orange sodium is roughly 1975 to 2010;
+    1960 has fewer lights, bluish mercury lamps and no high-rises. The hazy night has no moon and a cloud deck lit from below.</p>
+    <div class="tabs" data-for="nights">
+      <button aria-pressed="true">Clear, LED</button><button>Sodium</button><button>1960</button><button>Hazy</button>
+    </div>
+    <div class="stack" id="nights">
+      <img class="on" src="img/stahl/shulman.webp" loading="lazy" alt="Shulman's view, clear night, LED street lights">
+      <img src="img/stahl/shulman-sodium.webp" loading="lazy" alt="Shulman's view with orange sodium street lights">
+      <img src="img/stahl/shulman-1960.webp" loading="lazy" alt="Shulman's view with the city as lit in 1960">
+      <img src="img/stahl/shulman-hazy.webp" loading="lazy" alt="Shulman's view on a hazy night">
+    </div>
+  </div>
+</section>
+
+<div class="band" id="tranquility">
+  <img src="img/tranquility/hero.webp" loading="lazy" alt="The descent stage of Eagle on the Moon in low morning sun, an astronaut in the foreground">
+</div>
+<section class="wrap" style="padding-top:56px">
+  <div class="split">
+    <div>
+      <div class="eyebrow">Scene two</div>
+      <h2>Tranquility Base, as a visitor would find it</h2>
+    </div>
+    <div>
+      <p class="lede">We have landed again and stand among what Apollo 11 left behind: the descent stage of Eagle, the flag blown over
+      at lift-off, the TV camera at the end of its cable, the experiments, and the crew's bootprints.</p>
+      <p class="muted">It is built from the published positions, dimensions and photographs of the site. The sun is 14° up in the east,
+      as on the morning of the moonwalk. No air means a black sky, hard shadows, and ground that turns bright when you look
+      straight down-sun. The renderer learned all three for this scene.</p>
+    </div>
+  </div>
+  <div class="grid" data-gallery="tranq"></div>
+
+  <div style="margin-top:84px">
+    <h2 style="font-size:30px">Lunar night</h2>
+    <p class="narrow muted">The same site after sunset: earthlight from the Earth 59° up in the west, stars, and the visitors' two work lights.</p>
+    <div class="tabs" data-for="daynight">
+      <button aria-pressed="true">Day</button><button>Night</button>
+    </div>
+    <div class="stack" id="daynight">
+      <img class="on" src="img/tranquility/hero.webp" loading="lazy" alt="The landing site by day">
+      <img src="img/tranquility/night-hero.webp" loading="lazy" alt="The landing site at night under work lights">
+    </div>
+    <div class="trio" data-gallery="night" style="margin-top:10px"></div>
+  </div>
+</section>
+
+<section class="wrap" id="results">
+  <div class="split">
+    <div>
+      <div class="eyebrow">Results</div>
+      <h2>Real time on an M2</h2>
+    </div>
+    <div>
+      <p class="lede">The stills on this page use the <code>film</code> preset, which takes 0.2 to 0.4 seconds a frame. The window runs the
+      <code>high</code> preset, and that holds under 28 ms a frame at 2560×1440 on an M2, a chip without ray-tracing hardware.</p>
+      <p class="muted">It gets there by drawing 40 to 67 % of the width and height and upscaling. Drag the line to see what that costs.</p>
+    </div>
+  </div>
+
+  <div class="compare" style="margin-top:44px">
+    <img src="img/stahl/realtime-high-shulman.webp" loading="lazy" alt="The real-time high preset at render scale 0.44">
+    <img class="top" src="img/stahl/shulman.webp" loading="lazy" alt="The film preset">
+    <span class="l">film · 0.4 s a frame</span><span class="r">high · 27 ms a frame</span>
+    <input type="range" min="0" max="100" value="50" aria-label="Compare film and real-time presets">
+  </div>
+
+  <div class="split" style="margin-top:72px">
+    <div>
+      <h2 style="font-size:30px">Frame time, before and after tuning</h2>
+      <p class="muted">GPU milliseconds per frame on each Stahl House camera, standing still. The first version needed up to 75 ms.
+      The same picture now costs 30 to 40 % less at the same resolution, and dynamic resolution does the rest.</p>
+      <p class="muted">Tranquility Base averages 22 ms across five cameras. The full method, per-pass timings and the things that
+      did not work are in the <a href="https://github.com/y-a-v-a/nightfall/blob/main/docs/PERFORMANCE.md">performance notes</a>.</p>
+    </div>
+    <div>
+      <div class="bars" id="bars"></div>
+      <div class="legend"><span><i></i>first version, fixed scale 0.67</span><span><i></i>now, dynamic resolution</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="wrap">
+  <div class="split">
+    <div>
+      <div class="eyebrow">Try it</div>
+      <h2>Build and walk around</h2>
+    </div>
+    <div>
+      <p class="muted">macOS 15 or later on Apple silicon, with the Swift 6 toolchain. There is no Xcode project; it builds with SwiftPM.</p>
+<pre>git clone https://github.com/y-a-v-a/nightfall
+cd nightfall
+swift build -c release
+
+.build/release/StahlHouse      <span class="c"># W A S D and the mouse; F flies the tour</span>
+.build/release/Tranquility     <span class="c"># TRANQ_TIME=night for the lunar night</span></pre>
+      <p class="muted">The <a href="https://github.com/y-a-v-a/nightfall#quick-start">README</a> has a twenty-line example of using the library in your own code.</p>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer><div class="wrap">
+  <span>Nightfall</span>
+  <a href="https://github.com/y-a-v-a/nightfall">Source</a>
+  <a href="https://github.com/y-a-v-a/nightfall/blob/main/docs/ARCHITECTURE.md">Architecture</a>
+  <a href="https://github.com/y-a-v-a/nightfall/blob/main/docs/PERFORMANCE.md">Performance</a>
+  <a href="https://github.com/y-a-v-a/nightfall/tree/main/docs/gallery">All renders as PNG</a>
+  <a href="https://ben3d.ca/blog/gta-6-graphics-rendering-what-we-know-so-far">The blog post</a>
+</div></footer>
+
+<dialog id="lb">
+  <div class="inner">
+    <img alt="">
+    <div class="meta"><span></span><a target="_blank" rel="noopener">2560×1440 PNG</a></div>
+  </div>
+  <button class="close" aria-label="Close">✕</button>
+  <button class="prev" aria-label="Previous">‹</button>
+  <button class="next" aria-label="Next">›</button>
+</dialog>
+
+<script>
+// [folder, file, caption]
+const S = 'stahl', T = 'tranquility';
+const galleries = {
+  frame: [
+    [S, 'interior', 'The living room from beside the fireplace'],
+    [S, 'view-gi-interior', 'Only the indirect light in the same room'],
+    [S, 'view-fog-terrace', 'The fog pass on the hazy night'],
+  ],
+  stahl: [
+    [S, 'pool', 'Low over the water, looking back at both wings'],
+    [S, 'interior', 'The living room; the globe lamps show up again in the glass'],
+    [S, 'house', 'The whole house, with the neighbours\' windows on the hill behind'],
+    [S, 'cantilever', 'From the slope below: the living room hangs out over the hill'],
+    [S, 'aerial', 'Over the roof and pool to the basin, Downtown at the left'],
+    [S, 'skyline', 'A 200 mm lens on Downtown, the nearer street lights out of focus'],
+    [S, 'skyline-hazy', 'Downtown on the hazy night, under clouds lit by the city'],
+    [S, 'grid', 'A 135 mm lens looking down N. Sweetzer Ave to the horizon'],
+    [S, 'overview', 'The whole basin from high up, its street grid drawn in lights'],
+    [S, 'hills', 'Across the hillside and the neighbours\' houses to the city'],
+    [S, 'dusk-terrace', 'The terrace at dusk, the sun low in the west'],
+    [S, 'terrace', 'Over the lit pool and the diving board to the city'],
+  ],
+  tranq: [
+    [T, 'overview', 'The site from 30 m up: the stage, the tracks, the experiments, and the two of us'],
+    [T, 'lander.hero', 'The descent stage of Eagle'],
+    [T, 'ground.bootprint', 'A bootprint in the regolith'],
+    [T, 'lander.ladder', 'The ladder leg, looking into the sun'],
+    [T, 'lander.pad', 'A footpad in the soil, the contact probe bent under it'],
+    [T, 'flag', 'The flag, blown over at lift-off and bleached by the sun'],
+    [T, 'flag.close', 'Thin nylon in long folds, dust in the valleys'],
+    [T, 'tv', 'The TV camera on its stand, at the end of the cable'],
+    [T, 'lrrr', 'The laser retroreflector, still in use'],
+    [T, 'easep', 'The seismometer, the retroreflector beyond it, and Eagle'],
+    [T, 'jettison', 'What was thrown out of the hatch before lift-off'],
+    [T, 'overshoes', 'The second pair of lunar overshoes'],
+    [T, 'visitor-visor', 'The site in a visitor\'s gold visor'],
+    [T, 'visitor-companion', 'Our companion at the stage'],
+    [T, 'visitor-shadow', 'The photographer\'s own shadow, down-sun'],
+    [T, 'earthrise', 'The Earth over the descent stage'],
+    [T, 'ground.lroc', 'Straight down from orbit height, as the LRO camera sees it'],
+    [T, 'tools.close', 'Tools left in the soil, in the shadow of a strut'],
+  ],
+  night: [
+    [T, 'night-overview', 'The site at night from above'],
+    [T, 'night-visitor-night', 'Two visitors and their work lights'],
+    [T, 'night-easep', 'The experiments under earthlight'],
+  ],
+};
+
+const shots = [];
+for (const el of document.querySelectorAll('[data-gallery]')) {
+  for (const [dir, file, cap] of galleries[el.dataset.gallery]) {
+    const i = shots.push({ dir, file, cap }) - 1;
+    const fig = document.createElement('figure');
+    fig.className = 'shot'; fig.tabIndex = 0;
+    fig.innerHTML = `<img loading="lazy" width="1280" height="720" src="img/${dir}/${file}-1280.webp" alt="${cap.replace(/"/g, '&quot;')}"><figcaption>${cap}</figcaption>`;
+    fig.onclick = () => open(i);
+    fig.onkeydown = e => { if (e.key === 'Enter') open(i); };
+    el.append(fig);
+  }
+}
+
+const lb = document.getElementById('lb'), lbImg = lb.querySelector('img');
+let cur = 0;
+function open(i) {
+  cur = (i + shots.length) % shots.length;
+  const s = shots[cur];
+  lbImg.src = `img/${s.dir}/${s.file}.webp`; lbImg.alt = s.cap;
+  lb.querySelector('.meta span').textContent = s.cap;
+  lb.querySelector('.meta a').href = `gallery/${s.dir === T ? 'tranquility/' : ''}${s.file}.png`;
+  if (!lb.open) lb.showModal();
+}
+lb.querySelector('.close').onclick = () => lb.close();
+lb.querySelector('.prev').onclick = () => open(cur - 1);
+lb.querySelector('.next').onclick = () => open(cur + 1);
+lbImg.onclick = () => lb.close();
+lb.onkeydown = e => { if (e.key === 'ArrowLeft') open(cur - 1); if (e.key === 'ArrowRight') open(cur + 1); };
+
+for (const tabs of document.querySelectorAll('.tabs')) {
+  const imgs = document.getElementById(tabs.dataset.for).children;
+  [...tabs.children].forEach((b, i) => b.onclick = () => {
+    [...tabs.children].forEach((o, j) => { o.setAttribute('aria-pressed', i === j); imgs[j].classList.toggle('on', i === j); });
+  });
+}
+
+for (const c of document.querySelectorAll('.compare')) {
+  c.querySelector('input').oninput = e => c.style.setProperty('--x', e.target.value + '%');
+}
+
+// docs/PERFORMANCE.md: whole-frame GPU ms, camera still, 2560x1440, high preset, M2
+const perf = [['shulman', 74.9, 26.9], ['pool', 71.0, 25.6], ['interior', 67.5, 25.6], ['terrace', 55.5, 24.6],
+              ['house', 48.5, 25.9], ['skyline', 42.1, 25.3], ['aerial', 34.6, 24.8], ['grid', 31.2, 21.0]];
+document.getElementById('bars').innerHTML = perf.map(([n, a, b]) =>
+  `<div class="bar"><span>${n}</span><div class="track">` +
+  `<i style="width:${a / 90 * 100}%"><em style="left:100%">${a.toFixed(1)}</em></i>` +
+  `<i style="width:${b / 90 * 100}%"><em style="left:100%">${b.toFixed(1)} ms</em></i></div></div>`).join('');
+</script>
+</body>
+</html>

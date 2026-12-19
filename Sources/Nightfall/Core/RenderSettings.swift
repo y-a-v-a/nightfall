@@ -26,6 +26,37 @@ public struct RenderSettings: Equatable, Sendable {
         public var contactShadows = true
         /// Length of the contact-shadow ray (m).
         public var contactShadowLength: Float = 0.25
+        /// Contact shadows for the directional light (sun or moon) too, over the same length.
+        /// Worth it under a low sun on open ground, where the cascades' bias lifts the start of
+        /// every long shadow off its caster by a few texels. Off by default (the night scenes
+        /// were tuned without it).
+        public var directionalContactShadows = false
+        /// Ray hits (bounce light, reflections) read the sun's shadow from the cascades this far
+        /// (m) towards the light. Scenes whose ray-tracing ground is a coarse stand-in lying a few
+        /// centimetres under the drawn ground need it under a low sun: the stand-in is then in the
+        /// drawn ground's shadow, and every ray that reaches it returns black. Set it to the
+        /// stand-in's largest drop divided by the sine of the lowest sun elevation. 0 = off.
+        public var rayHitBias: Float = 0
+        /// How the cascade splits are spread between the near plane and `maxDistance`: 0 =
+        /// uniform, 1 = logarithmic ("practical split scheme"). Large ranges (a horizon
+        /// kilometres away with centimetre detail at the feet) want values close to 1 so the
+        /// first cascade stays small.
+        public var splitLambda: Float = 0.9
+        /// Directional light, PCSS: a receiver whose blocker search finds no blocker is still
+        /// filtered with the narrowest kernel (one texel) instead of being taken as fully lit. The
+        /// search compares its taps with a bias that grows with the receiver's slope to the light
+        /// across the search disc; under a low sun on open ground that is tens of centimetres along
+        /// the light, so a caster lying that close above the ground (a shoe on the soil) is never
+        /// found, and its shadow comes out lit, speckled where the normal map tilts the slope. Costs
+        /// four comparison taps on every sunlit pixel. Off by default.
+        public var narrowFilterWithoutBlockers = false
+        /// Directional light: fit each cascade's height in light space to the casters inside its
+        /// slice (their heights above the scene's floor) instead of the slice's bounding sphere.
+        /// Under a low sun over flat ground the sphere is mostly empty in that direction, and a
+        /// shadow-map texel lies on the ground 1 / sin(elevation) times longer than it is wide; a
+        /// tighter fit gives finer texels along the light, where shadow edges stair-step. The
+        /// filters scale their taps to stay round in world space. Off by default (square maps).
+        public var fitCascadeHeight = false
         /// Work out shadow visibility at half resolution and upsample it
         /// with a depth-aware filter (cheaper; edges a little softer). On in
         /// every real-time preset (saves 3-4 ms on an M2 at 1440p output; the
@@ -62,6 +93,14 @@ public struct RenderSettings: Equatable, Sendable {
         /// which with a flickering light is nearly every frame (the `film`
         /// look was rendered that way and keeps it).
         public var ignoreLightFlicker = true
+        /// Rays (GI, reflections, cache probes) that leave the traced range above the highest
+        /// point of the scene and going up see the sky, not the irradiance cache. The cache's L1
+        /// probes cannot hold a dark sky over a lit ground: their radiance rings into the sky
+        /// directions, which lights open ground from above. Under a black sky (an airless world)
+        /// that is most of the bounce light on open ground; under Earth's sky it makes open
+        /// ground 20-40 % darker by day and lighter at night than it should be. Off by default
+        /// so scenes tuned with the cache keep their look.
+        public var exactSkyAboveScene = false
     }
 
     public struct Reflections: Equatable, Sendable {
@@ -425,6 +464,8 @@ public struct RenderSettings: Equatable, Sendable {
         let floatFields: [WritableKeyPath<RenderSettings, Float>] = [
             \.shadows.maxDistance,
             \.shadows.contactShadowLength,
+            \.shadows.splitLambda,
+            \.shadows.rayHitBias,
             \.reflections.maxRoughness,
             \.reflections.mirrorRayLength,
             \.volumetrics.froxelRange,
@@ -525,6 +566,7 @@ public struct RenderSettings: Equatable, Sendable {
         s.shadows.maxDistance = max(Float.leastNonzeroMagnitude, s.shadows.maxDistance)
         // Contact shadow length: at least 0.
         s.shadows.contactShadowLength = max(0, s.shadows.contactShadowLength)
+        s.shadows.splitLambda = clamp(s.shadows.splitLambda, 0, 1)
         // GI rays per pixel: 1...16.
         s.gi.raysPerPixel = clamp(s.gi.raysPerPixel, 1, 16)
         // GI history: 1...1024 frames.

@@ -21,6 +21,21 @@ constexpr sampler nf_linear_repeat(filter::linear, mip_filter::linear, address::
 
 inline float nf_luminance(float3 c) { return dot(c, float3(0.2126f, 0.7152f, 0.0722f)); }
 
+// Lighting is stored in absolute nits in 16-bit float targets (rgba16Float, rg11b10Float), whose
+// largest finite value is about 65000: anything above becomes +inf, and inf turns into NaN in the
+// first filter. The sun's disc (about 1.9e9 nits) and its mirror glints go far past that. Every
+// pass that writes lighting a daylight sun can push that high clamps it here, scaling all three
+// channels by the same factor so the colour of a clipped highlight is kept. NaN becomes 0 (the
+// test is on the bits: fast math lets the compiler assume isnan() is false).
+#define NF_RADIANCE_MAX 60000.0f
+
+inline float3 nf_clamp_radiance(float3 c) {
+    uint3 bits = as_type<uint3>(c);
+    c = select(max(c, 0.0f), float3(0.0f), (bits & 0x7fffffffu) > 0x7f800000u);
+    float m = max(max(c.x, c.y), c.z);
+    return m > NF_RADIANCE_MAX ? c * (NF_RADIANCE_MAX / m) : c;
+}
+
 inline float3 nf_srgb_to_linear(float3 c) {
     return select(pow((c + 0.055f) / 1.055f, 2.4f), c / 12.92f, c <= 0.04045f);
 }

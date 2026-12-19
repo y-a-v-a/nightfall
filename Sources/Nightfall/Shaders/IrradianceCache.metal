@@ -120,7 +120,7 @@ kernel void rt_cache_update(device const RTCacheProbe* probes [[buffer(NFBufferI
     if (!h.hit) {
         float3 L;
         float3 Pe = probePos + dir * rayLength;
-        bool far = rayLength < cp.tuning.w && c < 2u
+        bool far = rayLength < cp.tuning.w && c < 2u && !rt_beyond_scene_top(scene, Pe, dir)
                    && rt_cache_radiance(probes, visibility, cp, Pe, -dir, -dir, dir, L);
         radiance = far ? L : rt_sky_radiance(scene, ctx, dir) * T;
         distance = maxVis;

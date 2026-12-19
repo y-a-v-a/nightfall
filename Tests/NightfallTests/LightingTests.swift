@@ -154,6 +154,60 @@ final class LightingTests: XCTestCase {
         for (ca, ct) in zip(a, turned) { XCTAssertEqual(ca.radius, ct.radius) }
     }
 
+    /// `fitCascadeHeight`: under a low sun a cascade fitted to a slab of heights covers every
+    /// point of its sphere in that slab, is finer along light-space y than the square fit, still
+    /// slides by whole texels in both axes, and without a height range is the square fit exactly.
+    func testHeightFittedCascadesCoverTheSlabWithFinerTexelsAndStaySnapped() {
+        let aspect: Float = 16.0 / 9.0
+        let sun = simd_normalize(SIMD3<Float>(0.97, 0.243, -0.02))   // 14 degrees up
+        let casters = AABB(min: SIMD3(-500, -10, -500), max: SIMD3(500, 8, 500))
+        let slab: ClosedRange<Float> = -3...6
+        func fit(_ camera: Camera, band: ClosedRange<Float>?, snap: Float = 0) -> [CascadeFitting.Cascade] {
+            CascadeFitting.fit(cameraView: camera.viewMatrix, tanHalfFovY: tan(camera.verticalFOV(aspect: aspect) * 0.5), aspect: aspect,
+                               near: 0.1, maxDistance: 400, count: 4, resolution: 2048, towardsLight: sun, casterBounds: casters,
+                               snapFraction: snap, heightRange: band.map { b in { _, _ in b } })
+        }
+        let camera = Camera.lookingAt(eye: SIMD3(0, 1.6, 5), target: SIMD3(-3, 1.2, -10))
+        let square = fit(camera, band: nil)
+        let fitted = fit(camera, band: slab)
+        XCTAssertEqual(square.map(\.viewProj), CascadeFitting.fit(cameraView: camera.viewMatrix,
+            tanHalfFovY: tan(camera.verticalFOV(aspect: aspect) * 0.5), aspect: aspect, near: 0.1, maxDistance: 400, count: 4,
+            resolution: 2048, towardsLight: sun, casterBounds: casters).map(\.viewProj))
+        var rng = SystemRandomNumberGenerator()
+        for (s, f) in zip(square, fitted) {
+            XCTAssertEqual(s.radius, f.radius)
+            XCTAssertEqual(s.texelWorldSize, f.texelWorldSize)
+            // uv per metre along y over along x: > 1 is finer along y.
+            let rowX = SIMD3(f.viewProj.columns.0.x, f.viewProj.columns.1.x, f.viewProj.columns.2.x)
+            let rowY = SIMD3(f.viewProj.columns.0.y, f.viewProj.columns.1.y, f.viewProj.columns.2.y)
+            let gain = simd_length(rowY) / simd_length(rowX)
+            if f.radius > 20 { XCTAssertGreaterThan(gain, 2, "cascade of radius \(f.radius)") }
+            XCTAssertGreaterThanOrEqual(gain, 0.9999)
+            // Every point of the sphere inside the slab is inside the fitted map.
+            for _ in 0..<2000 {
+                var d = SIMD3<Float>(Float.random(in: -1...1, using: &rng), Float.random(in: -1...1, using: &rng), Float.random(in: -1...1, using: &rng))
+                if simd_length(d) > 1 { d = simd_normalize(d) }
+                var p = f.center + d * f.radius
+                p.y = min(max(p.y, slab.lowerBound), slab.upperBound)
+                guard simd_distance(p, f.center) <= f.radius else { continue }
+                let c = f.viewProj * SIMD4(p, 1)
+                XCTAssertLessThanOrEqual(abs(c.x / c.w), 1.0001)
+                XCTAssertLessThanOrEqual(abs(c.y / c.w), 1.0001, "point \(p) outside the fitted cascade of radius \(f.radius)")
+            }
+        }
+        // A small move slides every fitted map by whole texels (x and y texels differ).
+        let moved = fit(Camera.lookingAt(eye: SIMD3(0.137, 1.61, 4.93), target: SIMD3(-2.863, 1.21, -10.07)), band: slab)
+        let world = SIMD3<Float>(-1.3, 0.2, -4.1)
+        for (a, b) in zip(fitted, moved) {
+            let pa = a.viewProj * SIMD4(world, 1), pb = b.viewProj * SIMD4(world, 1)
+            let shift = (SIMD2(pb.x, pb.y) - SIMD2(pa.x, pa.y)) * 0.5 * 2048
+            XCTAssertEqual(shift.x, shift.x.rounded(), accuracy: 0.03, "x shift \(shift.x) is not whole texels")
+            XCTAssertEqual(shift.y, shift.y.rounded(), accuracy: 0.03, "y shift \(shift.y) is not whole texels")
+        }
+        // A slab as tall as the scene changes nothing.
+        XCTAssertEqual(fit(camera, band: -1000...1000).map(\.viewProj), square.map(\.viewProj))
+    }
+
     // MARK: - Shadow atlas
 
     func testShadowAtlasAllocatorPacksWithoutOverlapAndMergesFreedTiles() {

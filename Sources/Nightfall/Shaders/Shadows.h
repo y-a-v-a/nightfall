@@ -142,7 +142,9 @@ struct NFCascadeProjection {
     float2 uv;
     float depth;        // reverse-Z orthographic, larger = nearer the moon
     float depthPerMetre;
-    float uvPerMetre;
+    float uvPerMetre;   // along uv.x
+    float uvAspect;     // uv per metre along uv.y over uvPerMetre: 1 for a square cascade,
+                        // more when RenderSettings.Shadows.fitCascadeHeight made it taller than wide
 };
 
 inline NFCascadeProjection nf_cascade_project(constant NFShadowData& data, uint c, float3 P) {
@@ -155,6 +157,8 @@ inline NFCascadeProjection nf_cascade_project(constant NFShadowData& data, uint 
     float3 row2 = float3(m[0].z, m[1].z, m[2].z);
     p.uvPerMetre = 0.5f * length(row0);
     p.depthPerMetre = length(row2);
+    float3 row1 = float3(m[0].y, m[1].y, m[2].y);
+    p.uvAspect = length(row1) / max(length(row0), 1e-20f);
     return p;
 }
 
@@ -166,11 +170,22 @@ inline NFCascadeProjection nf_cascade_project(constant NFShadowData& data, uint 
 // shadowed: the whole search disc is behind a caster, so the filter disc,
 // which is never larger, is too). Otherwise 4 filter taps; the temporal
 // resolve averages the rotating pattern over frames.
+//
+// `flags` (NFShadowFlags): NFShadowFlagNarrowFilterWithoutBlockers runs the
+// narrowest filter where the search finds nothing instead of returning lit
+// (the search's slope bias hides casters lying close above a grazing
+// receiver); NFShadowFlagFittedHeight stretches every tap offset along uv.y by
+// p.uvAspect so the discs stay round in world space on a cascade that is
+// taller than wide in uv.
 template <typename DepthArray>
 inline float nf_cascade_filter(DepthArray map, uint layer, NFCascadeProjection p, float tanLight, float NdotL,
-                               float constantBiasMetres, bool pcss, float noise, thread float& radiusOut) {
+                               float constantBiasMetres, bool pcss, float noise, thread float& radiusOut, uint flags = 0u) {
     float texel = 1.0f / float(map.get_width());
     float2x2 rot = nf_shadow_rotation(noise);
+    if ((flags & NFShadowFlagFittedHeight) != 0u) {
+        rot[0].y *= p.uvAspect;
+        rot[1].y *= p.uvAspect;
+    }
     float tanN = sqrt(max(1.0f - NdotL * NdotL, 0.0f)) / max(NdotL, 0.05f);   // receiver slope against the light
     float radiusUV = 1.0f * texel;
     if (pcss) {
@@ -186,14 +201,16 @@ inline float nf_cascade_filter(DepthArray map, uint layer, NFCascadeProjection p
         }
         if (blockerCount == 0.0f) {
             radiusOut = 1.0f * texel;
-            return 1.0f;   // no blocker anywhere near: fully lit
-        }
-        float blocker = blockerSum / blockerCount;
-        float distMetres = max(blocker - p.depth, 0.0f) / p.depthPerMetre;
-        radiusUV = clamp(distMetres * tanLight * p.uvPerMetre, 1.0f * texel, searchUV);
-        if (blockerCount == 16.0f) {
-            radiusOut = radiusUV;
-            return 0.0f;   // every texel around blocks: fully shadowed
+            // No blocker anywhere near: fully lit, or (narrow fallback) the narrowest filter decides.
+            if ((flags & NFShadowFlagNarrowFilterWithoutBlockers) == 0u) return 1.0f;
+        } else {
+            float blocker = blockerSum / blockerCount;
+            float distMetres = max(blocker - p.depth, 0.0f) / p.depthPerMetre;
+            radiusUV = clamp(distMetres * tanLight * p.uvPerMetre, 1.0f * texel, searchUV);
+            if (blockerCount == 16.0f) {
+                radiusOut = radiusUV;
+                return 0.0f;   // every texel around blocks: fully shadowed
+            }
         }
     }
     radiusOut = radiusUV;
@@ -306,7 +323,7 @@ inline float nf_moon_opaque_visibility(DepthArray cascades, constant NFShadowDat
     if (m.blend > 0.0f && c + 1u < data.cascadeCount && fract(noise * 13.0f + 0.37f) < m.blend) c += 1u;
     NFCascadeProjection p = nf_cascade_project(data, c, nf_moon_offset_position(data, c, m, P, N));
     float bias = data.params.y + 0.5f * data.cascadeTexelWorldSize[c];
-    float result = nf_cascade_filter(cascades, c, p, tanLight, m.NdotL, bias, pcss, noise, radiusOut);
+    float result = nf_cascade_filter(cascades, c, p, tanLight, m.NdotL, bias, pcss, noise, radiusOut, data.flags);
     return mix(result, 1.0f, m.fade);
 }
 

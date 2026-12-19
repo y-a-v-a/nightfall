@@ -175,6 +175,12 @@ inline NFSurface nf_eval_material(constant NFSceneResources& scene, NFMaterial m
     float2 txy = (nrm.xy * 2.0f - 1.0f) * m.normalScale;
     s.tangentNormal = normalize(float3(txy, sqrt(saturate(1.0f - dot(txy, txy)))));
     s.shadingModel = m.shadingModel;
+    if (s.shadingModel == NFShadingModelRegolith) {
+        // No metal and no specular lobe (BRDF.h): fully rough, so every reflection pass
+        // (maxRoughness) leaves it alone and nothing treats it as a dielectric mirror.
+        s.metallic = 0.0f;
+        s.roughness = 1.0f;
+    }
     if ((m.flags & NFMaterialFlagProceduralWindows) != 0u) {
         s.emissive += nf_procedural_windows_filtered(m, uv, uvDx, uvDy, s.albedo, s.roughness);
     }

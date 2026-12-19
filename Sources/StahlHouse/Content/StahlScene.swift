@@ -1,3 +1,4 @@
+import DemoKit
 import Foundation
 import Nightfall
 import simd
@@ -31,6 +32,13 @@ struct StahlScene: SceneProvider {
     var cameras: [String: Camera] { StahlCameras.all }
 
     func look(forCamera name: String) -> CameraLook { StahlCameras.look(for: name) }
+
+    var flythroughStops: [Camera] {
+        let all = cameras
+        return StahlCameras.flythrough.compactMap { all[$0] }
+    }
+
+    var benchmarkCameras: [String] { StahlCameras.benchmark }
 
     func makeScene() throws -> Scene {
         let t0 = Date()

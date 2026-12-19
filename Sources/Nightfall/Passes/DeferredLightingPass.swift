@@ -152,6 +152,8 @@ public final class DeferredLightingPass: RenderPass {
         var contactBudget: UInt32 = 1
         /// Entries written to the slot buffer; lights from here on have no slot.
         var slotCount: UInt32 = 0
+        var directionalContact: UInt32 = 0
+        var pad0: UInt32 = 0, pad1: UInt32 = 0, pad2: UInt32 = 0
     }
 
     /// Statistics of the last frame (tests, tuning).
@@ -233,6 +235,7 @@ public final class DeferredLightingPass: RenderPass {
         let visSize = r.validSize(Self.visibilityKey)
         params.visSlices = UInt32((slotsUsed + 1 + 3) / 4)
         params.contactLength = s.contactShadows ? s.contactShadowLength : 0
+        params.directionalContact = s.contactShadows && s.directionalContactShadows ? 1 : 0
         let slots = frame.buffer(Self.slotsKey)
         if shadows {
             try shadowKernel.dispatch(frame, width: visSize.x, height: visSize.y) { enc in

@@ -22,8 +22,13 @@ Sources/Nightfall/            the library (no demo content, no AppKit windows)
   Passes/                     one file (or folder) per render pass
   Shaders/                    .metal + .h sources, shipped as resources
   Renderer.swift              pass list, per-frame uniforms, render(scene:camera:to:)
-Sources/StahlHouse/           demo executable: content generation + window + headless capture
+Sources/DemoKit/              shared shell of the demo apps + content helpers (package access only)
+Sources/StahlHouse/           demo executable: the Stahl House content, test scenes
+Sources/Tranquility/          demo executable: Tranquility Base, the Apollo 11 landing site
 Tests/NightfallTests/         math, packing, culling, cluster assignment, shader compile
+Tests/DemoKitTests/           shell: flythrough path, flicker measurement
+Tests/StahlHouseTests/        terrain, house, city, whole-scene and smoke renders
+Tests/TranquilityTests/       ground, descent stage, surface items, visitors, Earth, whole-scene renders
 ```
 
 Build with `swift build -c release`. SwiftPM does not compile `.metal`, so
@@ -277,8 +282,8 @@ A pass's private textures use keys prefixed with the pass name
 (`BufferSpec(perFrame: true)`) for data the CPU writes every frame.
 
 Shading model ids: 0 default lit, 1 skin, 2 glass (forward), 3 water, 4 foliage,
-5 unlit emissive. Skin is identified by this id; there is no stencil buffer
-(`depth` has no stencil).
+5 unlit emissive, 6 regolith (see "Airless worlds"). Skin is identified by this
+id; there is no stencil buffer (`depth` has no stencil).
 
 ### Pass order (maps to the article's stages)
 
@@ -449,7 +454,8 @@ Each header has one owner. Others include it but ask the owner for changes.
   expected.
 - `Environment`: atmosphere, moon direction/phase/illuminance, star field,
   cloud layer, fog density and height falloff, city emission map, wind,
-  ambient term (fallback for GI misses, glass and in-water scattering).
+  ambient term (fallback for GI misses, glass and in-water scattering),
+  optional planet in the sky (see "Airless worlds").
 - `WaterSurface`: plane or mesh, wave spectrum parameters, absorption, scattering.
 - `PlanarMirror`: a plane, its bounds and its glass area. `Scene.planarMirrors`
   lists them; when it is nil (the default) they are found automatically from
@@ -472,6 +478,98 @@ BLAS per mesh, built once; the TLAS is refit every frame while dynamic
 instances exist). TLAS instance i is scene instance i, and BLAS geometry g is
 submesh g. `RayTracing.h` turns a hit into a shaded surface.
 
+## Airless worlds, the planet and regolith
+
+**Vacuum.** `Environment.airless(planetRadius:)` turns off everything that
+scatters or glows: Rayleigh, Mie and ozone scales 0, no fog or marine layer, no
+clouds, sky glow, city light, ambient fallback or star twinkle, and no moon
+light. With no air (`Atmosphere.isVacuum`):
+
+- The sky above the horizon is exactly 0 apart from the sun disc, stars, a
+  visible moon and the planet; below it, the sky-view LUT's ground (lit
+  ground of albedo `Atmosphere.groundAlbedo`), sampled at least 2.5 texels
+  below the horizon row so its B-spline does not smear it upwards.
+- The horizon is the geometric horizon of a sphere of `planetRadius` seen from
+  the camera's altitude h: cos = −sqrt(h (2R + h)) / (R + h), computed in
+  double on the CPU (`AtmosphereParams.horizon`). The sun's light fades over
+  its own disc across it; the disc, moon and stars are cut pixel by pixel.
+- The sun reaches the ground undimmed and unreddened (transmittance exactly 1,
+  `AtmosphereModel.sunThroughAir`).
+- `VolumetricFogPass` is skipped when nothing fills the air
+  (`Environment.hasNoParticipatingMedium`), and its neutral composite is
+  skipped when there are no clouds to blend.
+
+**Sun disc.** Drawn at its real luminance: illuminance / (pi r^2) with limb
+darkening 1 − 0.6 (1 − mu) (mean 0.8), r = 0.00465 rad, about 1.9e9 nits in
+space. Every lighting buffer is clamped below the fp16 limit with the colour
+kept (`nf_clamp_radiance`, 60 000 nits), which also stops a mirror's or gold
+foil's sun glint (the disc-widened GGX in `nf_eval_moon`) from turning into
+inf. The light the clamp takes off the disc is put back by OutputPass in fp32
+as the same glare the bloom levels make: level i as a Gaussian of sigma 0.75 ·
+2^(i+1) output pixels with the level's RGB weight, times the share of the disc
+that is visible (64 points against the depth buffer, the screen edge and the
+horizon, each weighted by the cloud layer's transmittance there;
+`output_sun_visibility`). Ray misses never add the sun: its glint on
+every surface comes from the direct light. Ray-traced GI and reflections clamp
+each ray at max(4000 nits, 2 / exposure), so daylight bounces are not cut,
+and then at 60 000 nits per channel, so the value fits the 16-bit targets.
+
+**Planet.** `Environment.planet` (`Planet`: direction, angular radius, optional
+equirectangular albedo `TextureID` with pole axis and rotation, fallback
+colour, albedo scale, optional limb glow) is drawn by SkyPass as a sphere lit
+by the sun with Lambert's law, opaque on its night side (it hides the stars).
+Ray misses see a disc of its mean radiance E A / pi · (2/3) · Phi(alpha), with
+Phi(alpha) = (sin alpha + (pi − alpha) cos alpha) / pi the phase law of a
+Lambert sphere (Russell 1916) at phase angle alpha. `Environment.planetLight`
+gives the illuminance it sends to the ground (Earth full from the Moon, 10-15
+lux) and `usePlanetAsNightLight()` makes it the night's directional light
+through the moon slot with `Moon.discVisible = false`; ray misses then leave
+the disc out so its light is not counted twice.
+
+**Regolith (shading model 6).** `BRDF.h nf_regolith_factor`:
+
+    f_r = baseColor / pi · s(mu0, mu, g) / A(mu0)
+    s   = P(g) · [2 L(g) / (mu0 + mu) + 1 − L(g)] · (1 + B(g)) · (1 + C(g))
+    L(g) = clamp(1 − 0.019 g + 2.42e-4 g^2 − 1.46e-6 g^3, 0, 1)    (g in degrees)
+    P(g) = (1 − xi^2) / (1 + xi^2 − 2 xi cos g)^1.5,  xi = 0.25
+    B(g) = B0 / (1 + tan(g/2) / h),  B0 = 1,  h = 0.06
+    C(g) = C0 / (1 + tan(g/2) / hc), C0 = 0.35, hc = 0.012
+    A(m) = 1.018 (2.2707 + 1.22899 m − 0.408521 m^2 − 1.596575 m ln(1 + 1/m))
+
+mu0 = N·L, mu = N·V, g the phase angle (cos g = L·V). L(g) is McEwen's
+lunar-Lambert weight (McEwen 1996, Clementine; L = 1 is Lommel-Seeliger, the
+flat full moon). P is a Henyey-Greenstein backscattering lobe in phase angle
+(Hapke's single-particle phase function; lunar b = 0.2-0.3, Hapke 2012). B is
+Hapke's shadow-hiding opposition surge (Hapke 1986); lunar fits give
+h = 0.05-0.07 and B0 near 1 (Helfenstein & Veverka 1987, Hapke 2012). C is
+the coherent-backscatter peak, about 1.4° wide at half height: the bright
+halo round the shadow of your own head (heiligenschein) in the down-sun
+Apollo photographs. A(mu0)
+is a fit (within 0.6 %) of the shape's directional albedo (1/pi) ∫ s mu dω,
+raised 1.8 % so it is never below it with C included: the directional-hemispherical
+reflectance is baseColor (−2 %, +0.2 %) at every incidence, so baseColor ≤ 1
+conserves energy and baseColor means the same albedo as for a Lambert surface.
+The hemispherical-directional reflectance (uniform light) is baseColor ± 4 %,
+so the bounce light is applied as Lambert's (GI times baseColor). No specular
+lobe; metallic is forced to 0 and roughness to 1, so the reflection passes
+leave it alone. Used by the deferred directional light, area lights (towards
+the light's centre; the Monte Carlo reference per sample) and the ray-traced
+hit lighting (the direct sample); SkinPass and the forward passes (glass,
+water) do not see it.
+
+**Irradiance cache under a black sky.** The cache's L1 probes cannot hold a
+black sky over a lit ground: their radiance rings into the sky directions.
+With `gi.exactSkyAboveScene`, rays that leave the traced range above the
+highest point of the scene and going up take the sky instead of the cache
+(`NFSceneUniforms.sceneExtent`, `rt_beyond_scene_top`). Off by default (it
+makes open ground under Earth's sky 20-40 % brighter by day and darker at
+night than the scenes were tuned with); on for airless scenes.
+
+**Shadows for a low sun on open ground.** `shadows.maxDistance` up to the
+horizon (2.5 km), `shadows.splitLambda` close to 1 (0.97) so the first
+cascade stays a few metres deep, and `shadows.directionalContactShadows` to
+close the gap the cascades' bias leaves at the foot of every caster.
+
 ## Settings
 
 `RenderSettings` is a plain struct with nested groups (shadows, gi,
@@ -479,7 +577,27 @@ reflections, volumetrics, clouds, post, upscaling, debug) and quality presets
 `low / medium / high / ultra`, mirroring the tier idea in the article.
 Every pass must behave when its feature is disabled (write neutral output).
 
-## Demo executable
+## Demo executables
+
+The demo apps share `DemoKit`, a library target whose API is `package`
+(visible to the targets of this package, never outside it). It holds the
+shell: command-line parsing (`Options.swift`), the window with its fly camera
+(`WindowApp.swift`), headless stills, `--bench`, `--video`, `--stability`,
+`--set` options, the flythrough path, and the `NIGHTFALL_*` developer
+switches. It also holds the generic content helpers: `ContentRNG` and `Hash`
+(deterministic random numbers), `Noise`, `Shapes` and `Soft` (mesh
+geometry), `TextureGen`, `MeshBatch` (merging geometry per material),
+`Photometry`, `contentLog` / `timed`, `ContentRuntime` and
+`contentAnimationFrozen` (`--set freeze=1`).
+
+An app's `main.swift` is its scene registry and one call:
+
+```swift
+DemoApp(name: "StahlHouse", scenes: sceneRegistry, defaultScene: "stahl").run()
+```
+
+The name prefixes error messages and content log lines. `--scene name`
+picks a scene from the registry (or `NIGHTFALL_SCENE`).
 
 `StahlHouse` builds its content procedurally (no downloaded assets):
 the house (steel frame, glass walls, cantilevered deck, pool, interior
@@ -488,10 +606,33 @@ the long boulevards, downtown and Century City skylines, freeway light
 streams, the basin fading into haze).
 
 Content comes from a type that conforms to `SceneProvider`
-(`Sources/StahlHouse/SceneProvider.swift`): it builds the `Scene`, names the
-cameras, and animates the scene each frame. `StahlScene` is the real content
-(`--scene stahl`); `DemoScene.swift` and the other test scenes exercise single
-pass groups.
+(`Sources/DemoKit/SceneProvider.swift`): it builds the `Scene`, names the
+cameras, gives each camera's look, and animates the scene each frame. It may
+also supply `flythroughStops`, the viewpoints of the looping path that
+`--flythrough`, `--fly-at` and `--video` follow (default none: those flags
+then fail), and `benchmarkCameras` (default all cameras). `StahlScene` is
+the real content (`--scene stahl`); `DemoScene.swift` and the other test
+scenes exercise single pass groups.
+
+`Tranquility` is the second app: Tranquility Base as a visitor would find it
+today, built from `docs/reference/apollo-11-tranquility-base.md` (also
+procedural, no downloaded assets). `TranquilityScene` calls five generators,
+each in its own folder under `Sources/Tranquility/Content/`:
+
+| Generator | Folder | What it builds |
+|---|---|---|
+| `TerrainBuilder` | `Terrain/` | the height model `LunarTerrain` (mapped and seeded craters, the slope, curvature to the horizon), a quadtree mesh from 3 mm cells at the famous bootprint to a 26 km root, bootprints and tracks as geometry, rocks, the regolith material |
+| `LanderBuilder` | `Lander/` | the descent stage of Eagle: foil and black blankets, legs fitted to the ground under each pad, ladder, plaque, MESA |
+| `SurfaceItems` | `Items/` | the fallen flag, the TV camera and its cable, the EASEP (seismometer, retroreflector), what the crew threw out, foil scraps |
+| `VisitorsBuilder` | `Visitors/` | a companion in a modern suit, the photographer's shadow, work lights for the night |
+| `SkyBuilder` | `Sky/` | the airless environment, the sun, the Earth (`EarthTexture`) at its place and phase, stars |
+
+The frame is in `Site.swift`: X east, Z south, Y up, the origin under the
+descent stage. Everything that touches the ground asks `LunarTerrain.shared`
+for its height. The scene turns on the airless-world settings in
+`SceneProvider.configure(settings:)` (see "Airless worlds"). `TRANQ_TIME=night`
+replaces the sun with earthlight and switches the work lights on; the cameras
+are then re-exposed for it (`TranquilityCameras.all(for:)`).
 
 It runs two ways:
 

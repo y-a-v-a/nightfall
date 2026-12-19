@@ -38,7 +38,7 @@ Other tools:
 - `NIGHTFALL_BENCH_TRACE=1` with `--bench`: every frame's GPU time and render
   scale, to watch dynamic resolution.
 - `--set name=0` switches a feature off (list in
-  `Sources/StahlHouse/PostOptions.swift`). Turning one thing off and
+  `Sources/DemoKit/PostOptions.swift`). Turning one thing off and
   measuring the whole frame is how most of the costs below were found.
 - In the window: `--flythrough` (a looping path through the scene) prints
   timing every 2 s; `--drawable 2560x1440` renders and presents at that size
@@ -481,3 +481,49 @@ every output pixel costs about 0.7–1 ms, however little it does per pixel.
 - Water caustics now come from a ripple texture filled once per frame (40
   waves), not 8 waves per pixel. At high, scale 0.5, the Water pass costs
   about 0.14 ms more. The ripple texture itself is too cheap to measure.
+
+## Tranquility Base
+
+The second app (`Tranquility`, 16.5 M triangles, one sun, no fog, no water) on
+the same M2, `high` preset, 2560×1440, dynamic resolution on
+(`.build/release/Tranquility --bench --warmup 60 --frames 120 --bench-motion both`):
+
+| Camera | Still, ms | Moving, ms | Render scale (still / moving) |
+|---|---|---|---|
+| `hero` | 20.0 | 21.9 | 0.52 / 0.42 |
+| `lander.ladder` | 27.3 | 23.2 | 0.62 / 0.42 |
+| `easep` | 24.9 | 24.4 | 0.67 / 0.62 |
+| `ground.bootprint` | 20.2 | 9.3 | 0.67 / 0.67 |
+| `overview` | 26.4 | 25.1 | 0.67 / 0.49 |
+
+The average is 22.3 ms. The worst single frames while moving are 33 to 42 ms,
+before dynamic resolution has settled. Almost all of the time is the
+ray-traced bounce light: at full resolution `DiffuseGI` takes about 120 ms of
+a 132 ms frame on `hero`, and drawing the ground takes 3 ms.
+
+Flicker (`BIN=.build/release/Tranquility CAMERAS="hero lander.hero easep
+ground.bootprint overview" Scripts/stability.sh <dir>`, 8-bit levels, whole frame):
+
+| Camera | Still | Panning |
+|---|---|---|
+| `hero` | 0.026 | 0.184 |
+| `lander.hero` | 0.023 | 0.175 |
+| `easep` | 0.016 | 0.125 |
+| `ground.bootprint` | 0.035 | 0.215 |
+| `overview` | 0.017 | 0.108 |
+
+For comparison, `shulman` in the Stahl scene is 0.039 still and 0.376 panning.
+
+`--video walk.mov --preset high --fps 30 --set autoExposure=1` renders the
+63 s walk round the site (1890 frames at 1920×1080) in 39 s. That is the real-time preset: it upscales from 0.4 to
+0.67 of the frame, and fine parts of the lander smear while the camera moves.
+Without `--preset high` the film is rendered with the film preset at full
+resolution, in 381 s (0.20 s a frame).
+
+The engine changes made for the Moon (airless sky, the planet, regolith with
+its opposition peaks, `Shadows.rayHitBias`, the exposure-relative firefly
+clamp) leave the Stahl scenes as they were. The whole Stahl gallery, rendered
+again with `Scripts/render-gallery.sh`, differs from the pictures in
+`docs/gallery/` by 0.06 to 1.1 levels on average (mean absolute difference
+per channel); on the film stills at most 0.03 % of the pixels are more than
+16 levels off.

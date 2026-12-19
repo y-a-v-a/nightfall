@@ -34,8 +34,15 @@ struct AtmosphereParams {
     var camera = SIMD4<Float>.zero
     var misc = SIMD4<Float>.zero
     var citySide = SIMD4<Float>.zero
+    var horizon = SIMD4<Float>.zero
+    var sunDisc = SIMD4<Float>.zero
+    var planetDir = SIMD4<Float>.zero
+    var planetAxis = SIMD4<Float>.zero
+    var planetAlbedo = SIMD4<Float>.zero
+    var planetLimb = SIMD4<Float>.zero
+    var planetSun = SIMD4<Float>.zero
 
-    static let fieldCount = 27
+    static let fieldCount = 34
 }
 
 /// Builds `AtmosphereParams` for a frame. Pure CPU work, a few microseconds.
@@ -127,6 +134,15 @@ enum AtmosphereModel {
         p.sunDir = SIMD4(sunDir, sunAngularRadius)
         p.sunE = SIMD4(sunColor * max(env.sunIlluminance, 0), sunOn ? 1 : 0)
         p.sunGround = SIMD4(sunGround(env, p, altitudeKm: cameraAltitudeKm), 0)
+        // The disc itself: dimmed by the air along its direction, but not by how much of it has
+        // set (the sky pass cuts it at the horizon pixel by pixel).
+        p.sunDisc = SIMD4(sunThroughAir(env, p, altitudeKm: cameraAltitudeKm), 0)
+        // The geometric horizon of the planet seen from the camera, how much air there is
+        // (scales star twinkle) and whether the moon's disc is drawn.
+        let air = simd_clamp(max(atm.rayleighScale, atm.mieScale), 0, 1)
+        p.horizon = SIMD4(horizonCosine(planetRadius: atm.planetRadius, altitude: cameraAltitudeKm * 1000), air,
+                          env.moon.discVisible ? 1 : 0, 0)
+        planetParams(env, &p)
 
         // City emission.
         let bmin = env.cityEmissionBoundsMin, bmax = env.cityEmissionBoundsMax
@@ -134,7 +150,7 @@ enum AtmosphereModel {
         let texel = max(bmax.x - bmin.x, bmax.y - bmin.y) / Float(cityPyramidSize)
         let mips = Float(Int(log2(Float(cityPyramidSize))) + 1)
         p.city = SIMD4(env.cityEmissionHeight, max(texel, 0.01), mips, env.cityEmissionMap == nil ? 0 : 1)
-        p.cityGlow = SIMD4(SIMD3(repeating: max(env.cityGlowStrength, 0)), 0.1)
+        p.cityGlow = SIMD4(SIMD3(repeating: max(env.cityGlowStrength, 0)), simd_clamp(atm.groundAlbedo, 0, 1))
         p.skyGlowFallback = SIMD4(atm.skyGlow, atm.skyGlowFalloff)
 
         // Fog.
@@ -168,12 +184,74 @@ enum AtmosphereModel {
     static func sunGround(_ env: Environment, _ p: AtmosphereParams, altitudeKm: Float) -> SIMD3<Float> {
         guard env.sunIlluminance > 0 else { return .zero }
         let dir = simd_normalize(env.sunDirection)
-        let towardsHorizon = simd_normalize(SIMD3(dir.x, max(dir.y, 0) + 1e-6, dir.z))
-        let air = transmittanceRGB(p, altitudeKm: altitudeKm, direction: towardsHorizon)
+        // The disc sets behind the planet's geometric horizon (below the horizontal for a camera
+        // above the ground; on the Moon at 2 m, 0.0015 rad), not behind the horizontal plane.
+        let horizon = horizonCosine(planetRadius: env.atmosphere.planetRadius, altitude: altitudeKm * 1000)
         let s = sin(sunAngularRadius)
-        let x = simd_clamp((dir.y + s) / (2 * s), 0, 1)
+        let x = simd_clamp((dir.y - horizon + s) / (2 * s), 0, 1)
         let discAbove = x * x * (3 - 2 * x)
-        return sunColor * env.sunIlluminance * air * discAbove
+        return sunThroughAir(env, p, altitudeKm: altitudeKm) * discAbove
+    }
+
+    /// The sun's illuminance (rgb lux) after the air between it and the camera, ignoring the
+    /// horizon. The air is measured no lower than the horizontal, so it is continuous as the sun
+    /// sets. With no air it is exactly the top-of-atmosphere value.
+    static func sunThroughAir(_ env: Environment, _ p: AtmosphereParams, altitudeKm: Float) -> SIMD3<Float> {
+        guard env.sunIlluminance > 0 else { return .zero }
+        let dir = simd_normalize(env.sunDirection)
+        let towardsHorizon = simd_normalize(SIMD3(dir.x, max(dir.y, 0) + 1e-6, dir.z))
+        let air = env.atmosphere.isVacuum ? SIMD3<Float>(repeating: 1)
+                                          : transmittanceRGB(p, altitudeKm: altitudeKm, direction: towardsHorizon)
+        return sunColor * env.sunIlluminance * air
+    }
+
+    /// The planet (Environment.planet) for the sky pass: direction and size, pole and rotation,
+    /// albedo, limb glow and the sunlight that falls on it (top of atmosphere, no air).
+    static func planetParams(_ env: Environment, _ p: inout AtmosphereParams) {
+        guard let pl = env.planet, pl.angularRadius > 0 else {
+            p.planetSun = .zero
+            return
+        }
+        let dir = simd_normalize(pl.direction)
+        p.planetDir = SIMD4(dir, min(pl.angularRadius, 1.5))
+        var pole = pl.poleAxis
+        if simd_length_squared(pole) < 1e-12 { pole = SIMD3(0, 1, 0) }
+        p.planetAxis = SIMD4(simd_normalize(pole), pl.rotation)
+        let scale = max(pl.albedoScale, 0)
+        p.planetAlbedo = SIMD4(simd_max(pl.color, .zero) * scale, Float(pl.albedoTexture?.index ?? -1))
+        p.planetLimb = SIMD4(simd_max(pl.limbGlow, .zero), scale)
+        p.planetSun = SIMD4(sunColor * max(env.sunIlluminance, 0), 1)
+    }
+
+    /// Mean radiance (rgb nits) of the planet's disc: a Lambert sphere of albedo `color ×
+    /// albedoScale` lit by the sun (top of atmosphere). Over the disc a fully lit Lambert sphere
+    /// averages 2/3 of the radiance of a disc facing the sun; the phase law of a Lambert sphere,
+    /// Φ(α) = (sin α + (π − α) cos α) / π, scales it at phase angle α (Russell 1916).
+    static func planetMeanRadiance(_ env: Environment) -> SIMD3<Float> {
+        guard let pl = env.planet, pl.angularRadius > 0, env.sunIlluminance > 0 else { return .zero }
+        let toViewer = -simd_normalize(pl.direction)
+        let alpha = acos(simd_clamp(simd_dot(simd_normalize(env.sunDirection), toViewer), -1, 1))
+        let phase = (sin(alpha) + (Float.pi - alpha) * cos(alpha)) / Float.pi
+        let albedo = simd_max(pl.color, .zero) * max(pl.albedoScale, 0)
+        return sunColor * env.sunIlluminance * albedo / Float.pi * (2.0 / 3.0) * max(phase, 0)
+    }
+
+    /// Whether ray-traced reflections and GI that miss should see the planet's disc: yes, unless
+    /// its light already lights the scene as the directional light (the moon pointed at it with
+    /// its own disc hidden: earthlight), which would count it twice.
+    static func raysSeePlanet(_ env: Environment, light: Environment.DirectionalLight) -> Bool {
+        guard let pl = env.planet, pl.angularRadius > 0 else { return false }
+        guard light.source == .moon, !env.moon.discVisible else { return true }
+        let c = simd_dot(simd_normalize(env.moon.direction), simd_normalize(pl.direction))
+        return acos(simd_clamp(c, -1, 1)) > pl.angularRadius + env.moon.angularRadius
+    }
+
+    /// Cosine of the zenith angle of the geometric horizon of a sphere of `planetRadius` (m) seen
+    /// from `altitude` (m) above it: -sqrt(h (2R + h)) / (R + h), worked out in double precision
+    /// (in float, R / (R + h) rounds to 1 for a camera a few metres up). 0 at the ground.
+    static func horizonCosine(planetRadius: Float, altitude: Float) -> Float {
+        let r = Double(max(planetRadius, 1)), h = Double(max(altitude, 0))
+        return Float(-(h * (2 * r + h)).squareRoot() / (r + h))
     }
 
     /// The one directional light that lights surfaces and casts the cascaded

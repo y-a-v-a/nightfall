@@ -70,4 +70,19 @@ inline float3 nf_sample_sky_moon(texture2d<float> skyViewLUT, constant NFSceneUn
     return sky;
 }
 
+// The planet in the sky (Environment.planet) as a ray that misses sees it: a disc of its mean
+// radiance (nits) in its direction, 0 elsewhere or when its light is already the directional
+// light (su.planetRadiance.w = 0). SkyPass draws the detailed, lit sphere; rays only need the
+// right amount of light from the right place. The sun is not added here: the directional light
+// (AreaLights.h nf_eval_moon) already gives every surface its sun glint, sized by the disc.
+//   su: *scene.uniforms (NFSceneUniforms).
+inline float3 nf_sky_planet_disc(constant NFSceneUniforms& su, float3 dir) {
+    if (su.planetRadiance.w <= 0.0f) return float3(0.0f);
+    float3 C = su.planetDirection.xyz;
+    float c = dot(dir, C);
+    if (c <= 0.0f) return float3(0.0f);
+    float s = length(cross(dir, C));            // sine of the angle to the centre (accurate when small)
+    return s < sin(su.planetDirection.w) ? su.planetRadiance.rgb : float3(0.0f);
+}
+
 #endif // NF_SKY_H

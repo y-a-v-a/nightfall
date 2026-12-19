@@ -105,6 +105,7 @@ enum NFShadingModel {
     NFShadingModelWater        = 3,
     NFShadingModelFoliage      = 4,
     NFShadingModelUnlitEmissive = 5,
+    NFShadingModelRegolith     = 6,   // airless soil: lunar-Lambert, backscatter, opposition surge (BRDF.h), no specular
 };
 
 enum NFAlphaMode {
@@ -340,6 +341,12 @@ typedef struct NFSceneUniforms {
     uint32_t waterSurfaceCount;
     uint32_t textureCount;
     uint32_t flags;                 // NF_SCENE_FLAG_*
+    // The planet in the sky (Environment.planet), as reflection and GI rays that miss see it:
+    // a disc of its mean radiance.
+    simd_float4 planetDirection;    // xyz unit vector towards its centre, w = angular radius (rad)
+    simd_float4 planetRadiance;     // rgb mean radiance of the disc (nits), w = 1 when rays see it (0: none,
+                                    // or its light is already the directional light)
+    simd_float4 sceneExtent;        // x = highest point of any geometry (world y, m), y = 1 when x is valid, zw = 0
 } NFSceneUniforms;
 
 // Per-draw data for rasterised scene geometry, set with setVertexBytes /
@@ -361,9 +368,15 @@ typedef struct NFShadowData {
     simd_float4 params;          // x light angular radius (rad, PCSS), y depth bias, z normal bias (m), w = 1 enabled / 0 disabled
     uint32_t cascadeCount;
     uint32_t localShadowCount;
-    uint32_t _pad0;
-    uint32_t _pad1;
+    float rayHitBias;            // m towards the light, for cascade lookups at ray hits (RenderSettings.Shadows.rayHitBias)
+    uint32_t flags;              // NFShadowFlags
 } NFShadowData;
+
+// NFShadowData.flags
+enum NFShadowFlags {
+    NFShadowFlagNarrowFilterWithoutBlockers = 1u << 0,   // RenderSettings.Shadows.narrowFilterWithoutBlockers
+    NFShadowFlagFittedHeight                = 1u << 1,   // cascades may be taller than wide in uv (fitCascadeHeight)
+};
 
 // One entry of the local-light shadow atlas, buffer `localShadows`,
 // indexed by NFAreaLight.shadowIndex.

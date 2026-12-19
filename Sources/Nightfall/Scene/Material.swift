@@ -21,6 +21,14 @@ public enum ShadingModel: UInt32, Sendable {
     case foliage = 4
     /// Emission only, no lighting.
     case unlitEmissive = 5
+    /// Airless, dusty soil (the Moon's regolith): bright towards the light source (the
+    /// opposition surge), a full moon that looks flat (lunar-Lambert), no specular highlight.
+    /// `baseColor` is the directional-hemispherical albedo (the same number as a Lambert
+    /// surface's; lunar maria 0.07-0.12, highlands 0.15-0.25). `metallic` and `specular` are
+    /// ignored; `roughness` is not used by the BRDF (the photometric function is measured, not
+    /// derived from a slope distribution) but still sets how blurry ray-traced reflections would
+    /// be, and those are skipped for regolith. BRDF.h has the formula and its sources.
+    case regolith = 6
 }
 
 public enum AlphaMode: UInt32, Sendable {

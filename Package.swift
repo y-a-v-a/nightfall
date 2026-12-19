@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .library(name: "Nightfall", targets: ["Nightfall"]),
         .executable(name: "StahlHouse", targets: ["StahlHouse"]),
+        .executable(name: "Tranquility", targets: ["Tranquility"]),
     ],
     targets: [
         // Shaders are shipped as text and compiled at runtime by ShaderLibrary.
@@ -17,9 +18,23 @@ let package = Package(
             resources: [.copy("Shaders")],
             swiftSettings: swift5
         ),
+        // The demo apps' shared shell (window, headless stills, benchmark, video,
+        // stability) and content helpers. Its API is `package`, not public: it is
+        // for the executables in this package only.
+        .target(
+            name: "DemoKit",
+            dependencies: ["Nightfall"],
+            swiftSettings: swift5
+        ),
         .executableTarget(
             name: "StahlHouse",
-            dependencies: ["Nightfall"],
+            dependencies: ["DemoKit", "Nightfall"],
+            swiftSettings: swift5
+        ),
+        // The second demo: the Apollo 11 landing site on the Moon.
+        .executableTarget(
+            name: "Tranquility",
+            dependencies: ["DemoKit", "Nightfall"],
             swiftSettings: swift5
         ),
         .testTarget(
@@ -27,10 +42,21 @@ let package = Package(
             dependencies: ["Nightfall"],
             swiftSettings: swift5
         ),
+        // Tests for the shell (flythrough path, flicker measurement).
+        .testTarget(
+            name: "DemoKitTests",
+            dependencies: ["DemoKit", "Nightfall"],
+            swiftSettings: swift5
+        ),
         // Tests for the demo's content generators (terrain, house, city).
         .testTarget(
             name: "StahlHouseTests",
-            dependencies: ["StahlHouse", "Nightfall"],
+            dependencies: ["StahlHouse", "DemoKit", "Nightfall"],
+            swiftSettings: swift5
+        ),
+        .testTarget(
+            name: "TranquilityTests",
+            dependencies: ["Tranquility", "DemoKit", "Nightfall"],
             swiftSettings: swift5
         ),
     ]

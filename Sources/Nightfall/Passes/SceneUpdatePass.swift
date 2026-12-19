@@ -35,7 +35,7 @@ public final class SceneUpdatePass: RenderPass {
         let gpu = frame.scene
         try gpu.update(scene: frame.sceneModel, slot: frame.frameSlot, time: frame.uniforms.time,
                        fogRange: frame.settings.volumetrics.froxelRange, cameraPosition: frame.uniforms.cameraPosition.xyz,
-                       commandBuffer: frame.commandBuffer)
+                       exactSkyAboveScene: frame.settings.gi.exactSkyAboveScene, commandBuffer: frame.commandBuffer)
         let frustum = cull ? Frustum(viewProjection: frame.uniforms.viewProjNoJitter) : .everything
         let result = gpu.cull(scene: frame.sceneModel, frustum: frustum, viewMatrix: frame.uniforms.view,
                               projectionScaleY: frame.uniforms.proj.columns.1.y)
