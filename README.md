@@ -171,12 +171,20 @@ Window mode:
 .build/release/StahlHouse
 ```
 
+Both demos start on foot: the camera stands at eye height, follows the
+ground, falls under the scene's gravity (the Moon's in Tranquility) and stops
+at walls, glass, rocks and the edge of the pool. G switches to the free fly
+camera and back.
+
 | Key | Action |
 |---|---|
 | W A S D | move |
-| Q / E | down / up |
-| Shift | move faster |
+| Shift | run (fly camera: move faster) |
+| Space | jump |
+| G | on foot / fly camera |
+| Q / E | down / up (fly camera) |
 | drag with the mouse | look around |
+| Tab | hold the pointer for mouse look (Tab or Esc lets go) |
 | V / Shift+V | next / previous debug view |
 | P | save a PNG screenshot in the current folder |
 | T | print GPU timings |
@@ -184,7 +192,7 @@ Window mode:
 | F | flythrough on / off |
 | 1 – 4 | quality preset low / medium / high / ultra |
 | R | reset the camera |
-| Esc | quit |
+| Esc | quit (first lets go of a held pointer) |
 
 The window title shows the debug view, frame rate, GPU and CPU time per
 frame, and the render scale (dynamic resolution changes it to keep the GPU
@@ -196,6 +204,12 @@ under 28 ms per frame). Window flags:
   timing without the path. `--flythrough`, `--fly-at` and `--video` fail on a
   scene that has no path (the test scenes)
 - `--quit-after seconds`: quit by itself, printing a summary
+- `--fly`: start with the fly camera at the named camera, not on foot.
+  `--camera name` starts on foot only if that camera is where a person could
+  stand
+- `--stand x,z[,yawDegrees[,pitchDegrees]]` (window and `--headless`): stand
+  at this point of the plan (world X and Z in metres), eye at standing height.
+  Yaw 0 looks north, 90 west
 - `--drawable WxH`: render and show at this size whatever the window size,
   for example `--drawable 2560x1440`
 - `--preset`, `--camera`, `--set name=value` as below

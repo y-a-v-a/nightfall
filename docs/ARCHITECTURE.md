@@ -581,8 +581,8 @@ Every pass must behave when its feature is disabled (write neutral output).
 
 The demo apps share `DemoKit`, a library target whose API is `package`
 (visible to the targets of this package, never outside it). It holds the
-shell: command-line parsing (`Options.swift`), the window with its fly camera
-(`WindowApp.swift`), headless stills, `--bench`, `--video`, `--stability`,
+shell: command-line parsing (`Options.swift`), the window with its walking
+and fly cameras (`WindowApp.swift`, `Walk.swift`), headless stills, `--bench`, `--video`, `--stability`,
 `--set` options, the flythrough path, and the `NIGHTFALL_*` developer
 switches. It also holds the generic content helpers: `ContentRNG` and `Hash`
 (deterministic random numbers), `Noise`, `Shapes` and `Soft` (mesh
@@ -610,7 +610,18 @@ Content comes from a type that conforms to `SceneProvider`
 cameras, gives each camera's look, and animates the scene each frame. It may
 also supply `flythroughStops`, the viewpoints of the looping path that
 `--flythrough`, `--fly-at` and `--video` follow (default none: those flags
-then fail), and `benchmarkCameras` (default all cameras). `StahlScene` is
+then fail), `benchmarkCameras` (default all cameras), and `makeWalkWorld`,
+the map for walking in the scene (default none: fly camera only).
+
+A `WalkWorld` (`Sources/DemoKit/Walk.swift`) is a plan of the scene, kept
+apart from the render geometry: a function from a plan point to the height
+of the ground there (nil where nobody can stand), a list of obstacles
+(circles and turned boxes in plan, each with a bottom and a top), and the
+body's numbers (eye height, radius, speeds, gravity). `Walker` advances one
+person in it each frame: short sub-steps, pushed out of obstacles, stopped
+at edges and at ledges above step height, falling where the ground drops.
+The window uses it when the camera is on foot; `--stand` uses it to place a
+headless camera at eye height. `StahlScene` is
 the real content (`--scene stahl`); `DemoScene.swift` and the other test
 scenes exercise single pass groups.
 
@@ -636,7 +647,7 @@ are then re-exposed for it (`TranquilityCameras.all(for:)`).
 
 It runs two ways:
 
-- `StahlHouse` — an AppKit window with an `MTKView`, fly camera, a key to
+- `StahlHouse` — an AppKit window with an `MTKView`, on foot or fly camera, a key to
   cycle debug views, `P` to save a screenshot.
 - `StahlHouse --headless --out shot.png --width 2560 --height 1440 --frames 64 [--view name] [--camera name]`
   — renders off-screen, letting temporal accumulation converge, and writes a

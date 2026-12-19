@@ -1,9 +1,10 @@
 import Foundation
 import Nightfall
+import simd
 
 // The command line every demo app shares (DemoApp.run). `App` is the app's name:
 //
-//   App                                window with fly camera
+//   App                                window, on foot where the scene has a walk map (else fly camera)
 //   App --headless --out shot.png --width 2560 --height 1440 --frames 64 [--view name] [--camera name]
 //
 // Extra flags (both modes unless noted):
@@ -27,6 +28,10 @@ import Nightfall
 //   --flythrough                      window: fly the scene's looping path (SceneProvider.flythroughStops)
 //                                     and print frame timing every 2 s
 //   --log-timing                      window: print frame timing every 2 s
+//   --fly                             window: start with the free fly camera, not on foot
+//   --stand x,z[,yawDeg[,pitchDeg]]   put the camera at eye height on the ground at this plan point
+//                                     (world X and Z in metres; scenes with a walk map, Walk.swift).
+//                                     Yaw 0 looks north (-Z), 90 west; the optics stay --camera's
 //   --quit-after seconds              window: quit after this long
 //   --fly-at seconds                  headless: follow the flythrough path, the last frame at this
 //                                     time (frames are 1/35 s apart, as in the window)
@@ -64,6 +69,9 @@ struct Options {
     var benchImages: String?
     // Window mode (WindowApp.swift).
     var flythrough = false
+    var fly = false
+    /// Plan point (x, z) and view (yaw, pitch in degrees) for --stand.
+    var stand: (point: SIMD2<Float>, yaw: Float?, pitch: Float?)?
     var logTiming = false
     var quitAfter: Double?
     var drawableSize: SIMD2<Int>?
@@ -139,6 +147,11 @@ func parseOptions(_ args: [String]) -> Options {
         case "--bench-images": o.benchImages = value(a)
         case "--flythrough": o.flythrough = true; o.logTiming = true
         case "--log-timing": o.logTiming = true
+        case "--fly": o.fly = true
+        case "--stand":
+            let v = value(a).split(separator: ",").map { Float($0) }
+            guard (2...4).contains(v.count), !v.contains(nil) else { fail("--stand expects x,z[,yawDeg[,pitchDeg]]") }
+            o.stand = (SIMD2(v[0]!, v[1]!), v.count > 2 ? v[2] : nil, v.count > 3 ? v[3] : nil)
         case "--fly-at":
             guard let t = Double(value(a)), t >= 0 else { fail("--fly-at expects seconds") }
             o.flyAt = t
