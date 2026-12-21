@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nightfall: a Metal renderer for macOS, written in Swift</title>
-<meta name="description" content="Nightfall is a real-time renderer for macOS written in Swift and Metal: area lights, ray-traced bounce light and reflections, fog, water. Two scenes so far: the Stahl House above Los Angeles at night, and the Apollo 11 landing site.">
+<meta name="description" content="Nightfall is a real-time renderer for macOS written in Swift and Metal: area lights, ray-traced bounce light and reflections, fog, water. Three scenes so far: the Stahl House above Los Angeles at night, the Apollo 11 landing site, and the Guggenheim lit by fluorescent tubes.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Nightfall: a Metal renderer for macOS, written in Swift">
-<meta property="og:description" content="Area lights, ray-traced bounce light and reflections, fog, water. Two scenes so far: the Stahl House above Los Angeles at night, and the Apollo 11 landing site.">
+<meta property="og:description" content="Area lights, ray-traced bounce light and reflections, fog, water. Three scenes so far: the Stahl House above Los Angeles at night, the Apollo 11 landing site, and the Guggenheim lit by fluorescent tubes.">
 <meta property="og:url" content="https://y-a-v-a.github.io/nightfall/">
 <meta property="og:image" content="https://y-a-v-a.github.io/nightfall/img/og.jpg">
 <meta property="og:image:width" content="1200">
@@ -178,6 +178,7 @@ dialog .close { top: 6px; right: 4px; font-size: 26px; }
     <a href="#renderer">Renderer</a>
     <a href="#stahl">Stahl House</a>
     <a href="#tranquility">Tranquility Base</a>
+    <a href="#guggenheim">Guggenheim</a>
     <a href="#results">Results</a>
     <a href="https://github.com/y-a-v-a/nightfall">GitHub</a>
   </div></nav>
@@ -201,8 +202,8 @@ dialog .close { top: 6px; right: 4px; font-size: 26px; }
       <a href="https://ben3d.ca/blog/gta-6-graphics-rendering-what-we-know-so-far">GTA 6 graphics rendering: what we know so far</a>.
       Nightfall follows the stages in that article, on a Mac, as a library you can put in your own app.</p>
       <p class="muted">There are no third-party dependencies and no downloaded assets. The houses, the city, the lander, the
-      spacesuits and every texture are made in code, from published dimensions and photographs. Two demo apps use
-      the library so far, and both are below.</p>
+      spacesuits and every texture are made in code, from published dimensions and photographs. Three demo apps use
+      the library so far, and all three are below.</p>
     </div>
   </div>
   <div class="facts">
@@ -303,6 +304,27 @@ dialog .close { top: 6px; right: 4px; font-size: 26px; }
   </div>
 </section>
 
+<div class="band" id="guggenheim">
+  <img src="img/guggenheim/rotunda.webp" loading="lazy" alt="The rotunda of the Guggenheim at night: a column of pink fluorescent tubes rising to the dome, coloured bays up the ramp">
+</div>
+<section class="wrap" style="padding-top:56px">
+  <div class="split">
+    <div>
+      <div class="eyebrow">Scene three</div>
+      <h2>The Guggenheim, lit by fluorescent tubes</h2>
+    </div>
+    <div>
+      <p class="lede">Frank Lloyd Wright's rotunda in New York after closing time, with an exhibition in the manner of Dan Flavin as
+      its only light: four coloured tubes in each of the 72 bays of the ramp, a pink column from the floor to the dome,
+      and three works on the ground floor.</p>
+      <p class="muted">Every work is a tube light with its own shadows, 81 in all. The colours meet and mix on the white walls
+      through the ray-traced bounce light. You can walk in at the door and up all six turns of the ramp. The building is a simplified
+      model and the hang is made up.</p>
+    </div>
+  </div>
+  <div class="grid" data-gallery="gugg"></div>
+</section>
+
 <section class="wrap" id="results">
   <div class="split">
     <div>
@@ -351,7 +373,8 @@ cd nightfall
 swift build -c release
 
 .build/release/StahlHouse      <span class="c"># W A S D and the mouse; F flies the tour</span>
-.build/release/Tranquility     <span class="c"># TRANQ_TIME=night for the lunar night</span></pre>
+.build/release/Tranquility     <span class="c"># TRANQ_TIME=night for the lunar night</span>
+.build/release/Guggenheim      <span class="c"># walk in at the door and up the ramp</span></pre>
       <p class="muted">The <a href="https://github.com/y-a-v-a/nightfall#quick-start">README</a> has a twenty-line example of using the library in your own code.</p>
     </div>
   </div>
@@ -380,7 +403,7 @@ swift build -c release
 
 <script>
 // [folder, file, caption]
-const S = 'stahl', T = 'tranquility';
+const S = 'stahl', T = 'tranquility', G = 'guggenheim';
 const galleries = {
   frame: [
     [S, 'interior', 'The living room from beside the fireplace'],
@@ -420,6 +443,16 @@ const galleries = {
     [T, 'earthrise', 'The Earth over the descent stage'],
     [T, 'ground.lroc', 'Straight down from orbit height, as the LRO camera sees it'],
     [T, 'tools.close', 'Tools left in the soil, in the shadow of a strut'],
+  ],
+  gugg: [
+    [G, 'across', 'Across the void from the fourth turn: one colour to a bay'],
+    [G, 'ramp', 'Walking up the third turn'],
+    [G, 'spiral', 'The bands of the ramp, washed pink by the column'],
+    [G, 'top', 'From the top of the ramp down to the floor'],
+    [G, 'up', 'Lying beside the column, looking up into the dome'],
+    [G, 'bay', 'One bay: four eight-foot tubes on the back wall'],
+    [G, 'monument', 'Seven white tubes, after the "monument" for V. Tatlin'],
+    [G, 'barrier', 'A green barrier across the rotunda floor'],
   ],
   night: [
     [T, 'night-overview', 'The site at night from above'],

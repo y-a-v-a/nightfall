@@ -95,6 +95,12 @@ package struct WalkWorld {
 
     /// Height of the standing surface under a plan point, or nil where nobody can stand.
     package var ground: (SIMD2<Float>) -> Float?
+    /// For scenes with floors above one another (a ramp winding over itself):
+    /// the highest standing surface under a plan point that is not above
+    /// height `y`, or nil when there is none. When set, a walker asks this
+    /// with the height of their feet plus a step, so they stay on their own
+    /// floor; `ground` is then the lowest floor (the plan text, `--stand`).
+    package var storeys: ((SIMD2<Float>, Float) -> Float?)?
     package private(set) var obstacles: [Obstacle]
     package var body: Body
     /// Where a walk starts when the camera is not above walkable ground: plan
@@ -119,6 +125,12 @@ package struct WalkWorld {
                 for x in a.x...b.x { grid[SIMD2(x, z), default: []].append(Int32(i)) }
             }
         }
+    }
+
+    /// The standing surface under `p` for someone whose feet could be as high as `y`.
+    package func ground(_ p: SIMD2<Float>, below y: Float) -> Float? {
+        if let storeys { return storeys(p, y) }
+        return ground(p)
     }
 
     private func key(_ p: SIMD2<Float>) -> SIMD2<Int32> {
@@ -249,9 +261,10 @@ package struct Walker {
     /// walker beside it, up to a metre away. Otherwise nil.
     package init?(underEye eye: SIMD3<Float>, in world: WalkWorld, reach: Float = 4) {
         let under = SIMD2(eye.x, eye.z)
-        guard let below = world.ground(under), eye.y > below + 0.4, eye.y < below + reach else { return nil }
+        guard let below = world.ground(under, below: eye.y - 0.4), eye.y > below + 0.4, eye.y < below + reach else { return nil }
         let p = world.pushOut(under, feetY: below)
-        guard simd_distance(p, under) < 1, let g = world.ground(p), abs(g - below) < world.body.stepHeight,
+        guard simd_distance(p, under) < 1, let g = world.ground(p, below: below + world.body.stepHeight),
+              abs(g - below) < world.body.stepHeight,
               !world.isBlocked(p, feetY: g) else { return nil }
         feet = SIMD3(p.x, g, p.y)
         // Start from where the eye is and settle to standing height.
@@ -294,7 +307,7 @@ package struct Walker {
     /// True if the walker can be at plan point `p` coming from the current
     /// position: free of obstacles, with ground that is not a ledge above step height.
     private func canStand(at p: SIMD2<Float>, in world: WalkWorld) -> Bool {
-        guard let g = world.ground(p) else { return false }
+        guard let g = world.ground(p, below: feet.y + world.body.stepHeight) else { return false }
         return g <= feet.y + world.body.stepHeight
     }
 
@@ -320,7 +333,7 @@ package struct Walker {
 
     private mutating func moveVertically(in world: WalkWorld, dt: Float) {
         // The ground cannot vanish under a walker (canStand kept them on it), but stay put if a map says so.
-        guard let g = world.ground(plan) else { return }
+        guard let g = world.ground(plan, below: feet.y + world.body.stepHeight) else { return }
         if onGround {
             let drop = feet.y - g
             if drop > world.body.stepHeight {

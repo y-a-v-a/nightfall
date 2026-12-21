@@ -233,4 +233,36 @@ final class WalkTests: XCTestCase {
         XCTAssertEqual(String(lines[2]), "..##..", "cells whose centre is within a body radius of the box")
         XCTAssertEqual(String(lines[5]), "..... ", "the missing corner")
     }
+
+    func testStoreysKeepAWalkerOnTheirOwnFloor() throws {
+        // A gallery 3 m up over the east half of the room, reached by a ramp from x = -6 to x = 0.
+        var world = room()
+        func upper(_ p: SIMD2<Float>) -> Float? {
+            guard abs(p.y) < 20, p.x > -6, p.x < 20 else { return nil }
+            return p.x < 0 ? 3 * (p.x + 6) / 6 : 3
+        }
+        let lower = world.ground
+        world.storeys = { p, y in
+            let floors = [lower(p), upper(p)].compactMap { $0 }.sorted()
+            return floors.last { $0 <= y }
+        }
+        // On the ground, walking east: under the gallery, never onto it.
+        var low = try XCTUnwrap(Walker(at: SIMD2(2, 5), in: world))
+        walk(&low, in: world, wish: SIMD2(1, 0), seconds: 4)
+        XCTAssertEqual(low.feet.y, 0)
+        XCTAssertGreaterThan(low.feet.x, 7)
+        // Up the ramp from its foot: onto the gallery and along it.
+        var up = try XCTUnwrap(Walker(at: SIMD2(-7, 0), in: world))
+        walk(&up, in: world, wish: SIMD2(1, 0), seconds: 8)
+        XCTAssertEqual(up.feet.y, 3, accuracy: 1e-3)
+        XCTAssertGreaterThan(up.feet.x, 4)
+        // A camera 1.6 m over the gallery stands on the gallery, one 1.6 m over the ground on the ground.
+        XCTAssertEqual(try XCTUnwrap(Walker(underEye: SIMD3(5, 4.6, 0), in: world)).feet.y, 3)
+        XCTAssertEqual(try XCTUnwrap(Walker(underEye: SIMD3(5, 1.6, 0), in: world)).feet.y, 0)
+        // Off the north end of the gallery (z > 20 has no upper floor here, nor ground): stopped at the edge.
+        var edge = Walker(feet: SIMD3(5, 3, 19))
+        walk(&edge, in: world, wish: SIMD2(0, 1), seconds: 3)
+        XCTAssertEqual(edge.feet.y, 3)
+        XCTAssertLessThan(edge.feet.z, 20)
+    }
 }

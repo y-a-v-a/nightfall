@@ -47,7 +47,7 @@ public final class ShadowPass: RenderPass {
     public var isEnabled = true
 
     /// Capacity of `localShadows` (faces, not lights).
-    public static let maxLocalShadows = 256
+    public static let maxLocalShadows = 1024
 
     public static let cascadeTintKey: TextureKey = "shadow.cascadeTint"
     public static let cascadeTintDepthKey: TextureKey = "shadow.cascadeTintDepth"

@@ -25,10 +25,12 @@ Sources/Nightfall/            the library (no demo content, no AppKit windows)
 Sources/DemoKit/              shared shell of the demo apps + content helpers (package access only)
 Sources/StahlHouse/           demo executable: the Stahl House content, test scenes
 Sources/Tranquility/          demo executable: Tranquility Base, the Apollo 11 landing site
+Sources/Guggenheim/           demo executable: the Guggenheim rotunda, lit by fluorescent tubes
 Tests/NightfallTests/         math, packing, culling, cluster assignment, shader compile
 Tests/DemoKitTests/           shell: flythrough path, flicker measurement
 Tests/StahlHouseTests/        terrain, house, city, whole-scene and smoke renders
 Tests/TranquilityTests/       ground, descent stage, surface items, visitors, Earth, whole-scene renders
+Tests/GuggenheimTests/        ramp geometry, the hang, the walk map
 ```
 
 Build with `swift build -c release`. SwiftPM does not compile `.metal`, so
@@ -621,7 +623,11 @@ body's numbers (eye height, radius, speeds, gravity). `Walker` advances one
 person in it each frame: short sub-steps, pushed out of obstacles, stopped
 at edges and at ledges above step height, falling where the ground drops.
 The window uses it when the camera is on foot; `--stand` uses it to place a
-headless camera at eye height. `StahlScene` is
+headless camera at eye height. Where floors lie above one another (the
+Guggenheim's ramp), the world also sets `storeys`: the highest surface under
+a plan point that is not above a given height. The walker asks it with the
+height of their feet plus a step, so they stay on their own floor; `ground`
+is then the lowest floor. `StahlScene` is
 the real content (`--scene stahl`); `DemoScene.swift` and the other test
 scenes exercise single pass groups.
 
@@ -644,6 +650,20 @@ for its height. The scene turns on the airless-world settings in
 `SceneProvider.configure(settings:)` (see "Airless worlds"). `TRANQ_TIME=night`
 replaces the sun with earthlight and switches the work lights on; the cameras
 are then re-exposed for it (`TranquilityCameras.all(for:)`).
+
+`Guggenheim` is the third app: the museum's rotunda at night
+(`Sources/Guggenheim/Content/`). `Rotunda` holds the measurements and the
+frame (origin at the middle of the floor, angles counter-clockwise from +X
+seen from above, the ramp climbing with the angle). `RotundaBuilder` sweeps
+the ramp, parapet and outer wall round it (`Sweep.strip`) and adds the web
+walls, the lift core, the ground floor and the dome. `Exhibition` says what
+hangs where and `FlavinBuilder` makes it: fixtures (pan, lamp holders, an
+emissive T12 tube) for the eye and tube lights for the light, one or two per
+work, each with a cached cube shadow map. Fixtures and tubes cast no
+shadows, because each light sits inside its own tubes. The scene has no sun,
+moon, sky light or haze (`Environment.airless`): the tubes and their bounces
+are all the light there is. 81 tube lights need 486 shadow faces, so
+`ShadowPass.maxLocalShadows` is 1024.
 
 It runs two ways:
 
