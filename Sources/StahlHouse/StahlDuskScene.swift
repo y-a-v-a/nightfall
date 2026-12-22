@@ -54,4 +54,7 @@ struct StahlDuskScene: SceneProvider {
     func update(scene: Scene, time: Double) {
         night.update(scene: scene, time: time)
     }
+
+    /// The same house to walk in.
+    func makeWalkWorld() -> WalkWorld? { night.makeWalkWorld() }
 }

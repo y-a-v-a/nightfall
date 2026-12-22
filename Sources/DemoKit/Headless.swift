@@ -14,7 +14,7 @@ extension Shell {
             var settings = renderSettings(camera: o.camera, preset: o.preset ?? .film, context: context)
             // A still is rendered at one known scale (`--set dynres=1` to override).
             settings.dynamicResolution.enabled = false
-            var cam = camera(named: o.camera)
+            var cam = standing(camera(named: o.camera), in: o.stand == nil ? nil : provider.makeWalkWorld())
             applyPostOptions(o.post, settings: &settings, camera: &cam)
             let renderer = try Renderer(context: context, settings: settings, diagnostics: DevSwitches.diagnostics)
             renderer.debugView = o.view

@@ -10,6 +10,7 @@ let package = Package(
         .library(name: "Nightfall", targets: ["Nightfall"]),
         .executable(name: "StahlHouse", targets: ["StahlHouse"]),
         .executable(name: "Tranquility", targets: ["Tranquility"]),
+        .executable(name: "Guggenheim", targets: ["Guggenheim"]),
     ],
     targets: [
         // Shaders are shipped as text and compiled at runtime by ShaderLibrary.
@@ -37,6 +38,12 @@ let package = Package(
             dependencies: ["DemoKit", "Nightfall"],
             swiftSettings: swift5
         ),
+        // The third demo: the Guggenheim rotunda at night, lit by fluorescent tubes.
+        .executableTarget(
+            name: "Guggenheim",
+            dependencies: ["DemoKit", "Nightfall"],
+            swiftSettings: swift5
+        ),
         .testTarget(
             name: "NightfallTests",
             dependencies: ["Nightfall"],
@@ -57,6 +64,11 @@ let package = Package(
         .testTarget(
             name: "TranquilityTests",
             dependencies: ["Tranquility", "DemoKit", "Nightfall"],
+            swiftSettings: swift5
+        ),
+        .testTarget(
+            name: "GuggenheimTests",
+            dependencies: ["Guggenheim", "DemoKit", "Nightfall"],
             swiftSettings: swift5
         ),
     ]

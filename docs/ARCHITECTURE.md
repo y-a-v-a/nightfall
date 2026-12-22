@@ -25,10 +25,12 @@ Sources/Nightfall/            the library (no demo content, no AppKit windows)
 Sources/DemoKit/              shared shell of the demo apps + content helpers (package access only)
 Sources/StahlHouse/           demo executable: the Stahl House content, test scenes
 Sources/Tranquility/          demo executable: Tranquility Base, the Apollo 11 landing site
+Sources/Guggenheim/           demo executable: the Guggenheim rotunda, lit by fluorescent tubes
 Tests/NightfallTests/         math, packing, culling, cluster assignment, shader compile
 Tests/DemoKitTests/           shell: flythrough path, flicker measurement
 Tests/StahlHouseTests/        terrain, house, city, whole-scene and smoke renders
 Tests/TranquilityTests/       ground, descent stage, surface items, visitors, Earth, whole-scene renders
+Tests/GuggenheimTests/        ramp geometry, the hang, the walk map
 ```
 
 Build with `swift build -c release`. SwiftPM does not compile `.metal`, so
@@ -581,8 +583,8 @@ Every pass must behave when its feature is disabled (write neutral output).
 
 The demo apps share `DemoKit`, a library target whose API is `package`
 (visible to the targets of this package, never outside it). It holds the
-shell: command-line parsing (`Options.swift`), the window with its fly camera
-(`WindowApp.swift`), headless stills, `--bench`, `--video`, `--stability`,
+shell: command-line parsing (`Options.swift`), the window with its walking
+and fly cameras (`WindowApp.swift`, `Walk.swift`), headless stills, `--bench`, `--video`, `--stability`,
 `--set` options, the flythrough path, and the `NIGHTFALL_*` developer
 switches. It also holds the generic content helpers: `ContentRNG` and `Hash`
 (deterministic random numbers), `Noise`, `Shapes` and `Soft` (mesh
@@ -610,7 +612,22 @@ Content comes from a type that conforms to `SceneProvider`
 cameras, gives each camera's look, and animates the scene each frame. It may
 also supply `flythroughStops`, the viewpoints of the looping path that
 `--flythrough`, `--fly-at` and `--video` follow (default none: those flags
-then fail), and `benchmarkCameras` (default all cameras). `StahlScene` is
+then fail), `benchmarkCameras` (default all cameras), and `makeWalkWorld`,
+the map for walking in the scene (default none: fly camera only).
+
+A `WalkWorld` (`Sources/DemoKit/Walk.swift`) is a plan of the scene, kept
+apart from the render geometry: a function from a plan point to the height
+of the ground there (nil where nobody can stand), a list of obstacles
+(circles and turned boxes in plan, each with a bottom and a top), and the
+body's numbers (eye height, radius, speeds, gravity). `Walker` advances one
+person in it each frame: short sub-steps, pushed out of obstacles, stopped
+at edges and at ledges above step height, falling where the ground drops.
+The window uses it when the camera is on foot; `--stand` uses it to place a
+headless camera at eye height. Where floors lie above one another (the
+Guggenheim's ramp), the world also sets `storeys`: the highest surface under
+a plan point that is not above a given height. The walker asks it with the
+height of their feet plus a step, so they stay on their own floor; `ground`
+is then the lowest floor. `StahlScene` is
 the real content (`--scene stahl`); `DemoScene.swift` and the other test
 scenes exercise single pass groups.
 
@@ -634,9 +651,23 @@ for its height. The scene turns on the airless-world settings in
 replaces the sun with earthlight and switches the work lights on; the cameras
 are then re-exposed for it (`TranquilityCameras.all(for:)`).
 
+`Guggenheim` is the third app: the museum's rotunda at night
+(`Sources/Guggenheim/Content/`). `Rotunda` holds the measurements and the
+frame (origin at the middle of the floor, angles counter-clockwise from +X
+seen from above, the ramp climbing with the angle). `RotundaBuilder` sweeps
+the ramp, parapet and outer wall round it (`Sweep.strip`) and adds the web
+walls, the lift core, the ground floor and the dome. `Exhibition` says what
+hangs where and `FlavinBuilder` makes it: fixtures (pan, lamp holders, an
+emissive T12 tube) for the eye and tube lights for the light, one or two per
+work, each with a cached cube shadow map. Fixtures and tubes cast no
+shadows, because each light sits inside its own tubes. The scene has no sun,
+moon, sky light or haze (`Environment.airless`): the tubes and their bounces
+are all the light there is. 81 tube lights need 486 shadow faces, so
+`ShadowPass.maxLocalShadows` is 1024.
+
 It runs two ways:
 
-- `StahlHouse` — an AppKit window with an `MTKView`, fly camera, a key to
+- `StahlHouse` — an AppKit window with an `MTKView`, on foot or fly camera, a key to
   cycle debug views, `P` to save a screenshot.
 - `StahlHouse --headless --out shot.png --width 2560 --height 1440 --frames 64 [--view name] [--camera name]`
   — renders off-screen, letting temporal accumulation converge, and writes a

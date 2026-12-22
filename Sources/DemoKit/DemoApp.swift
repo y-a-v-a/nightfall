@@ -88,6 +88,22 @@ struct Shell {
         return c
     }
 
+    /// `camera` moved to `--stand`'s plan point, at eye height on the walk map's
+    /// ground. Unchanged without the flag; fails if the scene has no walk map
+    /// or nobody can stand there.
+    func standing(_ camera: Camera, in world: WalkWorld?) -> Camera {
+        guard let stand = options.stand else { return camera }
+        guard let world else { fail("--stand needs a walk map, and this scene has none") }
+        guard let walker = Walker(at: stand.point, in: world) else {
+            fail("--stand: nobody can stand at x \(stand.point.x), z \(stand.point.y) (no ground there, or inside an obstacle)")
+        }
+        var cam = camera
+        cam.position = walker.eye(in: world)
+        let view = cam.yawPitch
+        cam.setYawPitch(yaw: stand.yaw.map { $0 * .pi / 180 } ?? view.yaw, pitch: stand.pitch.map { $0 * .pi / 180 } ?? 0)
+        return cam
+    }
+
     /// The scene's flythrough, starting from `start`'s optics and exposure.
     func flythrough(start: Camera) throws -> Flythrough {
         try Flythrough(stops: provider.flythroughStops, start: start)

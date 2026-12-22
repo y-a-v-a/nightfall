@@ -30,6 +30,9 @@ struct TranquilityScene: SceneProvider {
 
     func configure(settings: inout RenderSettings) { SkyBuilder.configure(settings: &settings, config: config) }
 
+    /// On foot round the site (`TranquilityWalk`): the same map by day and by night.
+    func makeWalkWorld() -> WalkWorld? { timed("walk map") { TranquilityWalk.world(terrain: .shared) } }
+
     func makeScene() throws -> Scene {
         let t0 = Date()
         let scene = Scene()

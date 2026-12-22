@@ -7,10 +7,11 @@ follows the stages of Ben Houston's
 ["GTA 6 graphics rendering: what we know so far"](https://ben3d.ca/blog/gta-6-graphics-rendering-what-we-know-so-far):
 deferred opaque pass, clustered area lights, shadow maps, ray-traced
 diffuse GI, hybrid reflections, volumetric fog, water and a temporal resolve.
-Two demo apps use it: `StahlHouse` (the Stahl House above Los Angeles at
-night) and `Tranquility` (the Apollo 11 landing site as a visitor would find
-it today). Both are built on `DemoKit`, the shared shell (window, headless
-stills, benchmark, video).
+Three demo apps use it: `StahlHouse` (the Stahl House above Los Angeles at
+night), `Tranquility` (the Apollo 11 landing site as a visitor would find
+it today) and `Guggenheim` (the museum's rotunda at night, lit by coloured
+fluorescent tubes). All are built on `DemoKit`, the shared shell (window,
+headless stills, benchmark, video).
 
 `docs/ARCHITECTURE.md` is the contract between modules. Read it before you
 change a shared file.
@@ -61,6 +62,43 @@ The pictures are in [`docs/gallery/tranquility/`](docs/gallery/tranquility/READM
 The `high` preset runs in real time here too: 21 to 27 ms per frame
 standing still in a 2560×1440 window on an M2, at a render scale of 0.42 to
 0.67 (five cameras; `--bench`, `docs/PERFORMANCE.md`).
+
+## Guggenheim
+
+![The rotunda from the entrance: a column of pink tubes to the dome, coloured bays up the ramp](docs/gallery/guggenheim/rotunda.png)
+
+| | |
+|---|---|
+| ![Across the void: one colour to a bay](docs/gallery/guggenheim/across.png) | ![Walking up the third turn of the ramp](docs/gallery/guggenheim/ramp.png) |
+| ![From the top of the ramp down to the floor](docs/gallery/guggenheim/top.png) | ![Seven white tubes on the wall of the ground floor](docs/gallery/guggenheim/monument.png) |
+
+`Guggenheim` is the third app: the rotunda of Frank Lloyd Wright's museum in
+New York after closing time, with an exhibition in the manner of Dan Flavin
+as its only light.
+
+- Four eight-foot fluorescent tubes of one colour stand in each of the 72
+  bays of the ramp: pink, yellow, green, blue, moving on one bay with every
+  turn.
+- A column of pink tubes runs from the floor to the dome.
+- Three works stand on the ground floor: seven white tubes after the
+  "monument" for V. Tatlin, a yellow diagonal after "the diagonal of May 25,
+  1963", and a green barrier of square frames.
+
+Every work is one or two tube lights with cached shadow maps, 81 lights in
+all, plus the tubes you see. The colours mix on the white walls through the
+ray-traced bounce light. The building is a simplified model, not a survey:
+six turns of ramp, an outer wall that leans outwards, web walls every 30°,
+the bulge in front of the lift core, a glass dome on twelve ribs. The hang is
+made up; it does not reconstruct a particular exhibition.
+
+```sh
+.build/release/Guggenheim                        # window: walk in and up the ramp
+.build/release/Guggenheim --headless --camera across --out across.png
+.build/release/Guggenheim --flythrough           # in at the door, up the ramp, down through the void
+```
+
+`--list` prints the cameras. The pictures are in
+[`docs/gallery/guggenheim/`](docs/gallery/guggenheim/README.md).
 
 ## Status
 
@@ -171,12 +209,21 @@ Window mode:
 .build/release/StahlHouse
 ```
 
+The demos start on foot: the camera stands at eye height, follows the
+ground, falls under the scene's gravity (the Moon's in Tranquility) and stops
+at walls, glass, rocks, parapets and the edge of the pool. In the Guggenheim
+the ramp winds over itself, and you stay on the turn you are on. G switches to the free fly
+camera and back.
+
 | Key | Action |
 |---|---|
 | W A S D | move |
-| Q / E | down / up |
-| Shift | move faster |
+| Shift | run (fly camera: move faster) |
+| Space | jump |
+| G | on foot / fly camera |
+| Q / E | down / up (fly camera) |
 | drag with the mouse | look around |
+| Tab | hold the pointer for mouse look (Tab or Esc lets go) |
 | V / Shift+V | next / previous debug view |
 | P | save a PNG screenshot in the current folder |
 | T | print GPU timings |
@@ -184,7 +231,7 @@ Window mode:
 | F | flythrough on / off |
 | 1 – 4 | quality preset low / medium / high / ultra |
 | R | reset the camera |
-| Esc | quit |
+| Esc | quit (first lets go of a held pointer) |
 
 The window title shows the debug view, frame rate, GPU and CPU time per
 frame, and the render scale (dynamic resolution changes it to keep the GPU
@@ -196,6 +243,12 @@ under 28 ms per frame). Window flags:
   timing without the path. `--flythrough`, `--fly-at` and `--video` fail on a
   scene that has no path (the test scenes)
 - `--quit-after seconds`: quit by itself, printing a summary
+- `--fly`: start with the fly camera at the named camera, not on foot.
+  `--camera name` starts on foot only if that camera is where a person could
+  stand
+- `--stand x,z[,yawDegrees[,pitchDegrees]]` (window and `--headless`): stand
+  at this point of the plan (world X and Z in metres), eye at standing height.
+  Yaw 0 looks north, 90 west
 - `--drawable WxH`: render and show at this size whatever the window size,
   for example `--drawable 2560x1440`
 - `--preset`, `--camera`, `--set name=value` as below
@@ -288,9 +341,11 @@ Sources/DemoKit/           shared shell of the demo apps (window, headless, benc
                            stability, --set options, SceneProvider) and content helpers
 Sources/StahlHouse/        demo app: the Stahl House and Los Angeles, test scenes
 Sources/Tranquility/       demo app: the Apollo 11 landing site (placeholder)
+Sources/Guggenheim/        demo app: the Guggenheim rotunda and its fluorescent lights
 Tests/NightfallTests/      math, layout, culling, mesh, shader and render tests
 Tests/DemoKitTests/        flythrough path, flicker measurement
 Tests/StahlHouseTests/     terrain, house, city and whole-scene tests
 Tests/TranquilityTests/    the placeholder scene validates and renders
+Tests/GuggenheimTests/     ramp geometry, the hang, the walk up the ramp
 docs/ARCHITECTURE.md       the contract
 ```
