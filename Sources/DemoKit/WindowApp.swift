@@ -139,10 +139,24 @@ final class ViewController: NSObject, MTKViewDelegate {
         super.init()
         (yaw, pitch) = camera.yawPitch
         if options.flythrough { flythrough = try shell.flythrough(start: camera) }
-        if !options.fly && !options.flythrough { startWalking(fromStart: options.camera == nil && options.stand == nil) }
+        if !options.fly && !options.flythrough { startOnFoot() }
     }
 
     // MARK: Walking
+
+    /// How the window opens, and how R returns: at the walk map's start, or,
+    /// with a camera or `--stand` asked for by name, on foot under that eye
+    /// if a person could stand there. A named camera nobody could stand at
+    /// (an overview from 30 m up) stays where it is, as the fly camera.
+    func startOnFoot() {
+        guard let world = walkWorld else { return }
+        if shell.options.camera == nil && shell.options.stand == nil {
+            startWalking(fromStart: true)
+        } else {
+            walker = Walker(underEye: camera.position, in: world)
+            if walker == nil { print("Nobody could stand at camera \(cameraName); staying with the fly camera (G walks from the start).") }
+        }
+    }
 
     /// Puts the camera on foot: under the eye if a person could stand there,
     /// otherwise (or with `fromStart`) at the walk map's start. Returns false
@@ -187,7 +201,7 @@ final class ViewController: NSObject, MTKViewDelegate {
         renderer.resetHistory()
         if walker != nil {
             walker = nil
-            startWalking(fromStart: shell.options.camera == nil && shell.options.stand == nil)
+            startOnFoot()
         }
     }
 
