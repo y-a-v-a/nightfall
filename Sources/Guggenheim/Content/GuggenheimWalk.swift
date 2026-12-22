@@ -36,6 +36,8 @@ enum GuggenheimWalk {
     static func world(exhibition: FlavinBuilder) -> WalkWorld {
         let R = Rotunda.self
         var obstacles: [WalkWorld.Obstacle] = []
+        var body = WalkWorld.Body()
+        body.radius = 0.28
         func plan(_ r: Float, _ theta: Float) -> SIMD2<Float> { SIMD2(r * cos(theta), -r * sin(theta)) }
 
         for w in RotundaBuilder.webPositions() {
@@ -49,14 +51,27 @@ enum GuggenheimWalk {
         let endY = R.rampY(R.totalEnd)
         obstacles.append(.rect(min: SIMD2(R.voidRadius, 0), max: SIMD2(R.wallRadius(endY) + 0.5, R.parapetThickness),
                                bottom: endY - R.slab, top: endY + R.parapetHeight))
+        // The parapet over the entrance. Elsewhere the ground stops at the parapet, but here the
+        // entrance floor lies under every turn, and a walker would step through the rail and drop to it.
+        let segments = 12
+        let span = (2 * .pi - R.entranceStart) / Float(segments)
+        // Wide enough to stop the body where the ramp's ground stops.
+        let reach = 2 * (R.parapetThickness / 2 + margin - body.radius) + 0.08
+        for turn in 0..<R.turns {
+            for i in 0..<segments {
+                let t0 = R.entranceStart + Float(i) * span, t1 = t0 + span
+                let y0 = R.rampY(Float(turn) * 2 * .pi + t0), y1 = R.rampY(Float(turn) * 2 * .pi + t1)
+                obstacles.append(.wall(from: plan(R.voidEdge(t0) + R.parapetThickness / 2, t0),
+                                       to: plan(R.voidEdge(t1) + R.parapetThickness / 2, t1),
+                                       thickness: reach, bottom: y0 - R.slab, top: y1 + R.parapetHeight))
+            }
+        }
         // The column and the barrier.
         obstacles.append(.circle(SIMD2(0, 0), radius: 0.28))
         for b in exhibition.barriers {
             obstacles.append(.wall(from: b.a, to: b.b, thickness: 0.16, bottom: b.bottom, top: b.top))
         }
 
-        var body = WalkWorld.Body()
-        body.radius = 0.28
         let start = plan(10.6, 335 * .pi / 180)
         let toCentre = -simd_normalize(start)
         var world = WalkWorld(ground: { surfaces(at: $0).first }, obstacles: obstacles, body: body, start: start,

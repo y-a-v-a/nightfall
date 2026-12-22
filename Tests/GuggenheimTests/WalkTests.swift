@@ -48,6 +48,25 @@ final class WalkTests: XCTestCase {
         XCTAssertEqual(GuggenheimWalk.surfaces(at: plan(11, 330)).first, 0)
     }
 
+    func testParapetHoldsOverTheEntrance() throws {
+        // Over the entrance the floor lies under every turn: the rail, not the ground's edge, stops a walker.
+        for turn in 0..<R.turns {
+            for degrees: Float in [303, 320, 335, 357] {
+                let y = R.rampY((Float(turn) + degrees / 360) * 2 * .pi)
+                var w = try XCTUnwrap(Walker(underEye: SIMD3(plan(11.5, degrees).x, y + 1.62, plan(11.5, degrees).y), in: world))
+                XCTAssertEqual(w.feet.y, y, accuracy: 0.01)
+                walk(&w, seconds: 6, towards: { _ in .zero })
+                XCTAssertEqual(w.feet.y, y, accuracy: 0.05, "turn \(turn) at \(degrees)°")
+                XCTAssertGreaterThan(simd_length(w.plan), R.voidEdge(degrees * .pi / 180) + R.parapetThickness)
+            }
+        }
+        // On the ground the way from the entrance into the rotunda stays open under the first turn.
+        var w = try XCTUnwrap(Walker(at: world.start, in: world))
+        walk(&w, seconds: 10, towards: { _ in self.plan(4, 335) })
+        XCTAssertLessThan(simd_length(w.plan), 5)
+        XCTAssertEqual(w.feet.y, 0)
+    }
+
     func testWalkFromTheEntranceToTheTopOfTheRamp() throws {
         var w = try XCTUnwrap(Walker(at: world.start, in: world))
         var highest: Float = 0
